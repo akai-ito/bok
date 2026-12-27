@@ -1,0 +1,137 @@
+import Foundation
+
+public enum HealthSpan: Int, CaseIterable, Sendable {
+  case week = 7
+  case month = 28
+  case quarter = 90
+  case year = 365
+  public var title: String {
+    switch self {
+    case .week: "7 days"
+    case .month: "4 weeks"
+    case .quarter: "90 days"
+    case .year: "Year"
+    }
+  }
+}
+
+public struct HealthWindow: Sendable, Equatable {
+  public let calendar: Calendar
+  public let span: HealthSpan
+  public let start, end: Date
+  public let days: [Date]
+  public init(
+    _ span: HealthSpan, through: Date, calendar: Calendar = Calendar(identifier: .gregorian)
+  ) {
+    self.calendar = calendar
+    self.span = span
+    let last = calendar.startOfDay(for: through)
+    start = calendar.date(byAdding: .day, value: 1 - span.rawValue, to: last)!
+    end = calendar.date(byAdding: .day, value: 1, to: last)!
+    days = (1 - span.rawValue...0).map { calendar.date(byAdding: .day, value: $0, to: last)! }
+  }
+}
+
+public struct SleepPart: Sendable, Equatable {
+  public enum Stage: Int, Sendable { case unspecified, core, deep, rem, awake }
+  public let stage: Stage
+  public let start, end: Date
+  public init(_ stage: Stage, _ start: Date, _ end: Date) {
+    self.stage = stage
+    self.start = start
+    self.end = end
+  }
+
+  // Split at local 18:00 so both sides of midnight live on the waking day.
+  // Prefer a staged reading to an overlapping generic interval.
+  public static func nights(_ input: [SleepPart], calendar: Calendar) -> [Date: [SleepPart]] {
+    var result: [Date: [SleepPart]] = [:]
+    var active: [SleepPart] = []
+    let parts = input.filter { $0.end > $0.start }.sorted { $0.start < $1.start }
+    var index = 0
+    for at in Set(parts.flatMap { [$0.start, $0.end] }).sorted() {
+      active.removeAll { $0.end <= at }
+      while index < parts.count && parts[index].start <= at {
+        active.append(parts[index])
+        index += 1
+      }
+      guard let stage = active.map(\.stage).max(by: { $0.rawValue < $1.rawValue }),
+        let stop = active.map(\.end).min()
+      else { continue }
+      let next = index < parts.count ? min(stop, parts[index].start) : stop
+      var t = at
+      while t < next {
+        let today = calendar.startOfDay(for: t)
+        let day =
+          calendar.component(.hour, from: t) < 18
+          ? today : calendar.date(byAdding: .day, value: 1, to: today)!
+        let split = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: day)!
+        let end = min(split, next)
+        guard end > t else { break }
+        result[day, default: []].append(SleepPart(stage, t, end))
+        t = end
+      }
+    }
+    return result
+  }
+}
+
+public struct Movement: Sendable, Identifiable {
+  public let id: UUID
+  public let name: String
+  public let start: Date?
+  public let seconds: Double
+  public let km: Double?
+  public init(id: UUID = UUID(), name: String, start: Date?, seconds: Double, km: Double? = nil) {
+    self.id = id
+    self.name = name
+    self.start = start
+    self.seconds = seconds
+    self.km = km
+  }
+}
+
+public struct HealthDay: Sendable, Identifiable {
+  public let id: Date
+  public var sleep: [SleepPart] = []
+  public var countMissing = false
+  public var moves: [Movement] = []
+  public var steps, km, pulse, cardio: Double?
+  public init(_ date: Date) { id = date }
+  public var slept: Double? {
+    let total = sleep.filter { $0.stage != .awake }.reduce(0) {
+      $0 + $1.end.timeIntervalSince($1.start)
+    }
+    return total > 0 || countMissing ? total : nil
+  }
+  public mutating func includeLog(id: String, seconds: Double, linked: Set<String>) {
+    guard !linked.contains(id.lowercased()) else { return }
+    moves.append(Movement(name: "Strength", start: nil, seconds: seconds))
+  }
+  public var training: [Movement] { moves.filter { $0.name != "Walking" } }
+  public var seconds: Double { training.reduce(0) { $0 + $1.seconds } }
+}
+
+extension Array where Element == HealthDay {
+  public func mean(_ key: KeyPath<HealthDay, Double?>) -> Double? {
+    let values = compactMap { $0[keyPath: key] }
+    return values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
+  }
+  // No extrapolation across a window with no sleep records. Today's empty
+  // night is provisional until noon, so opening Bok at 2 am won't add a zero.
+  public mutating func resolveNights(_ nights: [Date: [SleepPart]], calendar: Calendar, now: Date) {
+    let history = contains { day in nights[day.id]?.contains { $0.stage != .awake } == true }
+    for index in indices {
+      let date = self[index].id
+      self[index].sleep = nights[date] ?? []
+      self[index].countMissing =
+        history && calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date)! <= now
+    }
+  }
+}
+
+public func overlapMinutes(_ a: DateInterval, _ b: DateInterval, on day: DateInterval) -> Int {
+  let start = max(a.start, b.start, day.start)
+  let end = min(a.end, b.end, day.end)
+  return max(0, Int(ceil(end.timeIntervalSince(start) / 60)))
+}

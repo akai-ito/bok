@@ -84,8 +84,7 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
             model.sheet = .workout
           case "drafts": model.sheet = .draft
           case "plans":
-            model.area = .plans
-            model.sheet = nil
+            model.sheet = .plans
           default: break
           }
         }
@@ -97,6 +96,7 @@ struct Shell: View {
   @Environment(\.reducedMotion) var reduce
   @Namespace private var hero
   @State private var activeSheetSource = false
+  @AppStorage("training.inprogress") private var pendingTraining = Data()
   var body: some View {
     @Bindable var m = m
     ZStack {
@@ -184,7 +184,9 @@ struct Shell: View {
 
   @ViewBuilder private func destination(_ page: Sheet) -> some View {
     Group {
-      if page == .finding && !reduce {
+      if page == .plans {
+        PlansSheet()
+      } else if page == .finding && !reduce {
         Destination(page: page).navigationTransition(.zoom(sourceID: Sheet.finding, in: hero))
       } else {
         Destination(page: page)
@@ -194,8 +196,7 @@ struct Shell: View {
   @ViewBuilder private func page(_ area: Area) -> some View {
     switch area {
     case .home: HomePage(hero: hero)
-    case .plans: CalendarPage(health: false)
-    case .health: CalendarPage(health: true)
+    case .health: HealthPage()
     case .tools: Tools()
     }
   }
@@ -227,36 +228,54 @@ struct Shell: View {
         }.font(TypeStyle.detail).frame(minHeight: Measure.hit).contentShape(Rectangle())
       }
       Spacer()
-      if m.area == .home && m.turns.isEmpty && m.thread == nil {
-        if (m.composerFocused || !m.input.isEmpty || m.temporary) && m.draftFor == nil {
-          Button {
-            m.switchPrivacy()
-          } label: {
-            Image(systemName: m.temporary ? "eyeglasses" : "circle.dashed").glyph(20).roundGlass()
-          }.accessibilityLabel("Temporary chat")
-            .accessibilityValue(m.temporary ? "On" : "Off")
-            .transition(.opacity)
+      if m.area == .home {
+        if m.turns.isEmpty && m.thread == nil {
+          if (m.composerFocused || !m.input.isEmpty || m.temporary) && m.draftFor == nil {
+            Button {
+              m.switchPrivacy()
+            } label: {
+              Image(systemName: m.temporary ? "eyeglasses" : "circle.dashed").glyph(20).roundGlass()
+            }.accessibilityLabel("Temporary chat")
+              .accessibilityValue(m.temporary ? "On" : "Off")
+          }
         } else {
-          Color.clear.frame(width: Measure.hit, height: Measure.hit).allowsHitTesting(false)
+          Button {
+            m.fresh()
+          } label: {
+            Image(systemName: "square.and.pencil").roundGlass()
+          }.accessibilityLabel("New chat")
         }
+        Button {
+          m.composerFocused = false
+          m.sheet = .plans
+        } label: {
+          TimelineView(.everyMinute) { context in
+            Image(systemName: "calendar").glyph(21)
+              .overlay {
+                Text(context.date.formatted(.dateTime.day())).font(
+                  .system(size: 10, weight: .semibold)
+                ).padding(.top, 5).frame(width: 16, height: 12).background(
+                  Ink.surface, in: .rect(cornerRadius: 2)
+                ).offset(y: 2)
+              }
+          }.roundGlass()
+        }.accessibilityLabel("Plans")
       } else if m.area == .health {
         Button {
+          m.trainingDate = .now
           m.sheet = .workout
         } label: {
-          Image(systemName: "plus").roundGlass()
+          Label(pendingTraining.isEmpty ? "Start" : "Resume", systemImage: "dumbbell").font(
+            TypeStyle.filter
+          )
+          .padding(.horizontal, 12).frame(height: Measure.hit).glass()
         }.accessibilityLabel("Log training")
-      } else if m.area == .tools || m.area == .plans {
+      } else {
         Button {
           m.sheet = .search
         } label: {
           Image(systemName: "magnifyingglass").glyph(18).roundGlass()
         }.accessibilityLabel("Search")
-      } else {
-        Button {
-          m.fresh()
-        } label: {
-          Image(systemName: "square.and.pencil").roundGlass()
-        }.accessibilityLabel("New chat")
       }
     }.padding(.horizontal, 17).padding(.top, 4)
   }

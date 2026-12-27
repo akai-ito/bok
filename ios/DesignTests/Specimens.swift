@@ -1,6 +1,38 @@
 import XCTest
 
 @MainActor final class Specimens: XCTestCase {
+  func testHealthChart() {
+    let app = XCUIApplication()
+    app.launch()
+    let tab = app.buttons["Health"]
+    XCTAssertTrue(tab.waitForExistence(timeout: 8))
+    tab.tap()
+    let chart = app.descendants(matching: .any)["Sleep, training and steps"].firstMatch
+    XCTAssertTrue(chart.waitForExistence(timeout: 5))
+    let overview = XCTAttachment(screenshot: app.screenshot())
+    overview.name = "Overview"
+    overview.lifetime = .keepAlways
+    add(overview)
+    let before = chart.value as? String
+    let point = chart.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.3))
+    point.press(forDuration: 0.15, thenDragTo: chart.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.32)))
+    XCTAssertNotEqual(chart.value as? String,before)
+    app.buttons["7 days"].firstMatch.tap()
+    XCTAssertTrue(app.staticTexts["Core"].waitForExistence(timeout: 3))
+    let weekly = XCTAttachment(screenshot: app.screenshot())
+    weekly.name = "Week"
+    weekly.lifetime = .keepAlways
+    add(weekly)
+    app.buttons["Appearance"].tap()
+    app.buttons["Large text"].firstMatch.tap()
+    app.buttons["Health"].firstMatch.tap()
+    app.swipeUp()
+    let large = XCTAttachment(screenshot: app.screenshot())
+    large.name = "Large"
+    large.lifetime = .keepAlways
+    add(large)
+  }
+
   func testSharedComponents() {
     let app = XCUIApplication()
     func keep(_ label: String) {

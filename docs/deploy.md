@@ -73,8 +73,12 @@ An install with an existing bundle identifier replaces that app.
 
 Run the Parallax scheme on the device. Approve access to relevant contacts, calendars, notifications
 or health data when using those features. Widgets can be added from the iOS widget picker. Starting
-a set today creates the training Live Activity when permitted. Manually logged sets go to your
-server. Apple Health samples are read on the phone only.
+a workout creates the training Live Activity when permitted. Manually logged sets go to your
+Bok server. HealthKit readings stay on the phone. Use **Health → Use Apple Health** to grant
+read access. Missing nights within a period with sleep records count as zero after local noon.
+A period without any sleep readings stays blank. Select a missing night to enter sleep in
+Apple Health. Bok requests write access when you save. Ending a new session offers to save
+a functional strength workout in Apple Health. Turn this off if the Watch is recording it too.
 
 ## Opt-in connections
 

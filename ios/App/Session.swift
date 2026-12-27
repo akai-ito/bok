@@ -33,14 +33,12 @@ enum AnswerMode: String, CaseIterable {
 
 enum Area: String, CaseIterable, Identifiable {
   case home = "Home"
-  case plans = "Plans"
   case health = "Health"
   case tools = "Tools"
   var id: Self { self }
   var symbol: String {
     switch self {
     case .home: "house.fill"
-    case .plans: "calendar"
     case .health: "heart"
     case .tools: "circle.grid.2x2"
     }
@@ -48,7 +46,7 @@ enum Area: String, CaseIterable, Identifiable {
 }
 enum Sheet: String, Identifiable {
   case passage, finding, settings, usage, search, saved, mail, message, draft, train, attach,
-    workout, words
+    workout, words, plans
   var id: String { rawValue }
   var title: String {
     switch self {

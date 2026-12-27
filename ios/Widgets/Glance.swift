@@ -36,7 +36,7 @@ struct TrainingLive: Widget {
           Text("\(context.state.sets) sets logged").foregroundStyle(.secondary)
         }
         Spacer()
-        Text(context.attributes.start, style: .timer).font(.title2.monospacedDigit())
+        Text(timerInterval: (context.state.elapsedStart ?? context.attributes.start)...Date.distantFuture, pauseTime: context.state.paused, countsDown: false).font(.title2.monospacedDigit())
           .multilineTextAlignment(.trailing)
       }.padding(18).activityBackgroundTint(Ink.canvas).foregroundStyle(Ink.primary)
         .widgetURL(URL(string: "parallaxpersonal://training"))
@@ -50,7 +50,7 @@ struct TrainingLive: Widget {
           HStack {
             Text("Since last set")
             Spacer()
-            Text(context.state.lastSet, style: .timer).monospacedDigit().multilineTextAlignment(
+            Text(timerInterval: context.state.lastSet...Date.distantFuture, pauseTime: context.state.paused, countsDown: false).monospacedDigit().multilineTextAlignment(
               .trailing)
           }
         }

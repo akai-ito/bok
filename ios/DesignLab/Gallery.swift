@@ -36,12 +36,14 @@ struct Specimens: View {
         Text("Components").tag(0)
         Text("Palette").tag(1)
         Text("Motion").tag(2)
+        Text("Health").tag(3)
       }.pickerStyle(.segmented).padding(.horizontal, Measure.gutter)
       ScrollView {
         Group {
           switch page {
           case 0: Components()
           case 1: Palette()
+          case 3: HealthSpecimen()
           default: Motion()
           }
         }.padding(.horizontal, Measure.gutter).padding(.top, 10).padding(.bottom, 36)

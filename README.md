@@ -50,9 +50,11 @@ connectors start only through separate commands.
   Home. Save it for later or dismiss it. The train illustration lives in Discoveries.
 - **Review.** Ask for a draft, change the wording and review the recipient in Apple’s mail
   composer. See upcoming appointments involving the sender. You control sending. Optionally set a reminder for a specific deadline.
-- **Plans and Health.** Compare calendar days with workouts and sleep read from HealthKit.
-  Record sets or rounds and resume an unfinished session. The Live Activity shows elapsed time
-  and the last set. Watch workouts stay separate.
+- **Plans.** Open the calendar in any chat to see upcoming events, tentative commitments and
+  overlaps. Scroll for later days or choose Earlier plans to look back.
+- **Health.** Compare sleep, training and daily steps over four weeks. Select a day for details,
+  or switch to seven days for sleep stages and workout times. Start a bodyweight circuit,
+  log sets, pause and resume. The Live Activity tracks elapsed time and the last set.
 - **Shortcuts.** Jump to drafts or training from system shortcuts. Add the daily line or a
   launcher widget to the Home Screen.
 
