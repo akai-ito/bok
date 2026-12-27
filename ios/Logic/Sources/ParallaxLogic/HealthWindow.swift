@@ -95,11 +95,38 @@ public struct HealthDay: Sendable, Identifiable {
   public let id: Date
   public var sleep: [SleepPart] = []
   public var countMissing = false
+  public private(set) var meditations: [DateInterval] = []
+  public var mindfulSeconds: TimeInterval { meditations.reduce(0) { $0 + $1.duration } }
+
+  // Keep a session on the day it started. Multiple sources can record the same time.
+  public mutating func setMeditations(_ sessions: [DateInterval]) {
+    meditations = []
+    for session in sessions.sorted(by: { $0.start < $1.start }) where session.duration > 0 {
+      if let last = meditations.last, session.start < last.end {
+        meditations[meditations.count - 1].end = max(last.end, session.end)
+      } else {
+        meditations.append(session)
+      }
+    }
+  }
   public var moves: [Movement] = []
   public var steps, km, pulse, cardio: Double?
   public init(_ date: Date) { id = date }
+  // SleepPart.nights supplies ordered, non-overlapping samples. Collapse stage
+  // transitions for the overview, preserving time awake and unrecorded gaps.
+  public var sleepBlocks: [DateInterval] {
+    var blocks: [DateInterval] = []
+    for part in sleep where part.stage != .awake {
+      if let last = blocks.last, last.end == part.start {
+        blocks[blocks.count - 1].end = part.end
+      } else {
+        blocks.append(DateInterval(start: part.start, end: part.end))
+      }
+    }
+    return blocks
+  }
   public var slept: Double? {
-    let total = sleep.filter { $0.stage != .awake }.reduce(0) {
+    let total = sleep.lazy.filter { $0.stage != .awake }.reduce(0) {
       $0 + $1.end.timeIntervalSince($1.start)
     }
     return total > 0 || countMissing ? total : nil
@@ -108,11 +135,37 @@ public struct HealthDay: Sendable, Identifiable {
     guard !linked.contains(id.lowercased()) else { return }
     moves.append(Movement(name: "Strength", start: nil, seconds: seconds))
   }
+  // Close start times share one marker. Untimed log entries have no clock position.
+  public struct TrainingMark: Identifiable, Sendable {
+    public var id: UUID { movement.id }
+    public let movement: Movement
+    public let hour: Double
+    public fileprivate(set) var count = 1
+  }
+
+  public func trainingMarks(minimumHours: Double) -> [TrainingMark] {
+    let marks = training.compactMap { move in
+      move.start.map { TrainingMark(movement: move, hour: clockHour($0)) }
+    }.sorted { $0.hour < $1.hour }
+    var groups: [TrainingMark] = []
+    for mark in marks {
+      if let last = groups.last, mark.hour - last.hour < minimumHours {
+        groups[groups.count - 1].count += 1
+      } else {
+        groups.append(mark)
+      }
+    }
+    return groups
+  }
+
   public var training: [Movement] { moves.filter { $0.name != "Walking" } }
   public var seconds: Double { training.reduce(0) { $0 + $1.seconds } }
 }
 
 extension Array where Element == HealthDay {
+  public var mindfulDays: Int { count { !$0.meditations.isEmpty } }
+  public var mindfulSeconds: TimeInterval { reduce(0) { $0 + $1.mindfulSeconds } }
+
   public func mean(_ key: KeyPath<HealthDay, Double?>) -> Double? {
     let values = compactMap { $0[keyPath: key] }
     return values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)

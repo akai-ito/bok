@@ -6,6 +6,7 @@ actor DeviceHealth {
   static let shared = DeviceHealth()
   private let store = HKHealthStore()
   private let sleep = HKCategoryType(.sleepAnalysis)
+  private let mindful = HKCategoryType(.mindfulSession)
   private let workout = HKObjectType.workoutType()
   private let steps = HKQuantityType(.stepCount)
   private let distance = HKQuantityType(.distanceWalkingRunning)
@@ -16,6 +17,7 @@ actor DeviceHealth {
   struct Reading: Sendable {
     var days: [HealthDay]
     var linked: Set<String> = []
+    var meditationError: String?
   }
 
   func read(_ window: HealthWindow) async throws -> Reading {
@@ -25,7 +27,7 @@ actor DeviceHealth {
     if authorization == nil {
       authorization = Task {
         try await store.requestAuthorization(
-          toShare: [], read: [workout, sleep, steps, distance, heart, cardio])
+          toShare: [], read: [workout, sleep, steps, distance, heart, cardio, mindful])
       }
     }
     do { try await authorization?.value } catch {
@@ -38,6 +40,7 @@ actor DeviceHealth {
       withStart: window.start, end: window.end, options: .strictStartDate)
     var result = Reading(days: window.days.map(HealthDay.init))
     let indices = Dictionary(uniqueKeysWithValues: window.days.enumerated().map { ($1, $0) })
+    async let sessions = meditationSessions(window)
     let workouts = try await HKSampleQueryDescriptor(
       predicates: [.workout(range)], sortDescriptors: [SortDescriptor(\.startDate)]
     ).result(for: store)
@@ -120,7 +123,30 @@ actor DeviceHealth {
             .unitDivided(by: .minute()))
       }
     }
+    do {
+      let byDate = try await sessions
+      for (day, intervals) in byDate {
+        if let i = indices[day] { result.days[i].setMeditations(intervals) }
+      }
+    } catch {
+      try Task.checkCancellation()
+      result.meditationError = error.localizedDescription
+    }
     return result
+  }
+
+  private func meditationSessions(_ window: HealthWindow) async throws -> [Date: [DateInterval]] {
+    let range = HKQuery.predicateForSamples(
+      withStart: window.start, end: window.end, options: .strictStartDate)
+    let samples = try await HKSampleQueryDescriptor(
+      predicates: [.categorySample(type: mindful, predicate: range)],
+      sortDescriptors: [SortDescriptor(\.startDate)]
+    ).result(for: store)
+    let intervals = samples.compactMap { sample -> DateInterval? in
+      guard sample.endDate > sample.startDate else { return nil }
+      return DateInterval(start: sample.startDate, end: sample.endDate)
+    }
+    return Dictionary(grouping: intervals) { window.calendar.startOfDay(for: $0.start) }
   }
 
   private func permit(_ type: HKSampleType) async throws {

@@ -24,15 +24,26 @@ import XCTest
     point.tap()
     XCTAssertEqual(chart.value as? String, before)
     app.buttons["7 days"].firstMatch.tap()
-    XCTAssertTrue(app.staticTexts["Core"].waitForExistence(timeout: 3))
+    XCTAssertFalse(app.staticTexts["Core"].exists)
     let weekly = XCTAttachment(screenshot: app.screenshot())
     weekly.name = "Week"
     weekly.lifetime = .keepAlways
     add(weekly)
+    let meditation = app.buttons["Meditation history"].firstMatch
+    XCTAssertTrue(meditation.waitForExistence(timeout: 4))
+    meditation.tap()
+    XCTAssertTrue(app.navigationBars["Meditation"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.staticTexts["55 min · 5 days"].waitForExistence(timeout: 3))
+    let sessions = XCTAttachment(screenshot: app.screenshot())
+    sessions.name = "Meditation"
+    sessions.lifetime = .keepAlways
+    add(sessions)
+    app.buttons["Done"].firstMatch.tap()
     let day = app.buttons.matching(NSPredicate(format: "label CONTAINS ', ' AND label CONTAINS ' sleep,'")).firstMatch
     XCTAssertTrue(day.waitForExistence(timeout: 3))
     day.tap()
     XCTAssertTrue(day.isSelected)
+    XCTAssertTrue(app.staticTexts["Sleep stages"].waitForExistence(timeout: 3))
     day.tap()
     XCTAssertFalse(day.isSelected)
     for (range, back) in [("90 days", "All weeks"), ("Year", "All months")] {

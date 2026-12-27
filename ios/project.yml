@@ -39,7 +39,7 @@ targets:
         NSCalendarsFullAccessUsageDescription: Find the exact occurrence you tapped and display its Calendar details.
         NSSupportsLiveActivities: true
         NSHealthUpdateUsageDescription: Save strength workouts and missing sleep you choose to add to Apple Health.
-        NSHealthShareUsageDescription: Show your workouts and sleep side by side. Health data stays on this device.
+        NSHealthShareUsageDescription: Show sleep, workouts, Mindful Minutes, steps, distance and heart readings in Bok. Health data stays on this device.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

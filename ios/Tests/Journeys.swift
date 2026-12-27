@@ -134,8 +134,9 @@ import XCTest
     app.buttons["Done"].firstMatch.tap()
     app.buttons["Health"].firstMatch.tap()
     XCTAssertTrue(app.buttons["4 weeks"].waitForExistence(timeout: 4))
-    app.buttons["7 days"].firstMatch.tap()
     XCTAssertTrue(app.buttons["7 days"].firstMatch.isSelected)
+    app.buttons["4 weeks"].firstMatch.tap()
+    XCTAssertTrue(app.buttons["4 weeks"].firstMatch.isSelected)
     app.buttons["Menu"].tap()
     XCTAssertTrue(app.buttons["Search"].waitForExistence(timeout: 3))
   }

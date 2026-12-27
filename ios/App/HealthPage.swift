@@ -8,7 +8,7 @@ struct HealthPage: View {
   @AppStorage("health.showSteps") private var showSteps = true
   @AppStorage("useHealth") private var enabled = false
   @AppStorage("training.inprogress") private var pending = Data()
-  @State private var window = HealthWindow(.month, through: .now)
+  @State private var window = HealthWindow(.week, through: .now)
   @State private var selection: Date?
   @State private var records: [HealthDay] = []
   @State private var focus: ClosedRange<Date>?
@@ -26,6 +26,7 @@ struct HealthPage: View {
   private enum Panel: String, Identifiable {
     case sleep = "Sleep"
     case logs = "Training"
+    case meditation = "Meditation"
     case heart = "Resting heart rate"
     case cardio = "VO₂ max"
     case add = "Add sleep"
@@ -65,8 +66,10 @@ struct HealthPage: View {
         }.pickerStyle(.segmented)
         navigation
         if !enabled {
-          Text("To see sleep, steps and heart trends, open Settings → Health & workouts.")
-            .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+          Text(
+            "To see sleep, meditation, steps and heart trends, open Settings → Health & workouts."
+          )
+          .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
         }
         if !note.isEmpty { Text(note).font(TypeStyle.caption).foregroundStyle(Ink.warning) }
         if days.isEmpty && reading {
@@ -76,6 +79,7 @@ struct HealthPage: View {
           HealthChart(
             days: days, selection: $selection, showSteps: showSteps, onSleep: { panel = .sleep },
             onTraining: { panel = .logs },
+            onMeditation: enabled ? { panel = .meditation } : nil,
             openPeriod: { dates in
               selection = nil
               focus = dates
@@ -120,7 +124,7 @@ struct HealthPage: View {
       if model.area == .health {
         focus = nil
         window = HealthWindow(window.span, through: .now)
-        selection = cal.startOfDay(for: .now)
+        selection = nil
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
@@ -137,6 +141,7 @@ struct HealthPage: View {
             switch p {
             case .sleep: sleepDetails
             case .logs: training
+            case .meditation: MeditationHistory(days: selected.map { [$0] } ?? days)
             case .heart:
               HealthTrendChart(days: days, field: \.pulse, unit: "bpm", color: Ink.Data.pulse)
             case .cardio:
@@ -171,11 +176,9 @@ struct HealthPage: View {
     }
   }
   private func resize(_ span: HealthSpan) {
-    var last = focus?.upperBound ?? window.days.last!
+    let last = focus?.upperBound ?? window.days.last!
     focus = nil
-    if let selection, selection < cal.date(byAdding: .day, value: 1 - span.rawValue, to: last)! {
-      last = min(Date(), cal.date(byAdding: .day, value: span.rawValue / 2, to: selection)!)
-    }
+    selection = nil
     window = HealthWindow(span, through: last)
   }
   private func move(_ step: Int) {
@@ -242,6 +245,7 @@ struct HealthPage: View {
     }
     // The local chart should be readable while the server fetches the training log.
     guard key == request, !Task.isCancelled else { return }
+    if let error = data.meditationError { errors.append("Mindful Minutes unavailable. " + error) }
     if request.enabled { records = data.days }
     let local: CalendarIndex
     do { local = try await remote } catch {
@@ -465,7 +469,7 @@ struct HealthSettings: View {
         Toggle("Use Apple Health", isOn: $enabled)
       } footer: {
         Text(
-          "Show sleep, activity and heart readings from this iPhone. Readings stay on this device. Missing nights count as zero after noon. A period without sleep records stays blank."
+          "Show sleep, activity, Mindful Minutes and heart readings from this iPhone. Readings stay on this device. Missing nights count as zero after noon. A period without sleep records stays blank."
         )
       }
       Section("Charts") {

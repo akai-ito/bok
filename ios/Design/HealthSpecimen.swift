@@ -3,6 +3,7 @@ import SwiftUI
 
 struct HealthSpecimen: View {
   @State private var date: Date?
+  @State private var meditation = false
   @State private var showSteps = true
   @State private var span = HealthSpan.month
   @State private var focus: ClosedRange<Date>?
@@ -15,7 +16,8 @@ struct HealthSpecimen: View {
       day.pulse = 52 + sin(Double(i) * 0.6) * 4 + Double(i * 17 % 3)
       if i % 3 != 1 { day.cardio = 43.6 + sin(Double(i) * 0.37) + Double(i % 28) / 10 }
       day.steps = Double(i == 18 ? 20430 : 1500 + i * 4313 % 13400)
-      let start = date.addingTimeInterval(Double(i > 357 ? i * 4177 % 29000 : i * 773 % 7500))
+      let start = date.addingTimeInterval(
+        Double(i == 359 ? 0 : i > 357 ? i * 4177 % 29000 : i * 773 % 7500))
       day.countMissing = true
       if i % 13 != 0 {
         var clock = start
@@ -35,6 +37,21 @@ struct HealthSpecimen: View {
             start: date.addingTimeInterval(39600 + Double(i * 2511 % 28500)),
             seconds: Double(1200 + i * 411 % 2380))
         ]
+      }
+      if i == 359 {
+        day.moves = [
+          Movement(
+            name: "Running", start: date.addingTimeInterval(7 * 3600), seconds: 1800, km: 4.7),
+          Movement(name: "Strength", start: date.addingTimeInterval(7.5 * 3600), seconds: 1200),
+          Movement(name: "Yoga", start: date.addingTimeInterval(21 * 3600), seconds: 900),
+        ]
+      }
+      if i >= 351 && (i < 358 || i % 3 != 0) {
+        var sessions = [DateInterval(start: date.addingTimeInterval(13 * 3600), duration: 600)]
+        if i == 364 {
+          sessions.append(DateInterval(start: date.addingTimeInterval(18 * 3600), duration: 300))
+        }
+        day.setMeditations(sessions)
       }
       return day
     }
@@ -61,7 +78,18 @@ struct HealthSpecimen: View {
         days: days, selection: $date,
         showSteps: showSteps,
         onSleep: { selected = "Sleep" }, onTraining: { selected = "Training" },
-        openPeriod: { focus = $0 })
+        onMeditation: { meditation = true },
+        openPeriod: { focus = $0 }
+      )
+      .sheet(isPresented: $meditation) {
+        NavigationStack {
+          ScrollView {
+            MeditationHistory(days: days.filter { date == nil || date == $0.id }).padding(
+              Measure.gutter)
+          }.navigationTitle("Meditation").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { meditation = false } }
+        }
+      }
       Toggle("Show steps on chart", isOn: $showSteps).tint(Ink.Data.running)
       Divider()
       Text("Resting heart rate").font(TypeStyle.title)

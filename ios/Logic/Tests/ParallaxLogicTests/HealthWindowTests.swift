@@ -10,6 +10,68 @@ struct HealthWindowTests {
   }()
   var last: Date { cal.date(from: DateComponents(year: 2026, month: 4, day: 12))! }
 
+  @Test func overviewJoinsStagesButPreservesAwakeAndUnrecordedTime() {
+    var day = HealthDay(last)
+    func at(_ minutes: Double) -> Date { last.addingTimeInterval(minutes * 60) }
+    day.sleep = [
+      .init(.deep, at(-10), at(0)), .init(.core, at(0), at(35)),
+      .init(.awake, at(35), at(46)), .init(.rem, at(46), at(64)),
+      .init(.unspecified, at(120), at(145)),
+    ]
+    #expect(
+      day.sleepBlocks == [
+        DateInterval(start: at(-10), end: at(35)), DateInterval(start: at(46), end: at(64)),
+        DateInterval(start: at(120), end: at(145)),
+      ])
+    #expect(day.slept == day.sleepBlocks.reduce(0) { $0 + $1.duration })
+    day.sleep = []
+    #expect(day.sleepBlocks.isEmpty)
+    #expect(day.slept == nil)
+  }
+
+  @Test func meditationCountsDaysAndDeduplicatesOverlapsWithoutAddingTraining() {
+    var days = HealthWindow(.week, through: last, calendar: cal).days.map(HealthDay.init)
+    #expect(days.mindfulDays == 0)
+    let start = days[2].id.addingTimeInterval(3600 * 8)
+    let morning = DateInterval(start: start, duration: 600)
+    let overlapping = DateInterval(start: start.addingTimeInterval(300), duration: 600)
+    let evening = DateInterval(start: start.addingTimeInterval(36000), duration: 300)
+    days[2].setMeditations([
+      evening, overlapping, morning, morning, DateInterval(start: start, duration: 0),
+    ])
+    #expect(days.mindfulDays == 1)
+    #expect(days[2].meditations == [DateInterval(start: start, duration: 900), evening])
+    #expect(days.mindfulSeconds == 1200)
+    #expect(days[2].seconds == 0)
+    days[5].setMeditations([
+      DateInterval(start: days[5].id.addingTimeInterval(86200), duration: 600)
+    ])
+    #expect(days.mindfulDays == 2)
+    #expect(days.mindfulSeconds == 1800)
+    #expect(HealthPeriod.groups(days, monthly: false).first?.trained == 0)
+  }
+
+  @Test func timelineKeepsMorningAndEveningSeparateAndGroupsNearbyStarts() {
+    let calendar = Calendar(identifier: .gregorian)
+    let date = calendar.startOfDay(for: last)
+    var day = HealthDay(date)
+    func session(_ hour: Int, _ minute: Int, name: String = "Running") -> Movement {
+      Movement(
+        name: name, start: calendar.date(bySettingHour: hour, minute: minute, second: 0, of: date),
+        seconds: 1200)
+    }
+    day.moves = [
+      session(21, 0), session(8, 30), session(9, 0, name: "Strength"),
+      session(13, 0, name: "Walking"),
+      Movement(name: "Strength", start: nil, seconds: 900),
+    ]
+    let marks = day.trainingMarks(minimumHours: 2)
+    #expect(marks.map(\.hour) == [14.5, 27])
+    #expect(marks.map(\.count) == [2, 1])
+    #expect(day.training.count == 4)
+    #expect(day.seconds == 4500)
+  }
+
   @Test func localDaysSurviveDaylightSaving() {
     let window = HealthWindow(.month, through: last, calendar: cal)
     #expect(window.days.count == 28)
