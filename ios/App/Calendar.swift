@@ -125,7 +125,7 @@ struct Training: View {
                 Text("Finish round \(session.rounds)").frame(maxWidth: .infinity, minHeight: 40)
               }.buttonStyle(.glassProminent).tint(Ink.primary).foregroundStyle(Ink.canvas)
             } else if !previous.isEmpty {
-              Button("Repeat previous round") {
+              Button("Copy round \(session.rounds - 1) into round \(session.rounds)") {
                 let copy = previous.map { item in
                   var next = item
                   next.id = UUID()
@@ -136,6 +136,8 @@ struct Training: View {
                 session.last = session.paused ?? .now
                 persist()
               }.buttonStyle(.glass).disabled(session.sets.count + previous.count > 1000)
+              Text("Logs the same exercises, amounts and weights as completed sets in this round.")
+                .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
             }
             HStack {
               Button(
@@ -167,10 +169,12 @@ struct Training: View {
                     session.writeHealth = $0
                     persist()
                   })
-              ).font(TypeStyle.detail)
+              ).font(TypeStyle.detail).tint(Ink.Data.running)
             }
             Text(
-              "Sets and repetitions go to your Bok server. If your Watch is recording this workout, leave Apple Health saving off to avoid a duplicate."
+              canWrite
+                ? "Sets and reps go to Bok. Turn off Health saving if your Watch is recording this workout."
+                : "Sets and reps go to your Bok server."
             ).font(TypeStyle.caption).foregroundStyle(Ink.secondary)
           }
           Button("Discard session", role: .destructive) { discard = true }.frame(minHeight: 44)

@@ -135,3 +135,56 @@ public func overlapMinutes(_ a: DateInterval, _ b: DateInterval, on day: DateInt
   let end = min(a.end, b.end, day.end)
   return max(0, Int(ceil(end.timeIntervalSince(start) / 60)))
 }
+
+// Group backwards from the last day so the most recent week is always seven days.
+// Preserve partial calendar months at both ends of a rolling year.
+public struct HealthPeriod: Identifiable, Sendable {
+  public let days: [HealthDay]
+  public var id: Date { days[0].id }
+  public var dates: ClosedRange<Date> { id...days[days.count - 1].id }
+  public var sleep: Double? { days.mean(\.slept) }
+  public var trained: Int { days.filter { !$0.training.isEmpty }.count }
+
+  // Only compare equal spans with complete denominators, expressed in whole minutes.
+  public static func change(_ days: [HealthDay], length: Int) -> Int? {
+    guard length > 0, length <= days.count / 2 else { return nil }
+    let times = days.suffix(length * 2).compactMap(\.slept)
+    guard times.count == length * 2 else { return nil }
+    let difference = times.suffix(length).reduce(0, +) - times.prefix(length).reduce(0, +)
+    return Int((difference / Double(length) / 60).rounded())
+  }
+
+  public static func groups(
+    _ days: [HealthDay], monthly: Bool, calendar: Calendar = Calendar(identifier: .gregorian)
+  ) -> [Self] {
+    var result: [Self] = []
+    var end = days.count
+    while end > 0 {
+      var start = end - 1
+      if monthly {
+        while start > 0
+          && calendar.isDate(days[start - 1].id, equalTo: days[end - 1].id, toGranularity: .month)
+        {
+          start -= 1
+        }
+      } else {
+        start = max(0, end - 7)
+      }
+      result.append(Self(days: Array(days[start..<end])))
+      end = start
+    }
+    return result.reversed()
+  }
+}
+
+extension HealthDay {
+  // Local clock position from 18:00 on the previous day, independent of elapsed duration.
+  public func clockHour(_ date: Date, calendar: Calendar = Calendar(identifier: .gregorian))
+    -> Double
+  {
+    let parts = calendar.dateComponents([.hour, .minute, .second], from: date)
+    let day = calendar.dateComponents([.day], from: id, to: calendar.startOfDay(for: date)).day ?? 0
+    let hour = day * 24 + (parts.hour ?? 0) + 6
+    return Double(hour) + Double(parts.minute ?? 0) / 60 + Double(parts.second ?? 0) / 3600
+  }
+}

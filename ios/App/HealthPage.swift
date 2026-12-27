@@ -10,7 +10,13 @@ struct HealthPage: View {
   @AppStorage("training.inprogress") private var pending = Data()
   @State private var window = HealthWindow(.month, through: .now)
   @State private var selection: Date?
-  @State private var days: [HealthDay] = []
+  @State private var records: [HealthDay] = []
+  @State private var focus: ClosedRange<Date>?
+  @State private var scroll = ScrollPosition()
+  private var days: [HealthDay] {
+    guard let focus else { return records }
+    return records.filter { focus.contains($0.id) }
+  }
   @State private var index = CalendarIndex()
   @State private var reading = false
   @State private var note = ""
@@ -59,12 +65,8 @@ struct HealthPage: View {
         }.pickerStyle(.segmented)
         navigation
         if !enabled {
-          Button("Use Apple Health") { enabled = true }.buttonStyle(.glassProminent).tint(
-            Ink.primary
-          ).foregroundStyle(Ink.canvas)
-          Text(
-            "See sleep, workouts, steps and heart trends together. Readings stay on your iPhone."
-          ).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+          Text("To see sleep, steps and heart trends, open Settings → Health & workouts.")
+            .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
         }
         if !note.isEmpty { Text(note).font(TypeStyle.caption).foregroundStyle(Ink.warning) }
         if days.isEmpty && reading {
@@ -73,7 +75,11 @@ struct HealthPage: View {
         if !days.isEmpty && (enabled || !index.exercises.isEmpty) {
           HealthChart(
             days: days, selection: $selection, showSteps: showSteps, onSleep: { panel = .sleep },
-            onTraining: { panel = .logs })
+            onTraining: { panel = .logs },
+            openPeriod: { dates in
+              selection = nil
+              focus = dates
+            })
           Divider()
           if let selected {
             journal(selected)
@@ -94,15 +100,17 @@ struct HealthPage: View {
             }
           }
         }
-        if enabled {
-          Toggle("Show steps on chart", isOn: $showSteps).tint(Ink.Data.running).font(
-            TypeStyle.detail)
-          Toggle("Use Apple Health", isOn: $enabled).tint(Ink.Data.running).font(TypeStyle.detail)
-          Text(
-            "Missing nights count as zero after noon. A period without sleep records stays blank. Pull down to refresh after syncing."
-          ).font(TypeStyle.caption).foregroundStyle(Ink.secondary)
-        }
       }.padding(.horizontal, Measure.gutter).padding(.top, 64).padding(.bottom, 32)
+    }
+    .scrollPosition($scroll)
+    .onChange(of: focus) { scroll.scrollTo(edge: .top) }
+    .onChange(of: window) { focus = nil }
+    .onChange(of: selection) { _, date in
+      if let date, focus == nil, records.count > 31 {
+        focus =
+          HealthPeriod.groups(records, monthly: window.span == .year)
+          .first { $0.dates.contains(date) }?.dates
+      }
     }
     .task(id: key) { await load() }
     .refreshable { await load() }
@@ -110,6 +118,7 @@ struct HealthPage: View {
     .onChange(of: model.area) { _, p in if p == .health { refreshIfNeeded() } }
     .onChange(of: model.dailyRefresh) { _, _ in
       if model.area == .health {
+        focus = nil
         window = HealthWindow(window.span, through: .now)
         selection = cal.startOfDay(for: .now)
       }
@@ -162,7 +171,8 @@ struct HealthPage: View {
     }
   }
   private func resize(_ span: HealthSpan) {
-    var last = window.days.last!
+    var last = focus?.upperBound ?? window.days.last!
+    focus = nil
     if let selection, selection < cal.date(byAdding: .day, value: 1 - span.rawValue, to: last)! {
       last = min(Date(), cal.date(byAdding: .day, value: span.rawValue / 2, to: selection)!)
     }
@@ -180,6 +190,19 @@ struct HealthPage: View {
           TypeStyle.headline)
         Spacer()
         Button("Done") { self.selection = nil }.font(TypeStyle.detail).frame(minHeight: 44)
+      } else if let focus {
+        Button(window.span == .year ? "All months" : "All weeks", systemImage: "chevron.left") {
+          self.focus = nil
+        }.font(TypeStyle.detail).frame(minHeight: Measure.hit)
+        Spacer()
+        if focus.lowerBound == focus.upperBound {
+          Text(focus.lowerBound.formatted(date: .abbreviated, time: .omitted))
+        } else {
+          Text(
+            focus.lowerBound..<focus.upperBound, format: .interval.day().month(.abbreviated).year()
+          )
+          .font(TypeStyle.label).minimumScaleFactor(0.7)
+        }
       } else {
         Text(window.start..<window.days.last!, format: .interval.day().month(.abbreviated).year())
           .font(TypeStyle.label).minimumScaleFactor(0.7)
@@ -205,7 +228,7 @@ struct HealthPage: View {
     let request = key
     reading = true
     note = ""
-    days = []
+    records = []
     index = CalendarIndex()
     defer { if key == request { reading = false } }
     let connection = model.connection
@@ -219,7 +242,7 @@ struct HealthPage: View {
     }
     // The local chart should be readable while the server fetches the training log.
     guard key == request, !Task.isCancelled else { return }
-    if request.enabled { days = data.days }
+    if request.enabled { records = data.days }
     let local: CalendarIndex
     do { local = try await remote } catch {
       local = CalendarIndex()
@@ -234,7 +257,7 @@ struct HealthPage: View {
     }
     note = errors.joined(separator: "\n")
     index = local
-    days = data.days
+    records = data.days
     lastRead = .now
   }
 
@@ -325,12 +348,19 @@ struct HealthPage: View {
       } else if d.slept == nil {
         Text("No sleep reading available.")
       } else {
-        ForEach(["Unspecified", "Core", "Deep", "REM", "Awake"].indices, id: \.self) { i in
-          let parts = d.sleep.filter { $0.stage.rawValue == i }
+        Text("Colours identify sleep stages. Darker shades don’t mean better sleep.")
+          .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        ForEach([SleepPart.Stage.awake, .rem, .core, .deep, .unspecified], id: \.self) { stage in
+          let parts = d.sleep.filter { $0.stage == stage }
           if !parts.isEmpty {
-            LabeledContent(
-              ["Unspecified", "Core", "Deep", "REM", "Awake"][i],
-              value: healthDuration(parts.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) }))
+            LabeledContent {
+              Text(healthDuration(parts.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) }))
+            } label: {
+              HStack {
+                Circle().fill(Ink.Data.stage(stage)).frame(width: 9, height: 9)
+                Text(stage == .unspecified ? "Asleep without stage data" : stage.title)
+              }
+            }
           }
         }
       }
@@ -369,10 +399,14 @@ struct HealthPage: View {
         value: healthDuration(group.reduce(0) { $0 + $1.seconds })
           + (km > 0 ? " · " + km.formatted(.number.precision(.fractionLength(1))) + " km" : ""))
     }
+    let visibleDates = Set(days.map(\.id))
     ForEach(index.exercises.keys.sorted { $0.name < $1.name }, id: \.self) { key in
-      ExerciseTrend(measure: key, days: index.exercises[key] ?? [:]) { date in
-        selection = date
-        panel = nil
+      let sessions = (index.exercises[key] ?? [:]).filter { visibleDates.contains($0.key) }
+      if !sessions.isEmpty {
+        ExerciseTrend(measure: key, days: sessions) { date in
+          selection = date
+          panel = nil
+        }
       }
     }
     ForEach(list.reversed()) { d in
@@ -419,5 +453,30 @@ private struct SleepEditor: View {
         } catch { self.error = error.localizedDescription }
       }
     }.buttonStyle(.glass).disabled(saving || end <= start)
+  }
+}
+
+struct HealthSettings: View {
+  @AppStorage("useHealth") private var enabled = false
+  @AppStorage("health.showSteps") private var showSteps = true
+  var body: some View {
+    Form {
+      Section {
+        Toggle("Use Apple Health", isOn: $enabled)
+      } footer: {
+        Text(
+          "Show sleep, activity and heart readings from this iPhone. Readings stay on this device. Missing nights count as zero after noon. A period without sleep records stays blank."
+        )
+      }
+      Section("Charts") {
+        Toggle("Show steps on chart", isOn: $showSteps)
+      }
+      Section("Workouts") {
+        Text(
+          "With Apple Health on, Bok saves finished workouts to Health by default. You can turn this off for a workout your Watch is recording. Discarded sessions aren’t saved."
+        )
+        .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+      }
+    }.tint(Ink.Data.running).navigationTitle("Health & workouts")
   }
 }

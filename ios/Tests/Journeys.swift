@@ -140,6 +140,30 @@ import XCTest
     XCTAssertTrue(app.buttons["Search"].waitForExistence(timeout: 3))
   }
 
+  func testHealthSettings() {
+    let app = XCUIApplication()
+    app.launch()
+    XCTAssertTrue(app.buttons["Health"].waitForExistence(timeout: 8))
+    app.buttons["Health"].firstMatch.tap()
+    XCTAssertTrue(app.buttons["4 weeks"].waitForExistence(timeout: 4))
+    XCTAssertFalse(app.switches["Show steps on chart"].exists)
+    XCTAssertFalse(app.buttons["Use Apple Health"].exists)
+    app.buttons["Tools"].tap()
+    let settings = app.buttons["Settings"].firstMatch
+    if !settings.isHittable { app.swipeUp() }
+    settings.tap()
+    let link = app.buttons["Health & workouts"].firstMatch
+    XCTAssertTrue(link.waitForExistence(timeout: 4))
+    link.tap()
+    XCTAssertTrue(app.switches["Use Apple Health"].waitForExistence(timeout: 4))
+    let steps = app.switches["Show steps on chart"].firstMatch
+    let before = steps.value as? String
+    steps.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+    XCTAssertNotEqual(steps.value as? String, before)
+    steps.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+    XCTAssertEqual(steps.value as? String, before)
+  }
+
   func testTrainingResume() throws {
     let app = XCUIApplication()
     func openSession() throws {
@@ -172,7 +196,24 @@ import XCTest
     app.buttons["One more"].tap()
     app.buttons["Log set"].tap()
     app.buttons["Finish round 1"].tap()
-    app.buttons["Repeat previous round"].tap()
+    for i in 1...3 {
+      if i > 1 { app.buttons["Finish round \(i)"].tap() }
+      app.buttons["Copy round \(i) into round \(i+1)"].tap()
+    }
+    let fourth = app.buttons["Push-ups, round 4"]
+    XCTAssertTrue(fourth.waitForExistence(timeout: 3))
+    XCTAssertEqual(fourth.value as? String, "11")
+    let grid = app.scrollViews["Workout rounds"].firstMatch
+    grid.swipeRight()
+    let first = app.buttons["Push-ups, round 1"]
+    XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 4))
+    first.tap()
+    app.buttons["One more"].tap()
+    app.buttons["Save changes"].tap()
+    XCTAssertEqual(first.value as? String, "12")
+    grid.swipeLeft()
+    XCTAssertTrue(fourth.wait(for: \.isHittable, toEqual: true, timeout: 4))
+    XCTAssertEqual(fourth.value as? String, "11")
     app.buttons["Done"].firstMatch.tap()
     app.terminate()
     try openSession()

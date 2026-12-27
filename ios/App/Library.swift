@@ -825,6 +825,13 @@ struct SettingsView: View {
 
   var body: some View {
     Form {
+      Section("Health") {
+        NavigationLink {
+          HealthSettings()
+        } label: {
+          Label("Health & workouts", systemImage: "heart")
+        }
+      }
       Section("Connection") {
         if let c = m.connection {
           LabeledContent {

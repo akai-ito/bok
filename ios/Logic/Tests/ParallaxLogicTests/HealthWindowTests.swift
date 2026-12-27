@@ -94,3 +94,52 @@ extension HealthWindowTests {
     #expect(HealthTrend(year, field: \.cardio).points.map(\.value) == [44, 46])
   }
 }
+
+extension HealthWindowTests {
+  @Test func compareWeeksWithoutLosingDays() {
+    var days = HealthWindow(.quarter, through: last, calendar: cal).days.map(HealthDay.init)
+    days[89].countMissing = true
+    days[88].sleep = [SleepPart(.core, days[88].id, days[88].id.addingTimeInterval(21600))]
+    days[88].moves = [
+      .init(name: "Running", start: nil, seconds: 1800),
+      .init(name: "Strength", start: nil, seconds: 900),
+    ]
+    let weeks = HealthPeriod.groups(days, monthly: false, calendar: cal)
+    #expect(weeks.count == 13)
+    #expect(weeks.first?.days.count == 6)
+    #expect(weeks.last?.days.count == 7)
+    #expect(weeks.last?.sleep == 10800)
+    #expect(weeks.first?.sleep == nil)
+    #expect(weeks.last?.trained == 1)
+    #expect(weeks.flatMap(\.days).map(\.id) == days.map(\.id))
+    let year = HealthWindow(.year, through: last, calendar: cal).days.map(HealthDay.init)
+    let months = HealthPeriod.groups(year, monthly: true, calendar: cal)
+    #expect(months.count == 13)
+    #expect(months.last?.days.count == 12)
+    #expect(months.flatMap(\.days).map(\.id) == year.map(\.id))
+  }
+
+  @Test func changeRequiresComparableNights() {
+    var days = HealthWindow(.month, through: last, calendar: cal).days.map(HealthDay.init)
+    for i in days.indices {
+      let start = days[i].id
+      let length: Double = i < 21 ? 7 : 6
+      days[i].sleep = [SleepPart(.core, start, start.addingTimeInterval(3600 * length))]
+    }
+    #expect(HealthPeriod.change(days, length: 7) == -60)
+    #expect(HealthPeriod.change(days, length: 30) == nil)
+    days[27].sleep = []
+    #expect(HealthPeriod.change(days, length: 7) == nil)
+    days[27].countMissing = true
+    #expect(HealthPeriod.change(days, length: 7) == -111)
+  }
+
+  @Test func timelineUsesClockTimeAcrossMidnightAndDST() {
+    let start = cal.date(from: DateComponents(year: 2026, month: 3, day: 29))!
+    let day = HealthDay(start)
+    #expect(day.clockHour(start.addingTimeInterval(-21600), calendar: cal) == 0)
+    #expect(day.clockHour(start, calendar: cal) == 6)
+    #expect(day.clockHour(start.addingTimeInterval(5 * 3600), calendar: cal) == 12)
+    #expect(day.clockHour(start.addingTimeInterval(17 * 3600), calendar: cal) == 24)
+  }
+}

@@ -35,6 +35,20 @@ import XCTest
     XCTAssertTrue(day.isSelected)
     day.tap()
     XCTAssertFalse(day.isSelected)
+    for (range, back) in [("90 days", "All weeks"), ("Year", "All months")] {
+      app.buttons[range].firstMatch.tap()
+      let row = app.buttons["Open period"].firstMatch
+      XCTAssertTrue(row.waitForExistence(timeout: 4))
+      let image = XCTAttachment(screenshot: app.screenshot())
+      image.name = range
+      image.lifetime = .keepAlways
+      add(image)
+      row.tap()
+      XCTAssertTrue(app.buttons[back].waitForExistence(timeout: 4))
+      XCTAssertFalse(row.exists)
+      app.buttons[back].tap()
+      XCTAssertTrue(row.waitForExistence(timeout: 4))
+    }
     app.buttons["4 weeks"].firstMatch.tap()
     let steps = app.switches["Show steps on chart"].firstMatch
     steps.tap()
