@@ -1,0 +1,84 @@
+name: Parallax
+options:
+  deploymentTarget:
+    iOS: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: 6
+    TARGETED_DEVICE_FAMILY: 1
+    MARKETING_VERSION: 0.1
+    CURRENT_PROJECT_VERSION: 1
+    ASSETCATALOG_COMPILER_APPICON_NAME: ""
+targets:
+  Parallax:
+    type: application
+    platform: iOS
+    sources: [App,Shared]
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+    configFiles:
+      Debug: Config/App.xcconfig
+      Release: Config/App.xcconfig
+    entitlements:
+      path: Config/Parallax.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.usernotifications.time-sensitive: true
+    info:
+      path: Config/App.generated.plist
+      properties:
+        CFBundleDisplayName: Parallax
+        UIUserInterfaceStyle: Dark
+        UILaunchScreen: {}
+        NSContactsUsageDescription: Match people you choose to look up with their contact cards on this device.
+        NSCalendarsFullAccessUsageDescription: Find the exact occurrence you tapped and display its Calendar details.
+        NSSupportsLiveActivities: true
+        NSHealthShareUsageDescription: Show your workouts and sleep side by side. Health data stays on this device.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [parallaxpersonal]
+    dependencies:
+      - target: Glance
+  Glance:
+    type: app-extension
+    platform: iOS
+    sources: [Widgets,Shared]
+    configFiles:
+      Debug: Config/Widget.xcconfig
+      Release: Config/Widget.xcconfig
+    settings:
+      base:
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: Config/Widget.generated.plist
+      properties:
+        CFBundleDisplayName: Glance
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  Journeys:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Parallax
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.Parallax.Journeys
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Parallax
+schemes:
+  Parallax:
+    build:
+      targets:
+        Parallax: all
+        Journeys: [test]
+    test:
+      targets:
+        - name: Journeys
+          skippedTests: [Journeys/testLiveReply(), Journeys/testExampleServerScreens()]

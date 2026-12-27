@@ -1,0 +1,70 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Parallax · Connections</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{background:#050505;color:#fafafa;font:16px/1.5 -apple-system,system-ui,sans-serif;margin:0}
+main{max-width:810px;margin:7vh auto;padding:20px}h1{font-weight:540;letter-spacing:-1.8px;margin:9px 0 12px;font-size:37px}
+h2{font-size:21px;letter-spacing:-.4px;margin:0}p{color:#b6b6ba;margin:8px 0 18px}small{letter-spacing:2px;font-size:11px;color:#9faaa9}section,form{padding:24px;border-radius:25px;background:#171719;border:1px solid #ffffff14}#services{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:14px}input,button{font:inherit;border:0;border-radius:26px;padding:12px 18px}input{color:white;background:#262629;display:block;width:100%;margin:7px 0 19px}button{cursor:pointer;background:#eee;font-weight:550;color:#101012}img{width:100%;max-width:320px;border-radius:16px;display:block;margin:20px auto}strong{font-size:14px;font-weight:500;color:#8ce0c4;display:block;min-height:36px}[hidden]{display:none!important}form{max-width:520px;margin:0 auto 24px}footer{margin-top:18px;font-size:13px;color:#949498}
+</style>
+<main><p id="alert" role="alert" hidden></p><small>PARALLAX　 /　 PRIVATE SETUP</small><h1>Link your accounts</h1><p>Scan on your phone. Each session stays on your server. You can revoke it in the original app.</p>
+<form id="reg" method="post" action="/register" autocomplete="off" hidden><h2>Telegram application</h2><p>Stored in the private data directory.</p><label>App API ID<input name="id" type="password" autocomplete="off" inputmode="numeric" required></label><label>App API hash<input name="key" type="password" autocomplete="new-password" required></label><button>Save application</button></form>
+<div id="services" hidden>
+<section id="telegram"><h2>Telegram</h2><p>Settings → Devices → Link Desktop Device</p><strong aria-live="polite"></strong><img hidden alt="Telegram pairing code"><button>Show Telegram code</button></section>
+<section id="whatsapp"><h2>WhatsApp</h2><p>Settings → Linked Devices → Link a Device</p><strong aria-live="polite"></strong><img hidden alt="WhatsApp pairing code"><button>Show WhatsApp code</button></section>
+</div>
+<form id="two" method="post" action="/password" hidden><label>Telegram two-step password<input type="password" name="password" required autocomplete="off"></label><button>Verify on Telegram</button></form>
+<footer>These clients can access messages. Parallax provides no send action. WhatsApp uses an unofficial client. Only link it if you accept the account risk.</footer>
+</main>
+<script>
+const one=q=>document.querySelector(q)
+const message=one('#alert')
+function report(text){
+  message.textContent=text
+  message.hidden=!text
+}
+async function send(path,data){
+ const result=await fetch(path,{method:'POST',mode:'same-origin',credentials:'same-origin',body:data})
+ if(result.status===403)throw Error('This setup session has expired. Reload the page before trying again.')
+ if(result.status===400)throw Error('Check the values and try again. Nothing was saved.')
+ if(!result.ok)throw Error('Could not complete this step. Check the connection below.')
+}
+for(const form of document.forms){
+ form.addEventListener('submit',async event=>{
+   event.preventDefault()
+   const btn=form.querySelector('button')
+   btn.disabled=true
+   report('')
+   try{
+     await send(form.action,new URLSearchParams(new FormData(form)))
+     form.reset()
+     await update()
+   }catch(error){report(error.message)}finally{btn.disabled=false}
+ })
+}
+let timer
+async function update(){
+ clearTimeout(timer)
+ try{
+  const response=await fetch('/state')
+  if(!response.ok)throw Error()
+  const {state,registered}=await response.json()
+  one('#reg').hidden=registered
+  one('#services').hidden=!registered
+  one('#two').hidden=state.telegram!=='Two-step verification'
+  for(const [s,v] of Object.entries(state)){
+   const card=one('#'+s), qr=card.querySelector('img'), btn=card.querySelector('button')
+   card.querySelector('strong').textContent=v
+   qr.hidden=v!=='Scan with your phone'
+   btn.hidden=!(v==='Ready'||v==='Expired'||v==='Logged out'||v.startsWith('Stopped'))
+   if(!qr.hidden){const url='/code/'+s+'?t='+Date.now();const img=new Image();img.onload=()=>{if(!qr.hidden)qr.src=url};img.src=url}
+   else qr.removeAttribute('src')
+   btn.onclick=async()=>{btn.hidden=true;report('');try{await send('/start/'+s)}catch(error){report(error.message)}await update()}
+  }
+  if(Object.values(state).every(v=>v==='Connected')){
+   one('h1').textContent='Both accounts linked'
+   one('main>p:not(#alert)').textContent='The sessions are saved on your server. You can close this tab.'
+   return
+  }
+ }catch{for(const e of document.querySelectorAll('strong'))e.textContent='Setup disconnected';for(const q of document.images)q.hidden=true}
+ timer=setTimeout(update,1800)
+}update()
+</script></html>

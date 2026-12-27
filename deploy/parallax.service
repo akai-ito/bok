@@ -1,0 +1,16 @@
+[Unit]
+Description=Parallax personal service
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/parallax/server
+EnvironmentFile=%h/.local/share/parallax/service.env
+ExecStart=%h/parallax/server/.venv/bin/parallax serve
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

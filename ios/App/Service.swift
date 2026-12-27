@@ -1,0 +1,137 @@
+import Foundation
+import Security
+
+struct Panel: Decodable, Sendable {
+  struct Point: Decodable, Sendable {
+    let label: String
+    let value: Double?
+  }
+  let kind: String
+  let title: String
+  let unit: String
+  let items: [Point]
+}
+struct Event: Decodable, Sendable {
+  let type, status: String?
+  let thread, text, label, ref, state, model, draft: String?
+  let panel: Panel?
+  let input, output, cached: Int?
+  let elapsed, cost, confidence: Double?
+}
+struct StoredTurn: Decodable, Sendable {
+  let id, question, answer: String
+  let result: Event
+}
+struct Item: Decodable, Identifiable, Sendable {
+  struct Meta: Decodable, Sendable {
+    var end, origin, linked, address, name, recipient, messageID, uid: String?
+    var people: [String]?
+    var restricted, complete: Bool?
+  }
+  let id, kind, title, body, date, source: String
+  var meta: Meta?
+}
+struct Status: Decodable {
+  struct Source: Decodable {
+    let source, status, last: String
+    let count: Int
+  }
+  let version: Int
+  let studio: Bool
+  let sources: [Source]
+}
+struct Failure: LocalizedError {
+  let message: String
+  init(_ message: String) { self.message = message }
+  var errorDescription: String? { message }
+}
+struct Connection: Codable, Sendable {
+  var address: String
+  var token: String
+
+  private static let service = "parallax.personal.endpoint"
+  static var query: [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+      kSecAttrAccount as String: "owner",
+    ]
+  }
+  static func current() -> Connection? {
+    var q = query
+    q[kSecReturnData as String] = true
+    var result: CFTypeRef?
+    guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
+      let data = result as? Data
+    else { return nil }
+    return try? JSONDecoder().decode(Self.self, from: data)
+  }
+  func save() throws {
+    var attrs: [String: Any] = [
+      kSecValueData as String: try JSONEncoder().encode(self),
+      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+    ]
+    let status = SecItemUpdate(Self.query as CFDictionary, attrs as CFDictionary)
+    if status == errSecSuccess { return }
+    attrs.merge(Self.query) { a, _ in a }
+    guard status == errSecItemNotFound, SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
+    else {
+      throw Failure("Couldn’t save the connection in Keychain.")
+    }
+  }
+  static func forget() { SecItemDelete(query as CFDictionary) }
+  private static let session = URLSession(configuration: .ephemeral)
+  func request(
+    _ path: String, _ method: String = "GET", _ body: Data? = nil, params: [String: String] = [:]
+  ) throws -> URLRequest {
+    guard var url = URLComponents(string: address), let host = url.host,
+      url.scheme == "https" || (url.scheme == "http" && ["127.0.0.1", "localhost"].contains(host)),
+      url.user == nil, url.password == nil
+    else { throw Failure("Enter an HTTPS server address.") }
+    url.path = "/v1/" + path
+    url.queryItems =
+      params.isEmpty ? nil : params.map { URLQueryItem(name: $0.key, value: $0.value) }
+    guard let endpoint = url.url, token.count >= 32 else {
+      throw Failure("Check the address and access key.")
+    }
+    var request = URLRequest(url: endpoint, timeoutInterval: 245)
+    request.httpMethod = method
+    request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = body
+    return request
+  }
+  func check(_ response: URLResponse) throws {
+    guard let r = response as? HTTPURLResponse else { throw Failure("Unexpected server reply.") }
+    switch r.statusCode {
+    case 200...299: return
+    case 401: throw Failure("The server didn’t accept that access key.")
+    case 403: throw Failure("This source is for reading only.")
+    case 409: throw Failure("A reply is already in progress.")
+    default: throw Failure("Request failed (\(r.statusCode)).")
+    }
+  }
+  func fetch<T: Decodable & Sendable>(
+    _ path: String, params: [String: String] = [:], method: String = "GET", json: Data? = nil
+  ) async throws -> T {
+    let (data, response) = try await Self.session.data(
+      for: request(path, method, json, params: params))
+    try check(response)
+    return try JSONDecoder().decode(T.self, from: data)
+  }
+  func dismiss(_ item: Item) async throws {
+    let (_, response) = try await Self.session.data(for: request("notes/" + item.id, "DELETE"))
+    try check(response)
+  }
+  func stream(_ data: Data, receive: @MainActor @Sendable (Event) -> Void) async throws {
+    let (bytes, response) = try await Self.session.bytes(for: request("chat", "POST", data))
+    try check(response)
+    for try await line in bytes.lines {
+      try Task.checkCancellation()
+      let event = try JSONDecoder().decode(Event.self, from: Data(line.utf8))
+      if event.type == "error" { throw Failure(event.label ?? "Reply interrupted.") }
+      await receive(event)
+      if event.type == "done" { return }
+    }
+    throw Failure("The connection closed early. Your question is still here.")
+  }
+}

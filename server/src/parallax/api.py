@@ -1,0 +1,366 @@
+"""Authenticated, single-owner HTTP API. No connectors run at startup."""
+
+import asyncio
+import json
+import secrets
+import time
+from datetime import date, timedelta
+from typing import Literal
+from uuid import UUID, uuid4
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import Response, StreamingResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from pydantic import BaseModel, Field
+
+from . import routing
+from .answers import RULES, Output
+from .engine import ModelError
+from .store import Store, stamp
+
+
+class Previous(BaseModel):
+    question: str = Field(max_length=12000)
+    answer: str = Field(max_length=32000)
+
+
+class Chat(BaseModel):
+    question: str = Field(min_length=1, max_length=12000)
+    thread: UUID | None = None
+    turn: UUID = Field(default_factory=uuid4)
+    mode: Literal["codex", "web", "auto", "studio"] = "codex"
+    temporary: bool = False
+    previous: list[Previous] = Field(default_factory=list, max_length=6)
+    attach: list[str] = Field(default_factory=list, max_length=6)
+    draft_for: str | None = None
+
+
+class Note(BaseModel):
+    title: str = Field(min_length=1, max_length=180)
+    body: str = Field(max_length=48000)
+    source: str = Field(default="Personal", max_length=48)
+    origin: str | None = Field(default=None, max_length=250)
+
+
+class SetEntry(BaseModel):
+    exercise: str = Field(min_length=1, max_length=100)
+    amount: float = Field(gt=0, le=1e6)
+    unit: Literal["reps", "sec", "m"]
+    weight: float | None = Field(None, ge=0, le=5000)
+
+
+class Workout(BaseModel):
+    day: date
+    name: str = Field(min_length=1, max_length=90)
+    duration: float = Field(ge=0, le=604800)
+    sets: list[SetEntry] = Field(max_length=1000)
+    linked: str | None = None
+
+
+def make_app(home, key, *, runner=routing.run):
+    if len(key) < 32 or not key.isascii():
+        raise ValueError("Supply a private random access token.")
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    db = Store(home)
+    db.recover()
+    app.state.store = db
+    active = set()
+    slots = asyncio.Semaphore(3)
+
+    @app.middleware("http")
+    async def owner(req: Request, call_next):
+        if not secrets.compare_digest(
+            req.headers.get("authorization", "").encode(), ("Bearer " + key).encode()
+        ):
+            return Response(status_code=401)
+        if (
+            req.method == "POST"
+            and req.headers.get("content-type", "").split(";")[0] != "application/json"
+        ):
+            return Response(status_code=415)
+        if int(req.headers.get("content-length", "0")) > 2_000_000:
+            return Response(status_code=413)
+        r = await call_next(req)
+        r.headers["Cache-Control"] = "no-store"
+        return r
+
+    @app.get("/v1/status")
+    def status():
+        return {"version": 1, "studio": bool(routing.STUDIO), "sources": db.statuses()}
+
+    @app.get("/v1/usage")
+    def usage(days: int = Query(7, ge=1, le=365)):
+        return db.totals(days)
+
+    @app.get("/metrics")
+    def metrics():
+        return Response(
+            generate_latest(routing.registry), headers={"Content-Type": CONTENT_TYPE_LATEST}
+        )
+
+    @app.get("/v1/search")
+    def search(
+        q: str = Query("", max_length=300),
+        kind: str = "",
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0, le=100000),
+    ):
+        return db.search(q, kind, limit, offset)
+
+    @app.get("/v1/calendar")
+    def calendar(start: date, end: date):
+        if not start < end <= start + timedelta(days=370):
+            raise HTTPException(422)
+        return db.dates(start.isoformat(), end.isoformat())
+
+    @app.get("/v1/threads/{thread}")
+    def history(thread: UUID):
+        return db.history(str(thread))
+
+    def note_row(kind, note):
+        origin = db.get(note.origin) if note.origin else None
+        if note.origin and not origin:
+            raise HTTPException(404)
+        restricted = note.source in ("Telegram", "WhatsApp") or (
+            origin is not None and db.restricted(origin)
+        )
+        contact = (
+            {k: origin["meta"].get(k) for k in ("address", "name", "recipient", "messageID")}
+            if origin and origin["kind"] == "mail"
+            else {}
+        )
+        return {
+            "id": str(uuid4()),
+            "date": stamp(),
+            "kind": kind,
+            "title": note.title,
+            "body": note.body,
+            "source": "Draft" if kind == "draft" else "Saved",
+            "meta": {
+                "origin": note.origin,
+                "from": note.source,
+                "restricted": restricted,
+                **contact,
+            },
+        }
+
+    @app.post("/v1/notes/{kind}")
+    def save(kind: Literal["saved", "draft"], note: Note):
+        row = note_row(kind, note)
+        db.put([row])
+        return row
+
+    @app.put("/v1/drafts/{key}")
+    def edit(key: str, note: Note):
+        item = db.get(key)
+        if not item or item["kind"] != "draft":
+            raise HTTPException(404)
+        item.update(title=note.title, body=note.body, date=stamp())
+        db.put([item])
+        return item
+
+    @app.post("/v1/drafts/{key}/queued")
+    def queued(key: str):
+        # Local acknowledgement from Apple's composer. Does not send mail.
+        with db.db() as conn:
+            conn.execute(
+                "UPDATE records SET kind='queued',source='Queued in Mail' WHERE id=? AND kind='draft'",
+                (key,),
+            )
+        record = db.get(key)
+        if not record or record["kind"] != "queued":
+            raise HTTPException(404)
+        return record
+
+    @app.post("/v1/workouts")
+    def log(w: Workout):
+        row = {
+            "id": str(uuid4()),
+            "kind": "workout",
+            "title": w.name,
+            "date": w.day.isoformat(),
+            "source": "Training",
+            "body": "\n".join(
+                f"{s.exercise} · {s.amount:g} {s.unit}"
+                + (f" · {s.weight:g} kg" if s.weight else "")
+                for s in w.sets
+            ),
+            "meta": w.model_dump(mode="json"),
+        }
+        db.put([row])
+        return row
+
+    @app.delete("/v1/notes/{key}")
+    def remove(key: str):
+        if not db.delete(key):
+            raise HTTPException(404)
+        return Response(status_code=204)
+
+    @app.post("/v1/chat")
+    async def ask(chat: Chat):
+        if not chat.question.strip():
+            raise HTTPException(422)
+        if chat.temporary and (chat.thread or chat.draft_for):
+            raise HTTPException(422)
+        turn = str(chat.turn)
+        old = None if chat.temporary else db.existing(turn)
+        if old:
+            if old["question"] != chat.question or (
+                chat.thread and old["thread"] != str(chat.thread)
+            ):
+                raise HTTPException(409, "Turn identifier already used.")
+            if old["result"].get("status") != "complete":
+                raise HTTPException(409, old["result"].get("status", "interrupted"))
+            replay = [
+                {"type": "start", "thread": old["thread"], "turn": turn},
+                {"type": "delta", "text": old["answer"]},
+            ]
+            if "panel" in old["result"]:
+                replay.append({"type": "panel", "panel": old["result"]["panel"]})
+            replay.append({"type": "done", **old["result"]})
+            return Response(
+                "".join(json.dumps(e) + "\n" for e in replay), media_type="application/x-ndjson"
+            )
+        thread = str(chat.thread or uuid4())
+        if thread in active:
+            raise HTTPException(409, "This conversation is already answering.")
+        previous = (
+            [p.model_dump() for p in chat.previous]
+            if chat.temporary
+            else [
+                {"question": t["question"], "answer": t["answer"]}
+                for t in db.history(thread, 6)
+                if t["result"].get("status", "complete") == "complete"
+            ]
+        )
+        if chat.draft_for and any(ref != chat.draft_for for ref in chat.attach):
+            raise HTTPException(422, "Reply target must match the selected email.")
+        docs = []
+        for ref in dict.fromkeys(chat.attach + ([chat.draft_for] if chat.draft_for else [])):
+            item = db.get(ref)
+            if not item:
+                raise HTTPException(404)
+            if db.restricted(item):
+                raise HTTPException(403, "Messaging data is restricted to browsing.")
+            if ref == chat.draft_for and not item["meta"].get("complete"):
+                raise HTTPException(422, "Open the original. Incomplete emails cannot be drafted.")
+            if ref == chat.draft_for and item["kind"] != "mail":
+                raise HTTPException(422)
+            docs.append({k: item[k][:12000] for k in ("title", "body", "date", "source")})
+        task = chat.question
+        if chat.draft_for:
+            task = "Write only the requested draft reply to the last email. Never send it. " + task
+        prompt = (
+            RULES
+            + "\n"
+            + json.dumps({"prior": previous, "sources": docs, "request": task}, ensure_ascii=False)
+        )
+
+        async def events():
+            result = {}
+            start = time.monotonic()
+            engine = chat.mode
+            outcome = "cancelled"
+            first = None
+            consumed = {}
+            decided = False
+            out = Output()
+            try:
+                yield {"type": "start", "thread": thread, "turn": turn}
+                async with slots, asyncio.timeout(230):
+                    async for event in runner(chat.mode, task, prompt):
+                        kind = event["type"]
+                        if (
+                            kind == "tool"
+                            and event.get("ref") == "route"
+                            and event["state"] == "finished"
+                        ):
+                            db.meter(
+                                "decider",
+                                "success",
+                                time.monotonic() - start,
+                                None,
+                                event.get("usage", {}),
+                            )
+                            decided = True
+                            engine = "studio" if event["label"].endswith("Studio") else "codex"
+                        if kind == "delta":
+                            if first is None:
+                                first = time.monotonic() - start
+                            visible = out.feed(event["text"])
+                            if not visible:
+                                continue
+                            event = {"type": "delta", "text": visible}
+                        if kind == "usage":
+                            for metric in ("input", "output", "cached"):
+                                consumed[metric] = consumed.get(metric, 0) + event.get(metric, 0)
+                            if event.get("cost") is not None:
+                                consumed["cost"] = consumed.get("cost", 0) + event["cost"]
+                            event = {"type": "usage", **consumed}
+                            result["usage"] = event
+                        if kind == "model":
+                            result["model"] = event["label"]
+                        yield event
+                    for event in out.close():
+                        if "panel" in event:
+                            result["panel"] = event["panel"]
+                        yield event
+                if not out.text.strip() and not result.get("panel"):
+                    raise ModelError("Empty response.")
+                result["elapsed"] = round(time.monotonic() - start, 3)
+                if not chat.temporary:
+                    draft = None
+                    result["status"] = "complete"
+                    if chat.draft_for:
+                        draft = note_row(
+                            "draft",
+                            Note(
+                                title=("Re: " + db.get(chat.draft_for)["title"])[:180],
+                                body=out.text,
+                                origin=chat.draft_for,
+                                source="Mail",
+                            ),
+                        )
+                        result["draft"] = draft["id"]
+                    db.finish(turn, out.text, result, draft)
+                outcome = "success"
+                yield {"type": "done", **result}
+            except Exception as e:  # noqa: BLE001 - redact provider errors at the transport boundary
+                outcome = "error"
+                yield {
+                    "type": "error",
+                    "label": str(e)
+                    if isinstance(e, ModelError)
+                    else "Request stopped · " + type(e).__name__,
+                }
+            finally:
+                if engine == "auto" and not decided:
+                    engine = "decider"
+                db.meter(
+                    "codex" if engine == "web" else engine,
+                    outcome,
+                    time.monotonic() - start,
+                    first,
+                    consumed,
+                )
+                active.discard(thread)
+
+        async def lines():
+            stream = events()
+            try:
+                async for event in stream:
+                    yield json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n"
+            finally:
+                await stream.aclose()
+                if not chat.temporary:
+                    db.interrupt(turn)
+                active.discard(thread)
+
+        if not chat.temporary:
+            db.begin(turn, thread, chat.question)
+        active.add(thread)
+        return StreamingResponse(
+            lines(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"}
+        )
+
+    return app

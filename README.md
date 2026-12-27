@@ -1,0 +1,78 @@
+# Parallax
+
+A personal assistant for one iPhone and one private server. Start a conversation, review a reply,
+or open a plan in its original context. The SwiftUI client handles the interaction. A Python
+service keeps the history, connects to accounts, and routes model requests.
+
+<p align="center">
+  <img src="docs/images/home.png" width="28%" alt="A single line and an interactive discovery on a black screen">
+  <img src="docs/images/chart.png" width="28%" alt="A live answer comparing three fictional runs">
+  <img src="docs/images/plans.png" width="28%" alt="Month view with a tentative printmaking class">
+</p>
+
+## Try it
+
+A Mac with Xcode 26 and XcodeGen builds the app. For the service, install Python 3.12 or 3.13,
+uv and libmagic. The [deployment guide](docs/deploy.md) covers Linux, iPhone signing, models,
+account pairing and private access.
+
+```sh
+cd server
+uv sync --frozen
+uv run parallax init
+uv run parallax serve
+```
+
+In another terminal, from the checkout root, run the following.
+
+```sh
+cd ios
+xcodegen generate
+open Parallax.xcodeproj
+```
+
+Run the **Parallax** scheme in an iOS 26 simulator. Open **Tools → Settings**, enter
+`http://127.0.0.1:18745` and the key from `~/.local/share/parallax/access.token` on the same Mac.
+For real conversations, sign in to Codex on the server or configure an Ollama host. Private
+connectors start only through separate commands.
+
+## What you can do
+
+- **Chat.** Keep separate threads or use a temporary conversation. See public tool progress while an
+  answer streams. Scrub a chart, switch it to a table, or check off items in a list.
+- **Find.** Search across conversations, saved answers, mail, events and recent messages. Attach
+  an email or event to a question. WhatsApp and Telegram records are for browsing only.
+- **Review.** Ask for a draft, change the wording and review the recipient in Apple’s mail
+  composer. You control sending. Optionally set a reminder for a specific deadline.
+- **Plans and Health.** Compare calendar days with workouts and sleep read from HealthKit.
+  Record sets or rounds and resume an unfinished session. The Live Activity shows elapsed time
+  and the last set. Watch workouts stay separate.
+- **Shortcuts.** Jump to drafts or training from system shortcuts. Add the daily line or a
+  launcher widget to the Home Screen.
+
+<p align="center">
+  <img src="docs/images/draft.png" width="28%" alt="An editable draft beside the contact and original email">
+  <img src="docs/images/tools.png" width="28%" alt="Tools and account settings">
+  <img src="docs/images/server.png" width="28%" alt="Illustrative server activity by engine, with latency and token counts">
+</p>
+
+Screenshots use illustrative prompts, fictional records and example server counters. The chart
+came from a live request. The illustrated train discovery ships with the app.
+
+## Current boundaries
+
+This is an early test build. Live Activities, lock-screen alerts, HealthKit and the Mail, Calendar
+and Contacts handoffs still need validation on signed hardware. An original email link depends on
+Mail recognizing its Message-ID. The native composer creates a new message and does not guarantee
+threading. Drafts remain local to Parallax until you open the composer.
+
+Imports cover a window of recent text. Source deletions and edits are only partially reflected.
+There is no automatic delivery, unattended discovery engine, voice conversation, or Watch workout
+writer. Account linking is optional. Review provider terms and the unofficial WhatsApp client risk
+before pairing. The server is a single-user application and has no public signup flow.
+
+## Contribute
+
+The [HTTP contract](docs/contract.md) describes streaming, retries and storage.
+The [deployment guide](docs/deploy.md) includes test commands and explains where personal data
+lives. Keep examples synthetic and runtime files outside this repository.
