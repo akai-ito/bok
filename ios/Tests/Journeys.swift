@@ -151,7 +151,23 @@ import XCTest
     try openSession()
     try XCTSkipIf(app.buttons["Resume training"].exists, "Preserve an existing workout.")
     app.buttons["Log training"].firstMatch.tap()
+    XCTAssertTrue(app.buttons["Add exercise"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["Push-ups, round 1"].exists)
+    app.buttons["Add exercise"].tap()
+    let field = app.textFields["Exercise name"]
+    XCTAssertTrue(field.waitForExistence(timeout: 4))
+    field.tap()
+    field.typeText("Step overs")
+    app.buttons["Add"].firstMatch.tap()
+    let custom = app.buttons["Step overs"].firstMatch
+    XCTAssertTrue(custom.waitForExistence(timeout: 3))
+    XCTAssertTrue(custom.isSelected)
+    custom.tap()
+    app.buttons["Push-ups"].firstMatch.tap()
+    app.buttons["Done"].firstMatch.tap()
     XCTAssertTrue(app.buttons["Push-ups, round 1"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["Step overs, round 1"].exists)
+    if app.buttons["Save routine"].exists { app.buttons["Save routine"].tap() }
     app.buttons["Push-ups, round 1"].tap()
     app.buttons["One more"].tap()
     app.buttons["Log set"].tap()
@@ -163,10 +179,23 @@ import XCTest
     app.buttons["Log training"].firstMatch.tap()
     let value = app.buttons["Push-ups, round 2"]
     XCTAssertTrue(value.waitForExistence(timeout: 5))
-    XCTAssertEqual(value.value as? String, "21")
+    XCTAssertEqual(value.value as? String, "11")
     app.buttons["Discard session"].tap()
     app.buttons["Discard"].firstMatch.tap()
     XCTAssertTrue(app.buttons["Log training"].waitForExistence(timeout: 4))
+    app.terminate()
+    try openSession()
+    app.buttons["Log training"].firstMatch.tap()
+    XCTAssertTrue(app.buttons["Add exercise"].waitForExistence(timeout: 4))
+    XCTAssertFalse(app.buttons["Push-ups, round 1"].exists)
+    app.buttons["Add exercise"].tap()
+    XCTAssertTrue(custom.waitForExistence(timeout: 3))
+    XCTAssertFalse(custom.isSelected)
+    app.buttons["Done"].firstMatch.tap()
+    app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Use saved routine'")).firstMatch.tap()
+    XCTAssertEqual(app.buttons["Push-ups, round 1"].value as? String, "Empty")
+    app.buttons["Discard session"].tap()
+    app.buttons["Discard"].firstMatch.tap()
   }
 
   func testDiscoveryAndTools() {

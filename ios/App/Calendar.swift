@@ -35,6 +35,10 @@ struct Training: View {
   }
   @State private var session = Progress()
   @State private var slot: Slot?
+  @State private var picking = false
+  @State private var replacing = false
+  @State private var library = UserDefaults.standard.stringArray(forKey: "training.library") ?? []
+  @State private var routine = UserDefaults.standard.stringArray(forKey: "training.routine") ?? []
   @State private var note = ""
   @State private var blocked = ""
   @State private var saving = false
@@ -65,15 +69,51 @@ struct Training: View {
                 : "Session ended. Your sets are held on this phone until saving completes.")
             Button("Retry save") { Task { await save() } }.buttonStyle(.glassProminent)
           } else {
-            SetGrid(
-              exercises: exercises, rounds: session.rounds,
-              value: { n, r in
-                entry(n, r).map { $0.amount.formatted() + ($0.unit == "reps" ? "" : " " + $0.unit) }
-              }, select: { name, round in slot = Slot(name: name, round: round) })
-            Button("Add exercise", systemImage: "plus") {
-              slot = Slot(name: "", round: session.rounds)
+            if exercises.isEmpty {
+              if !routine.isEmpty {
+                Button {
+                  session.exercises = routine
+                  persist()
+                } label: {
+                  VStack(spacing: Measure.gap) {
+                    Label("Use saved routine", systemImage: "arrow.clockwise").font(
+                      TypeStyle.headline)
+                    Text(routine.joined(separator: " · ")).font(TypeStyle.detail).foregroundStyle(
+                      Ink.secondary)
+                  }.padding(Measure.content).frame(maxWidth: .infinity)
+                    .background(Ink.quietControl, in: .rect(cornerRadius: Measure.cardRadius))
+                }.buttonStyle(.plain)
+              }
+            } else {
+              SetGrid(
+                exercises: exercises, rounds: session.rounds,
+                value: { n, r in
+                  entry(n, r).map {
+                    $0.amount.formatted() + ($0.unit == "reps" ? "" : " " + $0.unit)
+                  }
+                }, select: { name, round in slot = Slot(name: name, round: round) })
             }
-            .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+            HStack {
+              Button("Add exercise", systemImage: "plus") { picking = true }
+                .frame(minHeight: Measure.hit)
+              Spacer()
+              if !exercises.isEmpty {
+                if routine == exercises {
+                  Label("Routine saved", systemImage: "checkmark").foregroundStyle(Ink.secondary)
+                } else {
+                  Button(routine.isEmpty ? "Save routine" : "Update routine") {
+                    if routine.isEmpty { saveRoutine() } else { replacing = true }
+                  }.frame(minHeight: Measure.hit)
+                }
+              }
+            }.font(TypeStyle.detail)
+              .confirmationDialog(
+                "Replace your saved routine?", isPresented: $replacing, titleVisibility: .visible
+              ) {
+                Button("Replace routine") { saveRoutine() }
+              } message: {
+                Text("Only the exercise list changes. Your past sets stay in training history.")
+              }
             if session.sets.count >= 1000 {
               Text("This session has reached 1,000 sets. End it before recording more.")
                 .foregroundStyle(Ink.warning)
@@ -140,11 +180,30 @@ struct Training: View {
       .navigationTitle("Bodyweight")
       .onAppear { if !loaded && blocked.isEmpty { restore() } }
       .sensoryFeedback(Feedback.record, trigger: session.sets.count)
+      .sheet(isPresented: $picking) {
+        MovementPicker(
+          exercises: exercises, library: library, recorded: Set(session.sets.map(\.exercise)),
+          routine: routine,
+          toggle: { name in
+            if exercises.contains(name) {
+              guard !session.sets.contains(where: { $0.exercise == name }) else { return }
+              session.exercises?.removeAll { $0 == name }
+            } else {
+              session.exercises?.append(name)
+              remember(name)
+            }
+            persist()
+          },
+          forget: { name in
+            library.removeAll { $0 == name }
+            UserDefaults.standard.set(library, forKey: "training.library")
+          })
+      }
       .sheet(item: $slot) { place in
         let existing = entry(place.name, place.round)
         SetEditor(
           name: place.name, round: place.round, existing: existing,
-          suggestion: session.sets.last { $0.exercise == place.name }, names: exercises
+          suggestion: session.sets.last { $0.exercise == place.name }
         ) { new in
           if existing == nil && session.sets.count >= 1000 {
             slot = nil
@@ -152,7 +211,7 @@ struct Training: View {
           }
           if let existing { session.sets.removeAll { $0.id == existing.id } }
           if let new {
-            if !exercises.contains(new.exercise) { session.exercises?.append(new.exercise) }
+            remember(new.exercise)
             session.sets.append(new)
             if existing == nil { session.last = session.paused ?? .now }
           }
@@ -192,11 +251,20 @@ struct Training: View {
       Text("\(session.sets.count) sets").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
     }
   }
+  private func saveRoutine() {
+    routine = exercises
+    UserDefaults.standard.set(routine, forKey: "training.routine")
+  }
+  private func remember(_ name: String) {
+    guard !library.contains(name) else { return }
+    library.append(name)
+    UserDefaults.standard.set(library, forKey: "training.library")
+  }
   private func restore() {
     do {
       if pending.isEmpty {
         session = Progress(
-          server: m.connection?.address, exercises: ["Push-ups", "Squats", "Pull-ups", "Dips"],
+          server: m.connection?.address, exercises: [],
           writeHealth: useHealth)
       } else {
         var old = try JSONDecoder().decode(Progress.self, from: pending)
@@ -225,6 +293,7 @@ struct Training: View {
           old.writeHealth = false
         }
         session = old
+        for entry in old.sets { remember(entry.exercise) }
       }
       loaded = true
       persist()
@@ -300,56 +369,114 @@ struct Training: View {
   }
 }
 
+private struct MovementPicker: View {
+  @Environment(\.dismiss) private var dismiss
+  let exercises, library: [String]
+  let recorded: Set<String>
+  let routine: [String]
+  let toggle, forget: (String) -> Void
+  @State private var custom = ""
+  @FocusState private var editing: Bool
+  private let suggestions = [
+    "Push-ups", "Squats", "Pull-ups", "Dips", "Calf raises", "Single-leg calf raises",
+    "Leg raises", "Lunges", "Chin-ups", "Incline push-ups", "Decline push-ups", "Diamond push-ups",
+  ]
+  private var name: String {
+    custom.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  }
+  private func matches(_ a: String, _ b: String) -> Bool {
+    a.caseInsensitiveCompare(b) == .orderedSame
+  }
+  private var known: [String] {
+    library + exercises.filter { !library.contains($0) }
+  }
+  private var choice: String {
+    (known + suggestions).first { matches(name, $0) } ?? name
+  }
+  private var valid: Bool {
+    (1...100).contains(name.unicodeScalars.count) && !exercises.contains(choice)
+  }
+  private func add() {
+    guard valid else { return }
+    toggle(choice)
+    custom = ""
+    editing = false
+  }
+  var body: some View {
+    NavigationStack {
+      List {
+        HStack {
+          TextField("Exercise name", text: $custom).focused($editing).onSubmit(add)
+          Button("Add", action: add).disabled(!valid).buttonStyle(.borderless)
+            .frame(minWidth: Measure.hit, minHeight: Measure.hit)
+        }
+        if !known.isEmpty {
+          Section("My exercises") {
+            ForEach(known, id: \.self) { name in
+              row(name).swipeActions {
+                if !exercises.contains(name) && !routine.contains(name) {
+                  Button("Forget", role: .destructive) { forget(name) }
+                }
+              }
+            }
+          }
+        }
+        Section("More exercises") {
+          ForEach(suggestions.filter { item in !known.contains { matches($0, item) } }, id: \.self)
+          { name in row(name) }
+        }
+      }.navigationTitle("Exercises").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+    }
+  }
+  private func row(_ name: String) -> some View {
+    Button {
+      toggle(name)
+    } label: {
+      HStack {
+        Text(name)
+        Spacer()
+        if exercises.contains(name) {
+          Image(systemName: "checkmark").foregroundStyle(Ink.Data.lifting)
+        }
+      }.frame(minHeight: Measure.hit).contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityLabel(name)
+      .accessibilityAddTraits(exercises.contains(name) ? .isSelected : [])
+      .disabled(recorded.contains(name))
+  }
+}
+
 private struct SetEditor: View {
   let round: Int
   let existing: Training.Entry?
-  let names: [String]
   let save: (Training.Entry?) -> Void
-  let adding: Bool
-  @State private var exercise: String
+  let name: String
   @State private var count: Int
   @State private var unit: String
   @State private var weight: String
   init(
     name: String, round: Int, existing: Training.Entry?, suggestion: Training.Entry?,
-    names: [String], save: @escaping (Training.Entry?) -> Void
+    save: @escaping (Training.Entry?) -> Void
   ) {
     self.round = round
     self.existing = existing
-    self.names = names
+    self.name = name
     self.save = save
-    adding = name.isEmpty
-    _exercise = State(initialValue: name)
     let item = existing ?? suggestion
-    let start = ["Push-ups": 20, "Squats": 30, "Pull-ups": 5, "Dips": 10][name] ?? 10
-    _count = State(initialValue: item.map { Int($0.amount) } ?? start)
+    _count = State(initialValue: item.map { Int($0.amount) } ?? 10)
     _unit = State(initialValue: item?.unit ?? "reps")
     _weight = State(initialValue: item?.weight.map { String($0) } ?? "")
   }
-  private var name: String { exercise.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var kg: Double? { Double(weight.replacingOccurrences(of: ",", with: ".")) }
   private var valid: Bool {
     (1...100).contains(name.unicodeScalars.count)
-      && (!adding || !names.contains { name.caseInsensitiveCompare($0) == .orderedSame })
       && (1...10000).contains(count)
       && (weight.isEmpty || (kg.map { $0.isFinite && (0...5000).contains($0) } ?? false))
   }
   var body: some View {
     ScrollView {
       VStack(spacing: 20) {
-        if adding {
-          TextField("Exercise name", text: $exercise).textFieldStyle(.roundedBorder)
-          Menu("Choose a movement") {
-            ForEach(
-              [
-                "Calf raises", "Single-leg calf raises", "Leg raises", "Lunges", "Chin-ups",
-                "Incline push-ups", "Decline push-ups", "Diamond push-ups",
-              ].filter { !names.contains($0) }, id: \.self
-            ) { n in Button(n) { exercise = n } }
-          }
-        } else {
-          Text(name).font(TypeStyle.title)
-        }
+        Text(name).font(TypeStyle.title)
         Text("Round \(round) · \(unit)").foregroundStyle(Ink.secondary)
         HStack {
           Button("One fewer", systemImage: "minus") { count -= 1 }.disabled(count <= 1)

@@ -16,13 +16,41 @@ import XCTest
     let before = chart.value as? String
     let point = chart.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.3))
     point.press(forDuration: 0.15, thenDragTo: chart.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.32)))
-    XCTAssertNotEqual(chart.value as? String,before)
+    XCTAssertNotEqual(chart.value as? String, before)
+    chart.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.32)).tap()
+    XCTAssertEqual(chart.value as? String, before)
+    point.tap()
+    XCTAssertNotEqual(chart.value as? String, before)
+    point.tap()
+    XCTAssertEqual(chart.value as? String, before)
     app.buttons["7 days"].firstMatch.tap()
     XCTAssertTrue(app.staticTexts["Core"].waitForExistence(timeout: 3))
     let weekly = XCTAttachment(screenshot: app.screenshot())
     weekly.name = "Week"
     weekly.lifetime = .keepAlways
     add(weekly)
+    let day = app.buttons.matching(NSPredicate(format: "label CONTAINS ', ' AND label CONTAINS ' sleep,'")).firstMatch
+    XCTAssertTrue(day.waitForExistence(timeout: 3))
+    day.tap()
+    XCTAssertTrue(day.isSelected)
+    day.tap()
+    XCTAssertFalse(day.isSelected)
+    app.buttons["4 weeks"].firstMatch.tap()
+    let steps = app.switches["Show steps on chart"].firstMatch
+    steps.tap()
+    XCTAssertTrue(app.descendants(matching: .any)["Sleep and training"].firstMatch.waitForExistence(timeout: 3))
+    let readings = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'All readings'")).firstMatch
+    for _ in 0..<3 where !readings.isHittable { app.swipeUp() }
+    XCTAssertTrue(readings.waitForExistence(timeout: 3))
+    readings.tap()
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' bpm'")).firstMatch.waitForExistence(timeout: 3))
+    readings.tap()
+    XCTAssertTrue(readings.waitForExistence(timeout: 3))
+    let trend = XCTAttachment(screenshot: app.screenshot())
+    trend.name = "Trend"
+    trend.lifetime = .keepAlways
+    add(trend)
+    app.swipeDown()
     app.buttons["Appearance"].tap()
     app.buttons["Large text"].firstMatch.tap()
     app.buttons["Health"].firstMatch.tap()

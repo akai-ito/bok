@@ -1,4 +1,3 @@
-import Charts
 import ParallaxLogic
 import SwiftUI
 
@@ -6,6 +5,7 @@ struct HealthPage: View {
   @Environment(Session.self) private var model
   @Environment(\.scenePhase) private var phase
   @Environment(\.dynamicTypeSize) private var size
+  @AppStorage("health.showSteps") private var showSteps = true
   @AppStorage("useHealth") private var enabled = false
   @AppStorage("training.inprogress") private var pending = Data()
   @State private var window = HealthWindow(.month, through: .now)
@@ -72,7 +72,7 @@ struct HealthPage: View {
         }
         if !days.isEmpty && (enabled || !index.exercises.isEmpty) {
           HealthChart(
-            days: days, selection: $selection, onSleep: { panel = .sleep },
+            days: days, selection: $selection, showSteps: showSteps, onSleep: { panel = .sleep },
             onTraining: { panel = .logs })
           Divider()
           if let selected {
@@ -95,6 +95,8 @@ struct HealthPage: View {
           }
         }
         if enabled {
+          Toggle("Show steps on chart", isOn: $showSteps).tint(Ink.Data.running).font(
+            TypeStyle.detail)
           Toggle("Use Apple Health", isOn: $enabled).tint(Ink.Data.running).font(TypeStyle.detail)
           Text(
             "Missing nights count as zero after noon. A period without sleep records stays blank. Pull down to refresh after syncing."
@@ -126,8 +128,11 @@ struct HealthPage: View {
             switch p {
             case .sleep: sleepDetails
             case .logs: training
-            case .heart: history(\.pulse, "bpm", Ink.Data.pulse)
-            case .cardio: history(\.cardio, "mL/kg/min", Ink.Data.running)
+            case .heart:
+              HealthTrendChart(days: days, field: \.pulse, unit: "bpm", color: Ink.Data.pulse)
+            case .cardio:
+              HealthTrendChart(
+                days: days, field: \.cardio, unit: "mL/kg/min", color: Ink.Data.running)
             case .add:
               if let date = selection {
                 SleepEditor(date: date) {
@@ -249,7 +254,9 @@ struct HealthPage: View {
         }
         Spacer(minLength: 1)
         if value != nil && !size.isAccessibilitySize {
-          spark(field, color).frame(width: 84, height: 35).accessibilityHidden(true)
+          HealthTrendChart(days: days, field: field, unit: unit, color: color, compact: true).frame(
+            width: 84, height: 35
+          ).accessibilityHidden(true)
         }
         Text(
           value.map { $0.formatted(.number.precision(.fractionLength(page == .heart ? 0 : 1))) }
@@ -258,34 +265,6 @@ struct HealthPage: View {
         Image(systemName: "chevron.right").glyph(11).foregroundStyle(.tertiary)
       }.frame(minHeight: 44).contentShape(Rectangle())
     }.buttonStyle(.plain)
-  }
-  private func spark(_ field: KeyPath<HealthDay, Double?>, _ color: Color) -> some View {
-    let values = days.compactMap { $0[keyPath: field] }
-    return Chart(days) { day in
-      if let n = day[keyPath: field] {
-        LineMark(x: .value("Day", day.id), y: .value("Reading", n)).lineStyle(
-          StrokeStyle(lineWidth: 1.6))
-        PointMark(x: .value("Day", day.id), y: .value("Reading", n)).symbolSize(8)
-      }
-    }.chartXScale(domain: window.start...window.end).chartYScale(
-      domain: ((values.min() ?? 0) - 0.5)...((values.max() ?? 0) + 0.5)
-    ).chartXAxis(.hidden).chartYAxis(.hidden).foregroundStyle(color)
-  }
-  @ViewBuilder private func history(
-    _ field: KeyPath<HealthDay, Double?>, _ unit: String, _ color: Color
-  ) -> some View {
-    if days.mean(field) == nil {
-      Text("No readings in this period. Check access in Health.")
-    } else {
-      spark(field, color).frame(height: 150)
-      ForEach(days.reversed()) { day in
-        if let value = day[keyPath: field] {
-          LabeledContent(
-            day.id.formatted(date: .abbreviated, time: .omitted),
-            value: value.formatted(.number.precision(.fractionLength(0...1))) + " " + unit)
-        }
-      }
-    }
   }
   @ViewBuilder private func journal(_ day: HealthDay) -> some View {
     Button {

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct HealthSpecimen: View {
   @State private var date: Date?
+  @State private var showSteps = true
   @State private var week = false
   @State private var selected: String?
   @State private var values: [String: Int] = [:]
@@ -10,6 +11,8 @@ struct HealthSpecimen: View {
     let window = HealthWindow(.month, through: .now)
     return window.days.enumerated().map { i, date in
       var day = HealthDay(date)
+      day.pulse = 52 + sin(Double(i) * 0.6) * 4 + Double(i * 17 % 3)
+      if i % 3 != 1 { day.cardio = 43.6 + sin(Double(i) * 0.37) + Double(i) / 10 }
       day.steps = Double(i == 18 ? 20430 : 1500 + i * 4313 % 13400)
       let start = date.addingTimeInterval(Double(i * 773 % 7500))
       day.countMissing = true
@@ -44,7 +47,16 @@ struct HealthSpecimen: View {
       if let date { Button(date.formatted(date: .complete, time: .omitted)) { self.date = nil } }
       HealthChart(
         days: week ? Array(Self.sample.suffix(7)) : Self.sample, selection: $date,
+        showSteps: showSteps,
         onSleep: { selected = "Sleep" }, onTraining: { selected = "Training" })
+      Toggle("Show steps on chart", isOn: $showSteps)
+      Divider()
+      Text("Resting heart rate").font(TypeStyle.title)
+      HealthTrendChart(days: Self.sample, field: \.pulse, unit: "bpm", color: Ink.Data.pulse)
+      Divider()
+      Text("VO₂ max").font(TypeStyle.title)
+      HealthTrendChart(
+        days: Self.sample, field: \.cardio, unit: "mL/kg/min", color: Ink.Data.running)
       if let selected { Text(selected) }
       Divider()
       Text("Bodyweight").font(TypeStyle.title)

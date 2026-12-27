@@ -115,6 +115,8 @@ struct PlansSheet: View {
             ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
           }
       }.background(Ink.canvas).navigationTitle("Upcoming").navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Ink.canvas, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .alert("Calendar couldn’t open on this iPhone.", isPresented: $calendarError) {
           Button("OK") {}
         }

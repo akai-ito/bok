@@ -35,6 +35,7 @@ func healthDuration(_ seconds: Double?) -> String {
 struct HealthChart: View {
   let days: [HealthDay]
   @Binding var selection: Date?
+  var showSteps = true
   var onSleep: () -> Void
   var onTraining: () -> Void
   private var chosen: HealthDay? { days.first { $0.id == selection } }
@@ -88,7 +89,8 @@ struct HealthChart: View {
       } else if !days.isEmpty {
         mirrored
           .accessibilityElement(children: .ignore)
-          .accessibilityLabel("Sleep, training and steps")
+          .accessibilityLabel(showSteps ? "Sleep, training and steps" : "Sleep and training")
+          .accessibilityAction(named: "Clear selection") { selection = nil }
           .accessibilityValue(chosen.map { summary($0) } ?? "Select a day")
           .accessibilityAdjustableAction { direction in
             let i =
@@ -96,8 +98,9 @@ struct HealthChart: View {
             selection = days[min(days.count - 1, max(0, i + (direction == .increment ? 1 : -1)))].id
           }
         key(
-          ["Sleep"] + legend + ["Steps"],
-          colors: [Ink.Data.sleep] + legend.map(Ink.Data.movement) + [Ink.Data.steps])
+          ["Sleep"] + legend + (showSteps ? ["Steps"] : []),
+          colors: [Ink.Data.sleep] + legend.map(Ink.Data.movement)
+            + (showSteps ? [Ink.Data.steps] : []))
       }
     }.sensoryFeedback(.selection, trigger: selection)
   }
@@ -127,7 +130,8 @@ struct HealthChart: View {
   private func summary(_ d: HealthDay) -> String {
     let steps = d.steps.map { Int($0).formatted() } ?? "No"
     return
-      "\(d.id.formatted(date:.abbreviated,time:.omitted)), \(healthDuration(d.slept)) sleep, \(healthDuration(d.seconds)) training, \(steps) steps"
+      "\(d.id.formatted(date:.abbreviated,time:.omitted)), \(healthDuration(d.slept)) sleep, \(healthDuration(d.seconds)) training"
+      + (showSteps ? ", \(steps) steps" : "")
   }
   private func key(_ labels: [String], colors: [Color]) -> some View {
     ViewThatFits {
@@ -198,21 +202,23 @@ struct HealthChart: View {
               y += h
             }
           }
-          if let steps = group.mean(\.steps) {
+          if showSteps, let steps = group.mean(\.steps) {
             let h = max(2, steps * 48 / peakSteps)
             mark(size.height - h, h, Ink.Data.steps)
           }
         }
-      }.frame(height: 274 + stepSpace).overlay(alignment: .top) {
-        HStack {
-          Label("Steps", systemImage: "figure.walk").foregroundStyle(Ink.Data.steps)
-          Spacer()
-          Text(shown.mean(\.steps).map { Int($0.rounded()).formatted() } ?? "—").monospacedDigit()
-          if selection == nil { Text("daily avg").foregroundStyle(Ink.secondary) }
-        }.font(.caption).padding(.top, 196)
+      }.frame(height: showSteps ? 274 + stepSpace : 190).overlay(alignment: .top) {
+        if showSteps {
+          HStack {
+            Label("Steps", systemImage: "figure.walk").foregroundStyle(Ink.Data.steps)
+            Spacer()
+            Text(shown.mean(\.steps).map { Int($0.rounded()).formatted() } ?? "—").monospacedDigit()
+            if selection == nil { Text("daily avg").foregroundStyle(Ink.secondary) }
+          }.font(.caption).padding(.top, 196)
+        }
       }
       HStack {
-        ForEach(0..<5, id: \.self) { i in
+        ForEach(dynamicSize.isAccessibilitySize ? [0, 2, 4] : [0, 1, 2, 3, 4], id: \.self) { i in
           if i != 0 { Spacer(minLength: 3) }
           let date = days[min(days.count - 1, i * days.count / 4)].id
           Text(yearly ? date.formatted(.dateTime.month()) : date.formatted(.dateTime.day().month()))
@@ -221,20 +227,19 @@ struct HealthChart: View {
       }.font(.caption2).foregroundStyle(Ink.secondary)
     }.overlay {
       GeometryReader { proxy in
-        let hit: (CGFloat) -> Void = { x in
+        let hit: (CGFloat, Bool) -> Void = { x, tap in
           let index = min(
             groups.count - 1, max(0, Int(x * CGFloat(groups.count) / max(1, proxy.size.width))))
           let group = groups[index]
-          selection = group[group.count / 2].id
+          selection = tap && group.contains { $0.id == selection } ? nil : group[group.count / 2].id
         }
         Color.clear.contentShape(Rectangle())
-          .onTapGesture(coordinateSpace: .local) { p in hit(p.x) }
           .simultaneousGesture(
-            DragGesture(minimumDistance: 3).onChanged { value in
+            DragGesture(minimumDistance: 10).onChanged { value in
               if abs(value.translation.width) > abs(value.translation.height) {
-                hit(value.location.x)
+                hit(value.location.x, false)
               }
-            })
+            }.exclusively(before: SpatialTapGesture().onEnded { hit($0.location.x, true) }))
       }
     }
   }
@@ -248,12 +253,12 @@ struct HealthChart: View {
             Text(t)
           }
         }
-        Text("Steps").frame(width: 50, alignment: .trailing)
+        if showSteps { Text("Steps").frame(width: 50, alignment: .trailing) }
       }.font(.caption2).foregroundStyle(Ink.secondary)
       VStack(spacing: 0) {
         ForEach(days) { d in
           Button {
-            selection = d.id
+            selection = selection == d.id ? nil : d.id
           } label: {
             HStack {
               Text(d.id.formatted(.dateTime.weekday(.abbreviated).day())).frame(
@@ -282,13 +287,16 @@ struct HealthChart: View {
                 .overlay(alignment: .leading) {
                   if d.slept == 0 { Text("  0h").foregroundStyle(Ink.secondary) }
                 }
-              Text(d.steps.map { Int($0).formatted(.number.notation(.compactName)) } ?? "—")
-                .foregroundStyle(Ink.Data.steps).frame(width: 50, alignment: .trailing)
+              if showSteps {
+                Text(d.steps.map { Int($0).formatted(.number.notation(.compactName)) } ?? "—")
+                  .foregroundStyle(Ink.Data.steps).frame(width: 50, alignment: .trailing)
+              }
             }.font(.caption).lineLimit(1).frame(minHeight: 44).contentShape(Rectangle())
           }.buttonStyle(.plain).background(
             selection == d.id ? Ink.quietControl : .clear, in: .rect(cornerRadius: 10)
           )
           .accessibilityLabel(summary(d))
+          .accessibilityAddTraits(selection == d.id ? .isSelected : [])
         }
       }
     }

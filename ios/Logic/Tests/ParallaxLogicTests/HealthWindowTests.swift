@@ -74,3 +74,23 @@ struct HealthWindowTests {
     #expect(day.seconds == 1950)
   }
 }
+
+extension HealthWindowTests {
+  @Test func trendsKeepActualReadingsAndSkipEmptyIntervals() {
+    var days = HealthWindow(.quarter, through: last, calendar: cal).days.map(HealthDay.init)
+    #expect(HealthTrend(days, field: \.cardio).points.isEmpty)
+    days[0].pulse = 60
+    days[6].pulse = 70
+    days[89].pulse = 50
+    let trend = HealthTrend(days, field: \.pulse)
+    #expect(trend.readings.map(\.value) == [60, 70, 50])
+    #expect(trend.points.map(\.value) == [65, 50])
+    #expect(trend.points.last?.end == days.last?.id)
+    #expect(trend.average == 60)
+    #expect(HealthTrend(Array(days.prefix(28)), field: \.pulse).points.map(\.value) == [60, 70])
+    var year = HealthWindow(.year, through: last).days.map(HealthDay.init)
+    year[0].cardio = 44
+    year[364].cardio = 46
+    #expect(HealthTrend(year, field: \.cardio).points.map(\.value) == [44, 46])
+  }
+}

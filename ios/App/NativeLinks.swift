@@ -5,42 +5,52 @@ import NaturalLanguage
 import SwiftUI
 import UserNotifications
 
-struct EventViewer: UIViewControllerRepresentable {
+// Keep the store alive for the lifetime of the event, including while editing.
+private struct CalendarOccurrence: Identifiable {
+  let id = UUID()
+  let store: EKEventStore
   let event: EKEvent
-  func makeUIViewController(context: Context) -> EKEventViewController {
+}
+
+private struct EventViewer: UIViewControllerRepresentable {
+  let occurrence: CalendarOccurrence
+  @Environment(\.dismiss) private var dismiss
+  func makeCoordinator() -> Coordinator { Coordinator(dismiss: dismiss) }
+  func makeUIViewController(context: Context) -> UINavigationController {
     let view = EKEventViewController()
-    view.event = event
-    view.allowsEditing = false
-    view.allowsCalendarPreview = false
-    return view
+    view.event = occurrence.event
+    view.allowsEditing = true
+    view.delegate = context.coordinator
+    return UINavigationController(rootViewController: view)
   }
-  func updateUIViewController(_ vc: EKEventViewController, context: Context) {}
+  func updateUIViewController(_ vc: UINavigationController, context: Context) {}
+
+  final class Coordinator: NSObject, EKEventViewDelegate {
+    let dismiss: DismissAction
+    init(dismiss: DismissAction) { self.dismiss = dismiss }
+    func eventViewController(
+      _ controller: EKEventViewController, didCompleteWith action: EKEventViewAction
+    ) {
+      Task { @MainActor [dismiss] in dismiss() }
+    }
+  }
 }
 
 @MainActor struct CalendarLink<Content: View>: View {
   let item: Item
   @ViewBuilder var content: () -> Content
-  @State private var store: EKEventStore?
-  @State private var chosen: EKEvent?
+  @State private var chosen: CalendarOccurrence?
   @State private var problem = ""
-  @State private var active = false
+  @State private var opening = false
   var body: some View {
     Button {
       Task { await open() }
     } label: {
       content()
     }.buttonStyle(.plain)
-      .sheet(isPresented: $active) {
-        NavigationStack {
-          if let chosen {
-            EventViewer(event: chosen).navigationTitle("Event").navigationBarTitleDisplayMode(
-              .inline
-            )
-            .toolbar {
-              ToolbarItem(placement: .confirmationAction) { Button("Done") { active = false } }
-            }
-          }
-        }
+      .disabled(opening)
+      .sheet(item: $chosen) { occurrence in
+        EventViewer(occurrence: occurrence).ignoresSafeArea()
       }
       .alert(
         "Calendar",
@@ -52,19 +62,25 @@ struct EventViewer: UIViewControllerRepresentable {
       }
   }
   func open() async {
+    guard !opening else { return }
+    opening = true
+    defer { opening = false }
     do {
       guard let uid = item.meta?.uid else { throw Failure("This item has no Calendar identifier.") }
-      let store = self.store ?? EKEventStore()
-      self.store = store
+      let store = EKEventStore()
       guard try await store.requestFullAccessToEvents() else {
         throw Failure("Enable calendar access to view this event.")
       }
       let allDay = item.date.count == 10
+      let fractional = ISO8601DateFormatter()
+      fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
       let f = DateFormatter()
       f.locale = Locale(identifier: "en_US_POSIX")
       f.dateFormat = "yyyy-MM-dd"
       guard
-        let start = allDay ? f.date(from: item.date) : ISO8601DateFormatter().date(from: item.date)
+        let start = allDay
+          ? f.date(from: item.date)
+          : ISO8601DateFormatter().date(from: item.date) ?? fractional.date(from: item.date)
       else { throw Failure("The event date couldn’t be read.") }
       let predicate = store.predicateForEvents(
         withStart: start.addingTimeInterval(-86400), end: start.addingTimeInterval(86400),
@@ -81,8 +97,7 @@ struct EventViewer: UIViewControllerRepresentable {
             ? "This occurrence isn’t in the calendars synced to your iPhone."
             : "More than one calendar contains this occurrence.")
       }
-      chosen = matches[0]
-      active = true
+      chosen = CalendarOccurrence(store: store, event: matches[0])
     } catch { problem = error.localizedDescription }
   }
 }
