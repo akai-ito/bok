@@ -32,7 +32,7 @@ xcodegen generate
 open Parallax.xcodeproj
 ```
 
-Run the **Parallax** scheme in an iOS 26 simulator. Open **Tools → Settings**, enter
+Run the **Parallax** scheme in an iOS 26 simulator. Open **Menu → Settings**, enter
 `http://127.0.0.1:18745` and the key from `~/.local/share/parallax/access.token` on the same Mac.
 For real conversations, sign in to Codex on the server or configure an Ollama host. Private
 connectors start only through separate commands.
@@ -46,6 +46,8 @@ connectors start only through separate commands.
 - **Find.** Search across conversations, saved answers, mail, events and recent messages. Attach
   an email or event to a question. Choose **Chats** to search inside replies and interactive
   answers. WhatsApp and Telegram records stay out of ordinary chats.
+- **Library.** Open a recent bookmark or choose **All saved**. Switch to **Discoveries** to
+  explore a topic. Practise a word, open Mail or Messages, or tap the draft count to review replies.
 - **Discover.** Explore a public topic and see the original source. A single finding can appear on
   Home. Save it for later or dismiss it. The train illustration lives in Discoveries.
 - **Mail.** Browse Inbox and Sent or search account folders. Review Reply All with the
@@ -62,7 +64,6 @@ connectors start only through separate commands.
 
 <p align="center">
   <img src="docs/images/draft.png" width="28%" alt="An editable draft beside the contact and original email">
-  <img src="docs/images/tools.png" width="28%" alt="Tools and account settings">
   <img src="docs/images/server.png" width="28%" alt="Illustrative server activity by engine, with latency and token counts">
 </p>
 
@@ -92,7 +93,7 @@ the email without web search and always waits for review. With a configured loca
 
 ## Explore the design system
 
-Open **Tools → Design Lab** in a Debug build or run the **DesignLab** simulator scheme.
+Open **Menu → Design Lab** in a Debug build or run the **DesignLab** simulator scheme.
 Try the same checklist and search filters as the app, inspect colour pairings, or drag through
 the effort preview on the Motion tab. Samples work offline and leave your model and workout
 settings alone. An iPhone is needed to feel the feedback.

@@ -56,7 +56,7 @@ have no verified account identity. Search directly to retrieve an actionable rec
 
 ## Use mail on iPhone
 
-Open Tools → Mail → Search mailbox folders. Choose a provider and folder, then browse or
+Open Library → Mail → Search mailbox folders. Choose a provider and folder, then browse or
 search on the provider. The general search box still searches the local index across sources.
 Thread follows Message-ID, References and In-Reply-To across selectable folders, up to 100
 linked identifiers. Mailbox reads use read-only selection and BODY.PEEK. Opening an original

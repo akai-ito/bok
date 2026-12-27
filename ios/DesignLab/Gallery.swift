@@ -123,6 +123,7 @@ private struct Components: View {
         }
         WorkingLabel(title: "Checking sources")
       }
+      LibrarySpecimen()
     }.frame(maxWidth: .infinity, alignment: .leading).buttonStyle(.plain)
   }
 }

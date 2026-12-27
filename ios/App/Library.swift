@@ -3,6 +3,9 @@ import SwiftUI
 struct Sidebar: View {
   @Environment(Session.self) private var m
   @Environment(\.solidControls) private var solid
+  #if DEBUG
+    @State private var lab = false
+  #endif
 
   var body: some View {
     ScrollView {
@@ -27,6 +30,23 @@ struct Sidebar: View {
           }.accessibilityLabel(area.rawValue).accessibilityAddTraits(
             m.area == area ? .isSelected : [])
         }
+        Button {
+          m.menu = false
+          m.sheet = .usage
+        } label: {
+          Label("Server activity", systemImage: "chart.bar")
+            .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        #if DEBUG
+          Button { lab = true } label: {
+            Label("Design Lab", systemImage: "swatchpalette")
+              .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+              .contentShape(Rectangle())
+          }.fullScreenCover(isPresented: $lab) {
+            Specimens(embedded: true).preferredColorScheme(.dark)
+          }
+        #endif
         Color.clear.frame(height: 22)
         if m.recent.isEmpty {
           if m.connection == nil {
@@ -101,71 +121,6 @@ struct Sidebar: View {
   }
 }
 
-struct Tools: View {
-  @Environment(Session.self) private var m
-  #if DEBUG
-    @State private var lab = false
-  #endif
-  var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 20) {
-        #if DEBUG
-          Button {
-            lab = true
-          } label: {
-            row("Design Lab", "swatchpalette", Ink.primary)
-          }.buttonStyle(.plain).accessibilityLabel("Design Lab").tile()
-            .fullScreenCover(isPresented: $lab) {
-              Specimens(embedded: true).preferredColorScheme(.dark)
-            }
-        #endif
-        VStack(spacing: 0) {
-          entry(.train, "sparkles", Ink.accent)
-          separator
-          entry(.saved, "bookmark", Ink.primary)
-        }.tile()
-        VStack(spacing: 0) {
-          entry(.draft, "square.and.pencil", Ink.accent, count: m.drafts.count)
-          separator
-          entry(.mail, "envelope", Ink.primary)
-          separator
-          entry(.message, "bubble.left.and.bubble.right", Ink.primary)
-        }.tile()
-        VStack(spacing: 0) {
-          entry(.words, "textformat.abc", Ink.primary)
-          separator
-          entry(.usage, "chart.bar", Ink.primary)
-          separator
-          entry(.settings, "gearshape", Ink.secondary)
-        }.tile()
-      }.padding(.horizontal, 18).padding(.top, 76).padding(.bottom, 102)
-    }
-  }
-
-  private var separator: some View { Divider().padding(.leading, 56) }
-
-  private func entry(_ page: Sheet, _ symbol: String, _ tint: Color, count: Int = 0) -> some View {
-    Button {
-      m.sheet = page
-    } label: {
-      row(page.title, symbol, tint, count: count)
-    }.buttonStyle(.plain).accessibilityLabel(page.title)
-      .accessibilityValue(count > 0 ? "\(count) to review" : "")
-  }
-  private func row(_ title: String, _ symbol: String, _ tint: Color, count: Int = 0) -> some View {
-    HStack(spacing: 14) {
-      Image(systemName: symbol).glyph(18).foregroundStyle(tint).frame(width: 24)
-      Text(title).font(TypeStyle.label).tracking(-0.2)
-      Spacer(minLength: 0)
-      if count > 0 {
-        Text("\(count)").monospacedDigit().foregroundStyle(Ink.accent)
-      }
-      Image(systemName: "chevron.right").glyph(12).foregroundStyle(Ink.secondary)
-    }.multilineTextAlignment(.leading).padding(.horizontal, 18).padding(.vertical, 8)
-      .frame(minHeight: 56).contentShape(Rectangle())
-  }
-}
-
 struct Destination: View {
   @Environment(Session.self) var m
   let page: Sheet
@@ -175,7 +130,18 @@ struct Destination: View {
         switch page {
         case .settings: SettingsView()
         case .usage: UsagePage()
-        case .train: DiscoveriesPage()
+        case .saved:
+          if let item = m.libraryItem, item.kind == "saved" {
+            ItemPage(item: item) { _ in m.sheet = nil }
+          } else {
+            IndexPage(page: page)
+          }
+        case .train:
+          if let item = m.libraryItem, item.kind == "discovery" {
+            FindingPage(item: item)
+          } else {
+            DiscoveriesPage()
+          }
         case .finding:
           if let item = m.featured { FindingPage(item: item) }
         case .workout: Training()
@@ -990,21 +956,18 @@ struct SettingsView: View {
 
 struct Practice: View {
   @Environment(\.reducedMotion) private var reduce
-  @AppStorage("practice") private var terms = ""
+  private var practice = PracticeWords()
   @State private var term = ""
-  @State private var index = 0
-  var words: [String] { terms.split(separator: "\n").map(String.init) }
   var body: some View {
     VStack(spacing: 32) {
       Spacer()
-      if !words.isEmpty {
-        Text(words[index % words.count]).font(.largeTitle.weight(.medium)).contentTransition(
+      if let word = practice.current {
+        Text(word).font(.largeTitle.weight(.medium)).contentTransition(
           reduce ? .identity : .opacity)
         Text("Use it in a sentence.").foregroundStyle(.secondary)
-        if words.count > 1 {
-          Button("Next word") { withAnimation(Rhythm.tap(reduce)) { index += 1 } }.buttonStyle(
-            .glass
-          ).sensoryFeedback(Feedback.selection, trigger: index)
+        if practice.words.count > 1 {
+          Button("Next word") { practice.next() }.buttonStyle(.glass)
+            .sensoryFeedback(Feedback.selection, trigger: word)
         }
       } else {
         Text("Which word keeps slipping away?").font(.title2)
@@ -1014,14 +977,7 @@ struct Practice: View {
         TextField("Add a word", text: $term)
         Button("Add") {
           let word = term.trimmingCharacters(in: .whitespacesAndNewlines)
-          if let existing = words.firstIndex(where: {
-            $0.localizedCaseInsensitiveCompare(word) == .orderedSame
-          }) {
-            index = existing
-          } else {
-            index = words.count
-            terms += word + "\n"
-          }
+          practice.add(word)
           term = ""
         }.disabled(term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }.padding().glass()

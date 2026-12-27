@@ -25,39 +25,45 @@ extension Session {
   }
 }
 
-private struct DiscoveryArt: View {
+struct DiscoveryArt: View {
   let item: Item
   var body: some View {
     if item.meta?.link?.localizedCaseInsensitiveContains("pulfrich") == true {
       Canvas { context, size in
         let centre = CGPoint(x: size.width / 2, y: -7)
         let radius = size.height * 0.83
-        let focus = CGPoint(x: centre.x + 11, y: centre.y + radius - 1.5)
+        let scale = size.height / Measure.artSize
+        let bobRadius = 6 * sqrt(scale)
+        let focus = CGPoint(x: centre.x + 11 * scale, y: centre.y + radius - 1.5 * scale)
         context.fill(
           Path(CGRect(origin: .zero, size: size)),
           with: .radialGradient(
             Gradient(colors: [Ink.Figure.moon, Ink.Figure.shadow, Ink.Figure.night]),
-            center: focus, startRadius: 0, endRadius: size.width * 0.94))
+            center: focus, startRadius: 0, endRadius: size.height * 0.94))
         var swing = Path()
         swing.addArc(
           center: centre, radius: radius, startAngle: .degrees(52), endAngle: .degrees(128),
           clockwise: false)
         context.stroke(swing, with: .color(.white.opacity(0.41)), lineWidth: 0.7)
         for dx in stride(from: -17, through: 11, by: 7) {
-          let x = centre.x + CGFloat(dx)
-          let y = centre.y + sqrt(radius * radius - CGFloat(dx * dx))
+          let offset = CGFloat(dx) * scale
+          let x = centre.x + offset
+          let y = centre.y + sqrt(radius * radius - offset * offset)
           var wire = Path()
           wire.move(to: centre)
           wire.addLine(to: CGPoint(x: x, y: y))
           let alpha = dx == 11 ? 0.88 : 0.14
           context.stroke(wire, with: .color(.white.opacity(alpha)), lineWidth: 0.85)
-          let bob = Path(ellipseIn: CGRect(x: x - 6, y: y - 6, width: 12, height: 12))
+          let bob = Path(
+            ellipseIn: CGRect(
+              x: x - bobRadius, y: y - bobRadius, width: bobRadius * 2, height: bobRadius * 2))
           let gradient = Gradient(colors: [Color.white, Ink.Figure.highlight, Ink.Figure.falloff])
           context.opacity = alpha
           context.fill(
             bob,
             with: .radialGradient(
-              gradient, center: CGPoint(x: x - 2, y: y - 3), startRadius: 0, endRadius: 10))
+              gradient, center: CGPoint(x: x - bobRadius / 3, y: y - bobRadius / 2),
+              startRadius: 0, endRadius: bobRadius * 1.65))
           context.opacity = 1
         }
       }
@@ -76,43 +82,52 @@ struct FindingPreview: View {
   }
 }
 
-struct DiscoveriesPage: View {
+struct DiscoveryComposer: View {
   @Environment(Session.self) var m
   @State private var topic = ""
   @State private var composing = false
   @FocusState private var writing: Bool
   private var trimmed: String { topic.trimmingCharacters(in: .whitespacesAndNewlines) }
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 18) {
-        if m.researching {
-          WorkingLabel(title: "Checking sources. You can leave this page.")
-        } else if m.connection != nil {
-          if composing {
-            TextField("A public topic to explore", text: $topic, axis: .vertical)
-              .lineLimit(2...5).focused($writing).padding(16).tile()
-            HStack {
-              Button("Cancel") { composing = false }
-              Spacer()
-              Button("Research") {
-                m.research(trimmed)
-                composing = false
-                topic = ""
-              }.buttonStyle(.glass).disabled(!(5...300).contains(trimmed.unicodeScalars.count))
-            }
-          } else {
-            Button("Explore a topic", systemImage: "plus") {
-              composing = true
-              writing = true
-            }.buttonStyle(.glass)
+    VStack(alignment: .leading, spacing: Measure.inset) {
+      if m.researching {
+        WorkingLabel(title: "Checking sources. You can leave this page.")
+      } else if m.connection != nil {
+        if composing {
+          TextField("A public topic to explore", text: $topic, axis: .vertical)
+            .lineLimit(2...5).focused($writing).padding(16).tile()
+          HStack {
+            Button("Cancel") { composing = false }
+            Spacer()
+            Button("Research") {
+              m.research(trimmed)
+              composing = false
+              topic = ""
+            }.buttonStyle(.glass).disabled(!(5...300).contains(trimmed.unicodeScalars.count))
           }
         } else {
-          Text("Connect a server in Settings to research a topic.").font(TypeStyle.detail)
-            .foregroundStyle(Ink.secondary)
+          Button("Explore a topic", systemImage: "plus") {
+            composing = true
+            writing = true
+          }.buttonStyle(.glass)
         }
-        if !m.researchNote.isEmpty {
-          Text(m.researchNote).font(TypeStyle.detail).foregroundStyle(.secondary)
-        }
+      } else {
+        Text("Connect a server in Settings to research a topic.").font(TypeStyle.detail)
+          .foregroundStyle(Ink.secondary)
+      }
+      if !m.researchNote.isEmpty {
+        Text(m.researchNote).font(TypeStyle.detail).foregroundStyle(.secondary)
+      }
+    }
+  }
+}
+
+struct DiscoveriesPage: View {
+  @Environment(Session.self) var m
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        DiscoveryComposer()
         ForEach(m.findings) { item in
           NavigationLink {
             FindingPage(item: item)
@@ -196,7 +211,7 @@ struct FindingPage: View {
         guard c.token == m.connection?.token else { return }
         if action == "saved" {
           saved = true
-          note = "Find this again in Tools → Saved."
+          note = "Find this again in Library → Saved."
         } else {
           dismiss()
         }

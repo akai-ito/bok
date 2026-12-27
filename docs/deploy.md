@@ -32,7 +32,7 @@ integrity and open representative conversations, drafts and workouts before rely
 For the iOS simulator on the same Mac, use `http://127.0.0.1:18745`. On a Linux host joined to
 a tailnet, one possible private endpoint is `tailscale serve --bg --https=9444 http://127.0.0.1:18745`.
 Check `tailscale serve status` and confirm that the chosen port is tailnet-only. Use the resulting
-HTTPS address in **Tools → Settings**. Transfer the access key through a trusted local channel.
+HTTPS address in **Menu → Settings**. Transfer the access key through a trusted local channel.
 The phone keeps it in Keychain. Never put a key in a URL, screenshot or issue.
 
 ### Model configuration
@@ -56,7 +56,7 @@ The composer offers model and reasoning effort for a single answer. Chat can sea
 needed. Usage since this change separates turns that start a search from other Codex calls.
 Earlier Codex totals include both. Discovery has its own research counter.
 
-Use **Tools → Server activity** for daily aggregates. A Prometheus scraper can read `/metrics`
+Use **Menu → Server activity** for daily aggregates. A Prometheus scraper can read `/metrics`
 with the same bearer key. The optional environment variables `PARALLAX_CODEX_USD_PER_MILLION`,
 `PARALLAX_STUDIO_USD_PER_MILLION` and `PARALLAX_DECIDER_USD_PER_MILLION` accept three comma-separated
 prices per million input, cached input and output tokens. Omit unknown rates. These estimates
@@ -109,7 +109,7 @@ Revoke linked sessions in the original apps to disconnect them.
 
 ## Optional research and drafts
 
-With Codex signed in, use **Tools → Discoveries → Explore a topic** or run
+With Codex signed in, use **Library → Discoveries → Explore a topic** or run
 `uv run parallax research --topic "A tabletop optical experiment"`. Research sends the topic and
 prior discovery titles and URLs to web-enabled Codex. Keep the topic public. No account messages
 are selected. Review the linked source yourself. Search completion and response validation do

@@ -34,13 +34,13 @@ enum AnswerMode: String, CaseIterable {
 enum Area: String, CaseIterable, Identifiable {
   case home = "Home"
   case health = "Health"
-  case tools = "Tools"
+  case library = "Library"
   var id: Self { self }
   var symbol: String {
     switch self {
     case .home: "house.fill"
     case .health: "heart"
-    case .tools: "circle.grid.2x2"
+    case .library: "circle.grid.2x2"
     }
   }
 }
@@ -215,6 +215,7 @@ struct Exchange: Identifiable {
   var composerFocused = false
   var composerBoundary: CGFloat = 0
   var editing: Item?
+  var libraryItem: Item?
   var trainingDate = Date()
   var dailyRefresh = 0
   private var selection = UUID()
@@ -246,6 +247,7 @@ struct Exchange: Identifiable {
     localEdits.removeAll()
     checks.removeAll()
     editing = nil
+    libraryItem = nil
     recent = []
     drafts = []
   }

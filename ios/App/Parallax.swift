@@ -173,6 +173,7 @@ struct Shell: View {
           Task { await m.refresh() }
         }
         m.editing = nil
+        m.libraryItem = nil
       }
     ) { page in
       destination(page)
@@ -197,7 +198,7 @@ struct Shell: View {
     switch area {
     case .home: HomePage(hero: hero)
     case .health: HealthPage()
-    case .tools: Tools()
+    case .library: LibraryPage()
     }
   }
   private var header: some View {
@@ -322,7 +323,7 @@ struct Dock: View {
                 HomeGlyph().stroke(
                   style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
               }
-            } else if area == .tools {
+            } else if area == .library {
               VStack(spacing: 3.6) {
                 ForEach(0..<2, id: \.self) { _ in
                   HStack(spacing: 3.6) {

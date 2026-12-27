@@ -18,7 +18,7 @@ struct Item: Decodable, Identifiable, Sendable {
   struct Meta: Decodable, Sendable {
     var end, origin, linked, address, name, recipient, messageID, uid: String?
     var change, reason, changed: String?
-    var hook, link, why, state, topic, publisher, match: String?
+    var hook, link, why, state, topic, publisher, match, from: String?
     var people: [String]?
     var restricted, complete: Bool?
     var provider, folder, movedTo: String?

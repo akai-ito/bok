@@ -4,8 +4,8 @@ import XCTest
   func testFeedbackLab() {
     let app = XCUIApplication()
     app.launch()
-    XCTAssertTrue(app.buttons["Tools"].waitForExistence(timeout: 8))
-    app.buttons["Tools"].tap()
+    XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 8))
+    app.buttons["Menu"].tap()
     let lab = app.buttons["Design Lab"]
     XCTAssertTrue(lab.waitForExistence(timeout: 4))
     lab.tap()
@@ -148,7 +148,7 @@ import XCTest
     XCTAssertTrue(app.buttons["4 weeks"].waitForExistence(timeout: 4))
     XCTAssertFalse(app.switches["Show steps on chart"].exists)
     XCTAssertFalse(app.buttons["Use Apple Health"].exists)
-    app.buttons["Tools"].tap()
+    app.buttons["Menu"].tap()
     let settings = app.buttons["Settings"].firstMatch
     if !settings.isHittable { app.swipeUp() }
     settings.tap()
@@ -239,17 +239,42 @@ import XCTest
     app.buttons["Discard"].firstMatch.tap()
   }
 
+  func testLibraryShortcuts() {
+    let app = XCUIApplication()
+    app.launchArguments = ["-practice", #""liminal\noblique\n""#]
+    app.launch()
+    XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 8))
+    app.buttons["Library"].tap()
+    XCTAssertTrue(app.buttons["Saved"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.buttons["Saved"].isSelected)
+    XCTAssertTrue(app.buttons["Mail"].exists)
+    XCTAssertTrue(app.buttons["Messages"].exists)
+    let practice = app.buttons["Word practice"].firstMatch
+    let expected = practice.value as? String == "liminal" ? "oblique" : "liminal"
+    app.buttons["Next word"].firstMatch.tap()
+    XCTAssertEqual(practice.value as? String, expected)
+    practice.tap()
+    XCTAssertTrue(app.staticTexts[expected].waitForExistence(timeout: 4))
+    app.buttons["Done"].firstMatch.tap()
+    app.buttons["Messages"].firstMatch.tap()
+    XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 4))
+    app.buttons["Done"].firstMatch.tap()
+    app.buttons["Mail"].firstMatch.tap()
+    XCTAssertTrue(app.navigationBars["Mail"].waitForExistence(timeout: 4))
+  }
+
   func testDiscoveryAndTools() {
     let app = XCUIApplication()
     app.launch()
-    XCTAssertTrue(app.buttons["Tools"].waitForExistence(timeout: 8))
-    app.buttons["Tools"].tap()
+    XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 8))
+    app.buttons["Library"].tap()
     XCTAssertTrue(app.buttons["Discoveries"].waitForExistence(timeout: 4))
-    let tools = XCTAttachment(screenshot: app.screenshot())
-    tools.name = "Tools"
-    tools.lifetime = .keepAlways
-    add(tools)
+    let library = XCTAttachment(screenshot: app.screenshot())
+    library.name = "Library"
+    library.lifetime = .keepAlways
+    add(library)
     app.buttons["Discoveries"].tap()
+    app.buttons["All discoveries"].tap()
     XCTAssertTrue(app.buttons["The last train home"].waitForExistence(timeout: 5))
     app.buttons["The last train home"].tap()
     let control = app.sliders.firstMatch
@@ -320,7 +345,7 @@ import XCTest
     app.terminate()
     app.launchArguments = []
     app.launch()
-    XCTAssertTrue(app.buttons["Tools"].waitForExistence(timeout: 6))
+    XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 6))
     XCTAssertFalse(app.buttons["1 to review"].waitForExistence(timeout: 2))
   }
 
@@ -349,9 +374,11 @@ import XCTest
     app.navigationBars.buttons.firstMatch.tap()
     XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 4))
     app.buttons["Done"].firstMatch.tap()
-    app.buttons["Tools"].firstMatch.tap()
+    app.buttons["Library"].firstMatch.tap()
+    XCTAssertTrue(app.buttons["All saved"].waitForExistence(timeout: 5))
+    shot("Library")
+    app.buttons["Menu"].tap()
     XCTAssertTrue(app.buttons["Server activity"].waitForExistence(timeout: 5))
-    shot("Tools")
     app.buttons["Server activity"].firstMatch.tap()
     XCTAssertTrue(app.staticTexts["Model calls"].waitForExistence(timeout: 6))
     shot("Server activity")
@@ -384,7 +411,7 @@ import XCTest
     field.tap()
     field.typeText("How long is this class?")
     app.buttons["Hide keyboard"].tap()
-    app.buttons["Tools"].tap()
+    app.buttons["Library"].tap()
     app.buttons["Mail"].tap()
     XCTAssertTrue(letter.waitForExistence(timeout: 4))
     letter.tap()
@@ -427,7 +454,7 @@ import XCTest
     table.name = "Returned table"
     table.lifetime = .keepAlways
     add(table)
-    app.buttons["Tools"].tap()
+    app.buttons["Library"].tap()
     app.buttons["Home"].tap()
     XCTAssertTrue(app.buttons["Toggle table"].waitForExistence(timeout: 4))
     app.buttons["Copy"].firstMatch.tap()
@@ -554,7 +581,7 @@ import XCTest
     XCTAssertFalse(row.isSelected)
     app.buttons["Undo"].tap()
     XCTAssertTrue(row.isSelected && row2.isSelected)
-    app.buttons["Tools"].tap()
+    app.buttons["Library"].tap()
     app.buttons["Home"].tap()
     XCTAssertTrue(row.isSelected && row2.isSelected)
     shot("Checked")

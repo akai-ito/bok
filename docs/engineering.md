@@ -39,7 +39,7 @@ without depending on how quickly a model replies.
 
 ## Design Lab
 
-In a Debug build, open **Tools → Design Lab**. For a standalone simulator, run
+In a Debug build, open **Menu → Design Lab**. For a standalone simulator, run
 `xcodegen generate` from `ios`, open `Parallax.xcodeproj` and select the **DesignLab** scheme.
 Both use the [same catalogue](../ios/DesignLab/Gallery.swift). No server or account is needed
 to try the samples.
