@@ -287,6 +287,18 @@ struct IndexPage: View {
           NavigationLink("Settings") { SettingsView().navigationTitle("Settings") }
         }
       } else {
+        if page == .mail || (page == .search && scope == "mail") {
+          NavigationLink { MailboxSearch() } label: {
+            Label("Search mailbox folders", systemImage: "folder")
+          }
+        }
+        if page == .mail {
+          NavigationLink {
+            IndexPage(page: .draft).navigationTitle("Drafts")
+          } label: {
+            Label("Drafts", systemImage: "square.and.pencil")
+          }.badge(m.drafts.count)
+        }
         if page == .search {
           ScopeStrip(values: sources, selection: $scope)
             .listRowSeparator(.hidden)
@@ -447,7 +459,7 @@ struct IndexPage: View {
   }
 }
 
-private struct LibraryRow: View {
+struct LibraryRow: View {
   let item: Item
   private var source: String {
     if let publisher = item.meta?.publisher, !publisher.isEmpty { return publisher }
@@ -480,13 +492,16 @@ private struct LibraryRow: View {
 struct ItemPage: View {
   @Environment(Session.self) private var m
   @Environment(\.dismiss) private var dismiss
-  let item: Item
+  private let initial: Item
+  @State private var loaded: Item?
+  @State private var loading = false
+  private var item: Item { loaded ?? initial }
   let onUpdate: ((Item?) -> Void)?
   @State private var queued: Bool
   private static func archiveKey(_ id: String) -> String { "mail.pendingArchive." + id }
 
   init(item: Item, onUpdate: ((Item?) -> Void)? = nil) {
-    self.item = item
+    self.initial = item
     self.onUpdate = onUpdate
     _queued = State(
       initialValue: item.kind == "draft"
@@ -545,6 +560,14 @@ struct ItemPage: View {
             }
           ).disabled(saving || removing)
           draftEditor
+          if item.meta?.provider != nil {
+            DraftReminder(item: item)
+            if changed {
+              Text("Save your edits to review the threaded reply.").foregroundStyle(Ink.secondary)
+            } else {
+              MailboxReply(item: item, finished: finishRemoval).id(edited)
+            }
+          }
         } else {
           reading
         }
@@ -599,10 +622,28 @@ struct ItemPage: View {
         HStack(spacing: 10) { actions }
         VStack(alignment: .leading, spacing: 10) { actions }
       }.buttonStyle(.glass).controlSize(.large)
-      if item.kind == "mail" && item.meta?.complete != true {
+      if item.kind == "mail", item.meta?.truncated == true, item.meta?.provider != nil {
+        Button(loading ? "Downloading…" : "Download full message") {
+          guard let c = m.connection else { return }
+          loading = true
+          problem = nil
+          Task {
+            defer { loading = false }
+            do {
+              let result: Item = try await c.mailbox(item.id + "/full")
+              guard c == m.connection else { return }
+              loaded = result
+              onUpdate?(result)
+            } catch { problem = error.localizedDescription }
+          }
+        }.disabled(loading)
+      } else if item.kind == "mail" && item.meta?.complete != true {
         Text("Only a preview is available. Open the original in Mail to reply.")
           .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
       }
+    }
+    if item.kind == "mail", item.meta?.provider != nil {
+      MailControls(item: item, onUpdate: onUpdate)
     }
     Text(item.body).lineSpacing(4).textSelection(.enabled)
     if let why = item.meta?.why, !why.isEmpty {
@@ -624,7 +665,7 @@ struct ItemPage: View {
 
   @ViewBuilder private var actions: some View {
     Button("Ask about this") { m.ask(about: item) }
-    if item.kind == "mail", item.meta?.complete == true {
+    if item.kind == "mail", item.meta?.complete == true, item.meta?.outgoing != true {
       Button("Prepare a reply") {
         if m.temporary { leaveTemporary = true } else { m.ask(about: item, draft: true) }
       }

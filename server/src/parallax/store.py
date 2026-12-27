@@ -30,6 +30,16 @@ class Store:
                     inputs INTEGER, outputs INTEGER, cached INTEGER, estimated REAL, priced INTEGER,
                     PRIMARY KEY(day,engine,outcome)
                 );
+                CREATE TABLE IF NOT EXISTS booked(
+                    uid TEXT PRIMARY KEY,origin TEXT NOT NULL,start TEXT NOT NULL,etag TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS attention(
+                    id TEXT PRIMARY KEY,record TEXT NOT NULL,created TEXT NOT NULL,
+                    status TEXT NOT NULL,summary TEXT,finished TEXT
+                );
+                CREATE INDEX IF NOT EXISTS attention_queue ON attention(status,created);
+                CREATE INDEX IF NOT EXISTS message_context ON records(
+                    source,json_extract(meta,'$.chat'),date) WHERE kind='message';
                 CREATE TABLE IF NOT EXISTS handled(id TEXT PRIMARY KEY, date TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY,value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS sync(
@@ -245,8 +255,24 @@ class Store:
                 db.execute("SELECT 1 FROM preferences WHERE key='receipts'").fetchone() is not None
             )
 
-    def put(self, rows, *, replace_source=None, insert_only=False):
+    def put(
+        self,
+        rows,
+        *,
+        replace_source=None,
+        insert_only=False,
+        mail_cursor=None,
+        incoming=False,
+        live=False,
+    ):
         with self.db() as db:
+            if mail_cursor:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("INSERT OR REPLACE INTO preferences VALUES(?,?)", mail_cursor)
+                if incoming:
+                    from .review import prepare
+
+                    prepare(db, rows)
             if replace_source:
                 from .review import changes, prepare
 
@@ -279,6 +305,22 @@ class Store:
                     for r in rows
                 ],
             )
+
+            if (
+                live
+                and db.execute("SELECT 1 FROM preferences WHERE key='attention.start'").fetchone()
+            ):
+                from .mail import identifier
+
+                db.executemany(
+                    """INSERT OR IGNORE INTO attention(id,record,created,status)
+                   VALUES(?,?,?,'pending')""",
+                    [
+                        (identifier(r["id"], r["body"], r["title"]), r["id"], stamp())
+                        for r in rows
+                        if r["kind"] in {"mail", "message"}
+                    ],
+                )
 
     def delete(self, key):
         with self.db() as db:

@@ -1,13 +1,11 @@
-"""Read-only IMAP and CalDAV import for one iCloud account."""
+"""Mail parsing and iCloud CalDAV import."""
 
 import email
 import email.policy
 import hashlib
-import imaplib
 import re
-import ssl
 from datetime import UTC, datetime, timedelta
-from email.utils import parseaddr, parsedate_to_datetime
+from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
@@ -47,6 +45,14 @@ class TextBody(HTMLParser):
             self.parts.append(data)
 
 
+def addresses(letter, field):
+    return [a for _, a in getaddresses([str(s) for s in letter.get_all(field, [])]) if "@" in a]
+
+
+def refs(value):
+    return list(dict.fromkeys(re.findall(r"<([^<>\s]{1,995})>", str(value or ""))))
+
+
 def envelope(raw, uid, now, *, complete=True):
     letter = email.message_from_bytes(raw, policy=email.policy.default)
     part = letter.get_body(preferencelist=("plain", "html"))
@@ -81,6 +87,28 @@ def envelope(raw, uid, now, *, complete=True):
         "source": "Mail",
         "meta": {
             "sender": sender,
+            "to": addresses(letter, "To"),
+            "cc": addresses(letter, "Cc"),
+            "references": list(
+                dict.fromkeys(refs(letter["References"]) + refs(letter["In-Reply-To"]))
+            ),
+            "files": [
+                {
+                    "part": i,
+                    "name": p.get_filename() or p.get_content_type(),
+                    "mime": p.get_content_type(),
+                }
+                for i, p in enumerate(letter.walk())
+                if complete
+                and not p.is_multipart()
+                and (
+                    p.get_filename()
+                    or p.get_content_disposition() == "attachment"
+                    or p.get_content_type() == "text/calendar"
+                    or p.get_content_maintype() == "image"
+                )
+            ],
+            "truncated": not complete,
             "direct": not any(
                 letter.get(k)
                 for k in (
@@ -111,35 +139,6 @@ def envelope(raw, uid, now, *, complete=True):
             ),
         },
     }
-
-
-def inbox(config, limit=60):
-    with imaplib.IMAP4_SSL(
-        "imap.mail.me.com", 993, ssl_context=ssl.create_default_context(), timeout=30
-    ) as box:
-        box.login(config["apple_id"], config["app_password"])
-        status, data = box.select("INBOX", readonly=True)
-        if status != "OK":
-            raise RuntimeError("Could not open inbox for reading.")
-        count = int(data[0])
-        if not count:
-            return []
-        validity = box.response("UIDVALIDITY")[1][0]
-        status, messages = box.fetch(
-            f"{max(1, count - limit + 1)}:{count}", "(UID RFC822.SIZE BODY.PEEK[]<0.262144>)"
-        )
-        if status != "OK":
-            raise RuntimeError("Could not retrieve messages.")
-        rows = []
-        for msg in messages:
-            if not isinstance(msg, tuple):
-                continue
-            info, raw = msg
-            uid = info.split(b"UID ", 1)[1].split()[0].decode()
-            size = re.search(rb"RFC822\.SIZE (\d+)", info, re.IGNORECASE)
-            complete = size is not None and int(size[1]) == len(raw)
-            rows.append(envelope(raw, f"{validity!r}/{uid}", datetime.now(UTC), complete=complete))
-        return rows
 
 
 def url(base, href):

@@ -32,6 +32,9 @@ Local.xcconfig
 
 telegram.json
 icloud.json
+gmail.json
+outlook.json
+audits/
 *.generated.plist
 WidgetLocal.xcconfig
 local-*.png

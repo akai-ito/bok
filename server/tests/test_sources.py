@@ -43,39 +43,40 @@ def test_dav_credentials_stay_on_provider():
             mail.url(mail.BASE, target)
 
 
-def test_mail_peek_only(monkeypatch):
+def test_mail_peek_only(tmp_path, monkeypatch):
+    from parallax import mailbox
+
     class Box:
-        def __init__(self, *args, **kwargs):
+        def __init__(self, host, **kwargs):
+            assert host == "imap.mail.me.com" and kwargs["ssl"]
+
+        def shutdown(self):
             pass
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
+        def login(self, *args):
             pass
 
-        def login(self, *_):
-            pass
+        def select_folder(self, folder, readonly):
+            assert readonly and folder == "INBOX"
+            return {b"EXISTS": 1, b"UIDVALIDITY": 9}
 
-        def select(self, folder, readonly):
-            assert readonly
-            return "OK", [b"5"]
+        def search(self, criteria):
+            assert criteria == ["1:1"]
+            return [82]
 
-        def response(self, _):
-            return "OK", [b"9"]
+        def fetch(self, ids, fields):
+            assert ids == [82] and "BODY.PEEK[]<0.262144>" in fields
+            raw = b"Subject: A meeting\r\nFrom: test@example.org\r\n\r\nMonday?"
+            return {82: {b"BODY[]<0>": raw, b"FLAGS": (), b"RFC822.SIZE": len(raw)}}
 
-        def fetch(self, span, fields):
-            assert "BODY.PEEK[]" in fields
-            return "OK", [
-                (
-                    b"1 (UID 82 BODY[]<0> {90}",
-                    b"Subject: A meeting\r\nFrom: test@example.org\r\n\r\nMonday?",
-                )
-            ]
-
-    monkeypatch.setattr(mail.imaplib, "IMAP4_SSL", Box)
-    m = mail.inbox({"apple_id": "test", "app_password": "example-only"})[0]
-    assert m["title"] == "A meeting"
+    monkeypatch.setattr(mailbox, "IMAPClient", Box)
+    path = tmp_path / "icloud.json"
+    path.write_text('{"apple_id":"test@example.org","app_password":"example-only"}')
+    path.chmod(0o600)
+    db = Store(tmp_path)
+    mailbox.monitor(tmp_path, db, "icloud", False, once=True)
+    m = db.search("", "mail", 10, 0)[0]
+    assert m["title"] == "A meeting" and not m["meta"]["seen"]
     assert "Monday?" in m["body"]
 
 

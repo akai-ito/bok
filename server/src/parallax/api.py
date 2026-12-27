@@ -14,7 +14,7 @@ from fastapi.responses import Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from . import discoveries, routing
+from . import discoveries, mail_routes, routing
 from .answers import LIST_RULES, RULES, ChecklistOutput, Output, checklist_request
 from .engine import ModelError, available_models
 from .store import Store, stamp
@@ -72,6 +72,7 @@ def make_app(home, key, *, runner=routing.run):
     db = Store(home)
     db.recover()
     app.state.store = db
+    mail_routes.install(app, home, db)
     active = set()
     slots = asyncio.Semaphore(3)
 
@@ -222,7 +223,10 @@ def make_app(home, key, *, runner=routing.run):
             origin is not None and db.restricted(origin)
         )
         contact = (
-            {k: origin["meta"].get(k) for k in ("address", "name", "recipient", "messageID")}
+            {
+                k: origin["meta"].get(k)
+                for k in ("address", "name", "recipient", "messageID", "provider", "outgoing")
+            }
             if origin and origin["kind"] == "mail"
             else {}
         )

@@ -4,6 +4,9 @@ One account owns each server. Use TLS across devices and send `Authorization: Be
 every request. Send JSON bodies with `Content-Type: application/json`. The server listens on loopback
 by default. The separate enrollment process never serves chat requests.
 
+The [mail API](mail-and-attention.md#mail-api) covers direct provider search, threads,
+attachment previews, mailbox actions and saving a verified reply to Drafts.
+
 | Method and path | Purpose |
 | --- | --- |
 | GET /v1/home | Recent chat titles, the draft queue, the discovery shelf and Studio availability |
@@ -32,7 +35,7 @@ by default. The separate enrollment process never serves chat requests.
 | POST /v1/workouts | Store day, name, duration in seconds and sets |
 
 A searchable item has `id`, `kind`, `source`, `title`, `body`, `date` and `meta`. Kinds are
-`chat`, `mail`, `message`, `event`, `saved`, `draft`, `sleep`, `workout`, `discovery` and `queued`. HealthKit reads
+`chat`, `mail`, `message`, `event`, `saved`, `draft`, `sleep`, `workout`, `discovery`, `mailbox` and `queued`. HealthKit reads
 are device-only. The server stores manually entered sets. The date is a local calendar day for
 all-day entries and an ISO timestamp for timed entries. Event metadata includes the provider UID.
 

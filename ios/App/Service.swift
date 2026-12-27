@@ -21,6 +21,8 @@ struct Item: Decodable, Identifiable, Sendable {
     var hook, link, why, state, topic, publisher, match: String?
     var people: [String]?
     var restricted, complete: Bool?
+    var provider, folder, movedTo: String?
+    var seen, flagged, outgoing, blocked, unsubscribeRequested, truncated: Bool?
   }
   let id, kind, title, body, date, source: String
   var meta: Meta?
@@ -83,7 +85,7 @@ struct Connection: Codable, Sendable, Equatable {
       throw Failure("Couldn’t remove this connection from Keychain. The iPhone is still connected.")
     }
   }
-  private static let session = URLSession(configuration: .ephemeral)
+  static let session = URLSession(configuration: .ephemeral)
   func request(
     _ path: String, _ method: String = "GET", _ body: Data? = nil, params: [String: String] = [:]
   ) throws -> URLRequest {

@@ -136,16 +136,15 @@ def test_failed_calendar_refresh_preserves_previous_snapshot(tmp_path, monkeypat
         raise TimeoutError("internal diagnostic")
 
     monkeypatch.setattr(sources.logging, "disable", lambda _: None)
-    monkeypatch.setattr(sources, "inbox", lambda _: [letter("new")])
     monkeypatch.setattr(sources, "agenda", timeout)
     with pytest.raises(SystemExit) as stopped:
-        sources.watch(tmp_path, "icloud")
+        sources.watch(tmp_path, "calendar")
     assert "internal diagnostic" not in str(stopped.value)
     assert db.get("old") == old
     status = next(s for s in db.statuses() if s["source"] == "Calendar")
     assert status["count"] == 1 and "TimeoutError" in status["status"]
     assert status["last"] == last_good
-    assert next(s for s in db.statuses() if s["source"] == "Mail")["last"] is None
+    assert all(s["source"] != "Mail" for s in db.statuses())
 
 
 async def test_late_history_cannot_replace_newer_live_message(tmp_path, monkeypatch):

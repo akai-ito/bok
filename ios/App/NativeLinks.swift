@@ -106,7 +106,7 @@ struct ContactViewer: UIViewControllerRepresentable {
   let contact: CNContact
   func makeUIViewController(context: Context) -> CNContactViewController {
     let c = CNContactViewController(for: contact)
-    c.allowsEditing = false
+    c.allowsEditing = true
     return c
   }
   func updateUIViewController(_ vc: CNContactViewController, context: Context) {}
@@ -245,7 +245,7 @@ struct NativeLinks: View {
           }
         }
       }
-      if item.kind == "draft", let onQueued, let recipient = item.meta?.recipient,
+      if item.kind == "draft", item.meta?.provider == nil, let onQueued, let recipient = item.meta?.recipient,
         !recipient.isEmpty
       {
         Text("To \(recipient)").font(TypeStyle.caption).foregroundStyle(.secondary)

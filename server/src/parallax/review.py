@@ -51,7 +51,7 @@ def prepare(db, letters):
         if not since <= received <= datetime.now(UTC):
             continue
         meta = letter["meta"]
-        key = identifier("receipt", meta["messageID"])
+        key = identifier("receipt", meta.get("account", ""), meta["messageID"])
         if not db.execute("INSERT OR IGNORE INTO handled VALUES(?,?)", (key, stamp())).rowcount:
             continue
         if db.execute(
@@ -61,6 +61,7 @@ def prepare(db, letters):
             continue
         fields = {k: meta[k] for k in ("address", "recipient", "messageID", "name")}
         fields.update(
+            provider=meta.get("provider"),
             origin=letter["id"],
             reason="Only a confirmation of receipt was requested.",
             **{"from": "Mail"},

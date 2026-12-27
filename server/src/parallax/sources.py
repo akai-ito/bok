@@ -1,11 +1,12 @@
-"""Explicit ingestion only. Display messages without exposing them to the model layer."""
+"""Explicit ingestion only. Only live changes enter the opt-in context worker."""
 
 import asyncio
 import json
 import logging
 from datetime import UTC, datetime
 
-from .mail import agenda, identifier, inbox
+from . import mailbox
+from .mail import agenda, identifier
 from .store import Store
 
 
@@ -34,7 +35,12 @@ async def read_telegram(db, watch=False):
             return
         chat = await event.get_chat()
         title = getattr(chat, "title", None) or getattr(chat, "first_name", None) or "Telegram"
-        db.put([record("Telegram", event.chat_id, msg.id, msg.date, title, msg.message, msg.out)])
+        row = record("Telegram", event.chat_id, msg.id, msg.date, title, msg.message, msg.out)
+        if msg.sender_id is not None:
+            row["meta"]["speaker"] = identifier("telegram-speaker", msg.sender_id)
+        if msg.reply_to_msg_id:
+            row["meta"]["reply"] = identifier("Telegram", event.chat_id, msg.reply_to_msg_id)
+        db.put([row], live=True)
         db.status("Telegram", 1, "Receiving")
 
     async def deleted(event):
@@ -109,7 +115,14 @@ def live_message(event):
     info = event.Info
     source = info.MessageSource
     jid = source.Chat.User + "@" + source.Chat.Server
-    return wa_item(jid, info.ID, info.Timestamp, info.Pushname, event.Message, source.IsFromMe)
+    row = wa_item(jid, info.ID, info.Timestamp, info.Pushname, event.Message, source.IsFromMe)
+    if row:
+        if source.Sender.User:
+            row["meta"]["speaker"] = identifier("wa-speaker", source.Sender.User)
+        context = event.Message.extendedTextMessage.contextInfo
+        if context.stanzaID:
+            row["meta"]["reply"] = identifier("WhatsApp", jid, context.stanzaID)
+    return row
 
 
 async def read_whatsapp(home, db, seconds):
@@ -147,7 +160,7 @@ async def read_whatsapp(home, db, seconds):
         nonlocal count
         row = live_message(event)
         if row:
-            db.put([row])
+            db.put([row], live=True)
             count += 1
             db.status("WhatsApp", count, "Receiving")
 
@@ -178,16 +191,20 @@ async def read_whatsapp(home, db, seconds):
         await asyncio.gather(task, return_exceptions=True)
 
 
+def refresh_calendar(home, db):
+    events = agenda(json.loads((home / "icloud.json").read_text()))
+    db.put(events, replace_source="Calendar")
+    db.status("Calendar", len(events), "Read only")
+
+
 def sync(home, source, seconds=30):
     logging.disable(logging.INFO)
     db = Store(home)
-    if source == "icloud":
-        conf = json.loads((home / "icloud.json").read_text())
-        letters = inbox(conf)
-        events = agenda(conf)
-        db.put(letters + events, replace_source="Calendar")
-        db.status("Mail", len(letters), "Read only")
-        db.status("Calendar", len(events), "Read only")
+    if source in mailbox.HOSTS:
+        for sent in (False, True):
+            mailbox.monitor(home, db, source, sent, once=True)
+    elif source == "calendar":
+        refresh_calendar(home, db)
     elif source == "telegram":
         asyncio.run(read_telegram(db))
     elif source == "whatsapp":
@@ -199,7 +216,7 @@ def sync(home, source, seconds=30):
 
 
 def watch(home, source):
-    """Start one explicitly requested read-only source in its own process."""
+    """Independent watcher processes, including one per mail folder."""
     import time
 
     db = Store(home)
@@ -209,17 +226,16 @@ def watch(home, source):
             asyncio.run(read_whatsapp(home, db, None))
         elif source == "telegram":
             asyncio.run(read_telegram(db, watch=True))
-        elif source == "icloud":
+        elif source == "calendar":
             while True:
-                sync(home, source)
-                time.sleep(900)
+                refresh_calendar(home, db)
+                time.sleep(120)
+        elif source.removesuffix("-sent") in mailbox.HOSTS:
+            mailbox.watch_folder(home, db, source.removesuffix("-sent"), source.endswith("-sent"))
         else:
             raise ValueError("Unknown source.")
-    except Exception as exc:  # noqa: BLE001 - redact source details before reporting failure
-        for name in {
-            "whatsapp": ["WhatsApp"],
-            "icloud": ["Calendar", "Mail"],
-            "telegram": ["Telegram"],
-        }[source]:
+    except Exception as exc:  # noqa: BLE001 - redact account errors
+        name = {"whatsapp": "WhatsApp", "telegram": "Telegram", "calendar": "Calendar"}.get(source)
+        if name:
             db.stopped(name, type(exc).__name__)
         raise SystemExit("Sync stopped · " + type(exc).__name__) from None

@@ -7,11 +7,28 @@ from pathlib import Path
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog="parallax")
-    parser.add_argument("action", choices=("init", "serve", "pair", "sync", "watch", "research"))
-    parser.add_argument("source", nargs="?", choices=("icloud", "telegram", "whatsapp"))
+    parser.add_argument(
+        "action", choices=("init", "serve", "pair", "sync", "watch", "research", "attend", "audit")
+    )
+    parser.add_argument(
+        "source",
+        nargs="?",
+        choices=(
+            "icloud",
+            "icloud-sent",
+            "gmail",
+            "gmail-sent",
+            "outlook",
+            "outlook-sent",
+            "calendar",
+            "telegram",
+            "whatsapp",
+        ),
+    )
     parser.add_argument("--port", type=int, default=18745)
     parser.add_argument("--seconds", type=int, default=30, help="WhatsApp delivery window")
     parser.add_argument("--topic", help="Public topic to research")
+    parser.add_argument("--days", type=int, default=7)
     args = parser.parse_args()
     if not 1 <= args.seconds <= 86400:
         parser.error("Use a delivery window between 1 and 86400 seconds.")
@@ -22,6 +39,27 @@ def main():
         with key.open("x") as f:
             f.write(secrets.token_urlsafe(36))
         print(f"Access key created at {key}")
+    elif args.action in ("attend", "audit"):
+        import asyncio
+        from fcntl import LOCK_EX, LOCK_NB, flock
+
+        from .attention import work
+        from .audit import review
+        from .store import Store
+
+        if not 1 <= args.days <= 30:
+            parser.error("Choose 1 to 30 days.")
+        with (home / ("." + args.action + ".lock")).open("a") as lock:
+            flock(lock, LOCK_EX | LOCK_NB)
+            db = Store(home)
+            try:
+                if args.action == "attend":
+                    asyncio.run(work(home, db))
+                else:
+                    path = asyncio.run(review(home, db, args.days))
+                    print(path or "No eligible decisions. No model called.")
+            except Exception as exc:  # noqa: BLE001 - hide private content
+                raise SystemExit(f"{args.action} stopped · {type(exc).__name__}") from None
     elif args.action == "research":
         import asyncio
 
@@ -42,6 +80,8 @@ def main():
         from .sources import sync, watch
 
         if args.action == "sync":
+            if args.source.endswith("-sent"):
+                parser.error("Use the provider name to refresh both folders.")
             sync(home, args.source, args.seconds)
         else:
             watch(home, args.source)

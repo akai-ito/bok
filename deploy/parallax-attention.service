@@ -1,0 +1,15 @@
+[Unit]
+Description=Bok contextual assistant
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/parallax/server
+EnvironmentFile=%h/.local/share/parallax/service.env
+EnvironmentFile=-%h/.local/share/parallax/storage.env
+ExecStart=%h/parallax/server/.venv/bin/parallax attend
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

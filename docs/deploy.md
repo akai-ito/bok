@@ -86,16 +86,15 @@ The server never starts an account import during initialization. Each source use
 Use `parallax sync SOURCE` for a single refresh or `parallax watch SOURCE` for an ongoing connection.
 Run only one process per source. Stop the corresponding watcher before pairing again.
 
-**iCloud.** Create `icloud.json` in the private data directory, mode 0600, with `apple_id`,
-`app_password` and an IANA `timezone`. Use an app-specific password. The reader uses IMAP EXAMINE,
-BODY.PEEK and CalDAV discovery and REPORT. It imports the last 60 inbox messages and expands calendar
-events from 90 days ago to a year ahead. The watcher refreshes every 15 minutes. The cache may retain
-messages that leave the inbox. The reader doesn't write to Mail or Calendar.
+**Mail and Calendar.** Read the [mail and automation guide](mail-and-attention.md)
+before upgrading. Mail now has separate Inbox and Sent watchers for iCloud, Gmail and
+Outlook. Calendar has its own watcher. Each automation and mailbox write requires opt-in.
 
 **Telegram and WhatsApp.** Read the providers' terms before connecting. WhatsApp uses an unofficial
 linked-device client with account risk. Telegram requires your own registered application. These
 sessions are powerful account credentials even though the reader has no outbound message operation.
-The assistant excludes their imported messages from model requests.
+Ordinary chats exclude imported messages. The optional attention worker and manual audit
+can send conversation excerpts to local models and hosted Codex.
 
 1. On the server, run `uv run parallax pair` in an interactive terminal.
 2. For a remote server, forward port 18746 over SSH with `ssh -N -L 127.0.0.1:18746:127.0.0.1:18746 HOST`.
@@ -136,11 +135,11 @@ systemctl --user status parallax.service
 ```
 
 For each configured account, explicitly enable the corresponding service, for example
-`systemctl --user enable --now parallax-source@icloud.service`. Other instance names are
-`telegram` and `whatsapp`. An account failure stops its watcher. Check its status before
+`systemctl --user enable --now parallax-source@icloud.service`. Other instances include
+`icloud-sent`, `calendar`, `telegram` and `whatsapp`. An account failure stops its watcher. Check its status before
 restarting. User services depend on the host's login and lingering policy.
 
-Only the main service reads `service.env`. Both units read the optional
+The API and attention worker read `service.env`. All services read the optional
 `~/.local/share/parallax/storage.env`. For a custom store put a single
 `PARALLAX_HOME=/absolute/path/to/data` line in that file, set its mode to 0600 and export the
 same value for manual imports. Keep model secrets in `service.env`.

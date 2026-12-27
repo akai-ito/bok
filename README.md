@@ -45,11 +45,13 @@ connectors start only through separate commands.
   ordinary reply or losing an unsent follow-up.
 - **Find.** Search across conversations, saved answers, mail, events and recent messages. Attach
   an email or event to a question. Choose **Chats** to search inside replies and interactive
-  answers. WhatsApp and Telegram records are for browsing only.
+  answers. WhatsApp and Telegram records stay out of ordinary chats.
 - **Discover.** Explore a public topic and see the original source. A single finding can appear on
   Home. Save it for later or dismiss it. The train illustration lives in Discoveries.
-- **Review.** Ask for a draft, change the wording and review the recipient in Apple’s mail
-  composer. See upcoming appointments involving the sender. You control sending. Optionally set a reminder for a specific deadline.
+- **Mail.** Browse Inbox and Sent or search account folders. Review Reply All with the
+  original thread and selected files. Save it to account Drafts and send it yourself.
+- **Automation.** The [optional worker and manual audit](docs/mail-and-attention.md)
+  can process mail and messaging context on the Mac Studio and hosted Codex.
 - **Plans.** Open the calendar in any chat to see upcoming events, tentative commitments and
   overlaps. Scroll for later days or choose Earlier plans to look back.
 - **Health.** Compare sleep, training and daily steps over four weeks. Select a day for details,
