@@ -222,6 +222,19 @@ class Store:
             row = db.execute("SELECT * FROM records WHERE id=?", (key,)).fetchone()
             return self.unpack(row) if row else None
 
+    def model_preferences(self, purpose=None, model=None):
+        with self.db() as db:
+            if purpose is not None:
+                db.execute(
+                    "INSERT OR REPLACE INTO preferences VALUES (?,?)", ("model." + purpose, model)
+                )
+            return {
+                key[6:]: value
+                for key, value in db.execute(
+                    "SELECT key,value FROM preferences WHERE key LIKE 'model.%'"
+                )
+            }
+
     def receipts(self, value=None):
         with self.db() as db:
             if value is True:
@@ -232,7 +245,7 @@ class Store:
                 db.execute("SELECT 1 FROM preferences WHERE key='receipts'").fetchone() is not None
             )
 
-    def put(self, rows, *, replace_source=None, history=False):
+    def put(self, rows, *, replace_source=None, insert_only=False):
         with self.db() as db:
             if replace_source:
                 from .review import changes, prepare
@@ -250,7 +263,7 @@ class Store:
             db.executemany(
                 (
                     "INSERT OR IGNORE INTO records VALUES(?,?,?,?,?,?,?)"
-                    if history
+                    if insert_only
                     else "INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,?,?)"
                 ),
                 [
@@ -284,6 +297,15 @@ class Store:
         with self.db() as db:
             db.execute(
                 "INSERT OR REPLACE INTO sync VALUES(?,?,?,?)", (source, stamp(), count, state)
+            )
+
+    def stopped(self, source, reason):
+        # A failed attempt says nothing about the age of the records still on disk.
+        with self.db() as db:
+            db.execute(
+                """INSERT INTO sync(source,last,count,status) VALUES(?,NULL,0,?)
+                   ON CONFLICT(source) DO UPDATE SET status=excluded.status""",
+                (source, "Stopped · " + reason),
             )
 
     def meter(self, engine, outcome, duration, first, usage):

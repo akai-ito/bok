@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from . import discoveries, routing
 from .answers import LIST_RULES, RULES, ChecklistOutput, Output, checklist_request
-from .engine import ModelError
+from .engine import ModelError, available_models
 from .store import Store, stamp
 
 
@@ -29,11 +29,17 @@ class Chat(BaseModel):
     question: str = Field(min_length=1, max_length=12000)
     thread: UUID | None = None
     turn: UUID = Field(default_factory=uuid4)
-    mode: Literal["codex", "web", "auto", "studio"] = "codex"
+    mode: Literal["codex", "auto", "studio"] = "codex"
+    model: str | None = Field(None, min_length=1, max_length=128)
+    effort: str | None = Field(None, min_length=1, max_length=32)
     temporary: bool = False
     previous: list[Previous] = Field(default_factory=list, max_length=6)
     attach: list[str] = Field(default_factory=list, max_length=6)
     draft_for: str | None = None
+
+
+class ModelChoice(BaseModel):
+    model: str = Field(min_length=1, max_length=128)
 
 
 class Note(BaseModel):
@@ -51,10 +57,11 @@ class SetEntry(BaseModel):
 
 
 class Workout(BaseModel):
+    id: UUID = Field(default_factory=uuid4)
     day: date
     name: str = Field(min_length=1, max_length=90)
     duration: float = Field(ge=0, le=604800)
-    sets: list[SetEntry] = Field(max_length=1000)
+    sets: list[SetEntry] = Field(min_length=1, max_length=1000)
     linked: str | None = None
 
 
@@ -88,6 +95,26 @@ def make_app(home, key, *, runner=routing.run):
     @app.get("/v1/status")
     def status():
         return {"version": 1, "studio": bool(routing.STUDIO), "sources": db.statuses()}
+
+    async def catalogue():
+        try:
+            return await available_models()
+        except (OSError, ModelError, KeyError, ValueError, TypeError) as exc:
+            raise HTTPException(502, "Couldn’t load the Codex model list.") from exc
+
+    @app.get("/v1/models")
+    async def models():
+        return {"models": await catalogue(), "defaults": routing.defaults(db)}
+
+    @app.put("/v1/models/{purpose}")
+    async def set_default(purpose: str, choice: ModelChoice):
+        if purpose not in routing.PURPOSES:
+            raise HTTPException(404)
+        choices = await catalogue()
+        if choice.model not in {m["id"] for m in choices}:
+            raise HTTPException(422, "Model unavailable.")
+        db.model_preferences(purpose, choice.model)
+        return {"models": choices, "defaults": routing.defaults(db)}
 
     @app.get("/v1/receipts")
     def preferences():
@@ -229,9 +256,16 @@ def make_app(home, key, *, runner=routing.run):
             "source" in note.model_fields_set and item["meta"].get("from") != note.source
         ):
             raise HTTPException(409, "A draft cannot change its source.")
-        item.update(title=note.title, body=note.body, date=stamp())
-        db.put([item])
-        return item
+        # Mail may acknowledge the draft, or another view delete it, while editing.
+        with db.db() as conn:
+            row = conn.execute(
+                """UPDATE records SET title=?, body=?, date=?
+                   WHERE id=? AND kind='draft' RETURNING *""",
+                (note.title, note.body, stamp(), key),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(404)
+        return db.unpack(row)
 
     @app.post("/v1/drafts/{key}/queued")
     def queued(key: str):
@@ -249,7 +283,7 @@ def make_app(home, key, *, runner=routing.run):
     @app.post("/v1/workouts")
     def log(w: Workout):
         row = {
-            "id": str(uuid4()),
+            "id": str(w.id),
             "kind": "workout",
             "title": w.name,
             "date": w.day.isoformat(),
@@ -261,7 +295,10 @@ def make_app(home, key, *, runner=routing.run):
             ),
             "meta": w.model_dump(mode="json"),
         }
-        db.put([row])
+        # A lost response can leave a completed session on the phone.
+        db.put([row], insert_only=True)
+        if db.get(row["id"]) != row:
+            raise HTTPException(409, "This entry already exists with different content.")
         return row
 
     @app.delete("/v1/notes/{key}")
@@ -276,6 +313,8 @@ def make_app(home, key, *, runner=routing.run):
             raise HTTPException(422)
         if chat.temporary and (chat.thread or chat.draft_for):
             raise HTTPException(422)
+        if chat.mode in ("studio", "auto") and (chat.model or chat.effort):
+            raise HTTPException(422, "Choose Codex to specify a model.")
         turn = str(chat.turn)
         binding = hashlib.sha256(
             chat.model_dump_json(exclude={"turn", "thread"}).encode()
@@ -334,6 +373,7 @@ def make_app(home, key, *, runner=routing.run):
         task = chat.question
         if chat.draft_for:
             task = "Write only the requested draft reply to the last email. Never send it. " + task
+        selected = chat.model or routing.defaults(db)["mail" if chat.draft_for else "chat"]
         checklist = not chat.draft_for and checklist_request(task)
         prompt = (
             (LIST_RULES if checklist else RULES)
@@ -353,7 +393,14 @@ def make_app(home, key, *, runner=routing.run):
             try:
                 yield {"type": "start", "thread": thread, "turn": turn}
                 async with slots, asyncio.timeout(230):
-                    async for event in runner(chat.mode, task, prompt):
+                    async for event in runner(
+                        chat.mode,
+                        task,
+                        prompt,
+                        model=selected,
+                        effort=chat.effort,
+                        search=not chat.draft_for,
+                    ):
                         kind = event["type"]
                         if (
                             kind == "tool"
@@ -368,7 +415,9 @@ def make_app(home, key, *, runner=routing.run):
                                 event.get("usage", {}),
                             )
                             decided = True
-                            engine = "studio" if event["label"].endswith("Studio") else "codex"
+                            engine = event["engine"]
+                        if kind == "tool" and event.get("label") == "Web search":
+                            engine = "web"
                         if kind == "delta":
                             visible = out.feed(event["text"])
                             update = out.update() if checklist else None
@@ -391,9 +440,13 @@ def make_app(home, key, *, runner=routing.run):
                             result["model"] = event["label"]
                         yield event
                     for event in out.close():
+                        if first is None and event["type"] in ("delta", "panel"):
+                            first = time.monotonic() - start
                         if "panel" in event:
                             result["panel"] = event["panel"]
                         yield event
+                if chat.draft_for and not out.text.strip():
+                    raise ModelError("No draft text received. Nothing was saved.")
                 if not out.text.strip() and not result.get("panel"):
                     raise ModelError("Empty response.")
                 result["elapsed"] = round(time.monotonic() - start, 3)
@@ -426,13 +479,12 @@ def make_app(home, key, *, runner=routing.run):
                 if engine == "auto" and not decided:
                     engine = "decider"
                 db.meter(
-                    "codex" if engine == "web" else engine,
+                    engine,
                     outcome,
                     time.monotonic() - start,
                     first,
                     consumed,
                 )
-                active.discard(thread)
 
         async def lines():
             stream = events()
@@ -440,10 +492,12 @@ def make_app(home, key, *, runner=routing.run):
                 async for event in stream:
                     yield json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n"
             finally:
-                await stream.aclose()
-                if not chat.temporary:
-                    db.interrupt(turn)
-                active.discard(thread)
+                try:
+                    await stream.aclose()
+                finally:
+                    active.discard(thread)
+                    if not chat.temporary:
+                        db.interrupt(turn)
 
         if not chat.temporary:
             db.begin(turn, thread, chat.question)

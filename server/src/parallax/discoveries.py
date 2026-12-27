@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 from .engine import INSTRUCTIONS, ModelError
 from .mail import identifier
-from .routing import run
+from .routing import defaults, run
 from .store import stamp
 
 
@@ -107,7 +107,9 @@ async def research(db, topic, runner=run):
     searched = False
     try:
         async with asyncio.timeout(200):
-            async for e in runner("web", topic, prompt):
+            async for e in runner(
+                "codex", topic, prompt, model=defaults(db)["discovery"], search=True
+            ):
                 if (
                     e["type"] == "tool"
                     and e.get("label") == "Web search"
@@ -135,7 +137,7 @@ async def research(db, topic, runner=run):
             or any(row["title"].casefold() == x["title"].casefold() for x in seen)
         ):
             return None
-        db.put([row], history=True)
+        db.put([row], insert_only=True)
         return row
     finally:
         db.meter("research", outcome, time.monotonic() - started, first, usage)

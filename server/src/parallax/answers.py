@@ -1,7 +1,9 @@
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
+
+from .engine import ModelError
 
 RULES = """Respond in ordinary concise Markdown. For a rewrite, draft, or short answer, return only the requested text.
 For a visualization, comparison or checklist the interactive panel IS the answer. Give each fact
@@ -67,8 +69,8 @@ class Output:
                 if panel.kind == "chart" and any(i.value is None for i in panel.items):
                     raise ValueError
                 yield {"type": "panel", "panel": panel.model_dump()}
-            except (ValueError, ValidationError):
-                yield {"type": "notice", "label": "The interactive part could not be displayed."}
+            except ValueError as exc:
+                raise ModelError("The interactive answer was invalid. Nothing was saved.") from exc
 
 
 LIST_RULES = """Use a native interactive checklist for this request. If clarification is needed,

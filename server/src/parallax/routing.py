@@ -1,5 +1,6 @@
 """Server-owned routing, usage and opt-in model selection."""
 
+import asyncio
 import json
 import os
 from time import monotonic
@@ -30,15 +31,15 @@ LOCAL = os.getenv("PARALLAX_LOCAL", "qwen4:35b-a3b-nvfp4")
 STUDIO = os.getenv("PARALLAX_STUDIO", "").rstrip("/")
 CRITERIA = {
     "studio": "Simple rewriting, formatting, extraction or summarization entirely from supplied text",
-    "codex": "Conversation, difficult reasoning, charts, advice or analytical work",
-    "web": "The user explicitly requests an internet search or needs fresh public facts",
+    "codex": "Conversation, reasoning, charts, advice, analysis, internet searches or current facts",
 }
 
 
 def record(label, usage):
     for key in ("input", "output", "cached"):
         tokens.labels(label, key).inc(usage.get(key, 0))
-    rates = os.getenv("PARALLAX_" + label.upper() + "_USD_PER_MILLION")
+    pricing = "codex" if label == "web" else label
+    rates = os.getenv("PARALLAX_" + pricing.upper() + "_USD_PER_MILLION")
     if not rates:
         return None
     inp, cached, out = map(float, rates.split(","))
@@ -110,7 +111,16 @@ async def local(prompt):
     raise ModelError("Studio stream ended early.")
 
 
-async def run(mode, query, prompt):
+DEFAULT_MODEL = os.getenv("PARALLAX_MODEL", "gpt-6.1-terra")
+PURPOSES = ("chat", "mail", "discovery")
+
+
+def defaults(db):
+    saved = db.model_preferences()
+    return {task: saved.get(task, DEFAULT_MODEL) for task in PURPOSES}
+
+
+async def run(mode, query, prompt, *, model, search, effort=None):
     if mode in ("auto", "studio") and not STUDIO:
         raise ModelError("Configure the Studio endpoint first.")
     if mode == "auto":
@@ -120,6 +130,9 @@ async def run(mode, query, prompt):
             mode, confidence, usage = await decision(query)
             usage["cost"] = record("decider", usage)
             calls.labels("decider", "success").inc()
+        except asyncio.CancelledError:
+            calls.labels("decider", "cancelled").inc()
+            raise
         except Exception:
             calls.labels("decider", "error").inc()
             raise
@@ -127,23 +140,24 @@ async def run(mode, query, prompt):
             elapsed.labels("decider").observe(monotonic() - start)
         yield {
             "type": "tool",
+            "engine": mode,
             "label": f"Route · {mode.title()}",
             "ref": "route",
             "state": "finished",
             "confidence": confidence,
             "usage": usage,
         }
-    label = "studio" if mode == "studio" else "codex"
+    label = mode
     generator = (
-        local(prompt)
-        if label == "studio"
-        else codex(prompt, os.getenv("PARALLAX_MODEL"), search=mode == "web")
+        local(prompt) if label == "studio" else codex(prompt, model, search=search, effort=effort)
     )
     start = monotonic()
     waiting = True
     result = "cancelled"
     try:
         async for event in generator:
+            if event["type"] == "tool" and event.get("label") == "Web search":
+                label = "web"
             if event["type"] == "delta" and waiting:
                 first.labels(label).observe(monotonic() - start)
                 waiting = False

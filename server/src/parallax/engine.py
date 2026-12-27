@@ -3,9 +3,10 @@
 import asyncio
 import json
 import os
+import re
 import tempfile
 from collections.abc import AsyncIterator
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 
 REQUIREMENTS = (
     "Stop immediately if a required file, input, capability, tool, permission, access or "
@@ -80,8 +81,29 @@ class VisibleMessages:
         return public_event(method, params)
 
 
-async def codex(question: str, model: str | None = None, *, search=False) -> AsyncIterator[dict]:
-    """Ephemeral app-server call. Keep the subscription and all credentials on the host."""
+def codex_error(error):
+    # Codex diagnostics can include user text. Only expose known, structured causes.
+    info = (error or {}).get("codexErrorInfo")
+    if isinstance(info, dict):
+        info = next(iter(info), "")
+    labels = {
+        "usageLimitExceeded": "Codex usage limit reached. Check your plan’s reset time.",
+        "rateLimitExceeded": "Codex is receiving too many requests. Try again shortly.",
+        "serverOverloaded": "Codex is busy. Try again shortly.",
+        "contextWindowExceeded": "This conversation is too long. Start a new chat.",
+        "unauthorized": "Codex needs a new sign-in on the server.",
+        "modelNotFound": "This model is unavailable. Check the model picker.",
+        "responseStreamDisconnected": "Codex disconnected before finishing the answer.",
+        "responseStreamConnectionFailed": "The server couldn’t start the Codex stream.",
+        "httpConnectionFailed": "The server couldn’t connect to Codex.",
+        "responseTooManyFailedAttempts": "Codex couldn’t reconnect to finish this answer.",
+    }
+    return ModelError(labels.get(info, "Codex couldn’t complete this request."))
+
+
+@asynccontextmanager
+async def app_server():
+    """One ephemeral Codex session. No account details leave the host."""
     allowed = ("PATH", "HOME", "USER", "SHELL", "LANG", "TMPDIR", "CODEX_HOME", "SSL_CERT_FILE")
     env = {k: os.environ[k] for k in allowed if k in os.environ}
     with tempfile.TemporaryDirectory(prefix="px-chat-") as root:
@@ -138,50 +160,7 @@ async def codex(question: str, model: str | None = None, *, search=False) -> Asy
                     },
                 )
                 await send({"method": "initialized"})
-                options = {
-                    "ephemeral": True,
-                    "approvalPolicy": "never",
-                    "sandbox": "read-only",
-                    "cwd": root,
-                    "developerInstructions": INSTRUCTIONS,
-                    "config": {
-                        "web_search": "live" if search else "disabled",
-                        "features.shell_tool": False,
-                        "features.apps": False,
-                        "features.multi_agent": False,
-                        "mcp_servers": {},
-                    },
-                }
-                if model:
-                    options["model"] = model
-                thread = await rpc(2, "thread/start", options)
-                tid = thread["thread"]["id"]
-                yield {"type": "model", "label": thread["model"]}
-                await send(
-                    {
-                        "id": 3,
-                        "method": "turn/start",
-                        "params": {
-                            "threadId": tid,
-                            "input": [{"type": "text", "text": question, "text_elements": []}],
-                        },
-                    }
-                )
-                output = VisibleMessages()
-                async for event in events():
-                    method = event.get("method")
-                    params = event.get("params") or {}
-                    if params.get("threadId", tid) != tid:
-                        continue
-                    visible = output.read(method, params)
-                    if visible:
-                        yield visible
-                    if method == "error" and not params.get("willRetry"):
-                        raise ModelError("Codex reported an error.")
-                    if method == "turn/completed":
-                        if params["turn"].get("status") != "completed":
-                            raise ModelError("The turn did not finish.")
-                        return
+                yield root, rpc, send, events
         finally:
             proc.stdin.close()
             if proc.returncode is None:
@@ -193,3 +172,90 @@ async def codex(question: str, model: str | None = None, *, search=False) -> Asy
                     with suppress(ProcessLookupError):
                         proc.kill()
                     await proc.wait()
+
+
+async def catalogue(rpc):
+    cursor = None
+    models = []
+    while True:
+        result = await rpc(
+            10, "model/list", {"cursor": cursor, "includeHidden": False, "limit": 100}
+        )
+        for option in result["data"]:
+            if option["hidden"] or "text" not in option["inputModalities"]:
+                continue
+            models.append(
+                {
+                    "id": option["model"],
+                    "name": re.sub(r"(?<=\d)-(?=[A-Za-z])", " ", option["displayName"]),
+                    "efforts": [e["reasoningEffort"] for e in option["supportedReasoningEfforts"]],
+                    "standard": option["defaultReasoningEffort"],
+                }
+            )
+        cursor = result.get("nextCursor")
+        if not cursor:
+            break
+    if not models:
+        raise ModelError("No text models are available for the current Codex account.")
+    return models
+
+
+async def available_models():
+    async with asyncio.timeout(10), app_server() as (_, rpc, _, _):
+        return await catalogue(rpc)
+
+
+async def codex(question: str, model: str, *, search=False, effort=None) -> AsyncIterator[dict]:
+    async with app_server() as (root, rpc, send, events):
+        choices = await catalogue(rpc)
+        choice = next((item for item in choices if item["id"] == model), None)
+        if choice is None:
+            raise ModelError("The selected model is unavailable on this account. Check Models.")
+        if effort is not None and effort not in choice["efforts"]:
+            raise ModelError("That reasoning effort is unavailable for this model.")
+        options = {
+            "ephemeral": True,
+            "approvalPolicy": "never",
+            "sandbox": "read-only",
+            "cwd": root,
+            "developerInstructions": INSTRUCTIONS,
+            "config": {
+                "web_search": "live" if search else "disabled",
+                "features.shell_tool": False,
+                "features.apps": False,
+                "features.multi_agent": False,
+                "mcp_servers": {},
+            },
+        }
+        options["model"] = model
+        thread = await rpc(2, "thread/start", options)
+        if thread["model"] != model:
+            raise ModelError("Codex did not select the requested model. The request stopped.")
+        tid = thread["thread"]["id"]
+        yield {"type": "model", "label": thread["model"]}
+        await send(
+            {
+                "id": 3,
+                "method": "turn/start",
+                "params": {
+                    "threadId": tid,
+                    "effort": effort or choice["standard"],
+                    "input": [{"type": "text", "text": question, "text_elements": []}],
+                },
+            }
+        )
+        output = VisibleMessages()
+        async for event in events():
+            method = event.get("method")
+            params = event.get("params") or {}
+            if params.get("threadId", tid) != tid:
+                continue
+            visible = output.read(method, params)
+            if visible:
+                yield visible
+            if method == "error" and not params.get("willRetry"):
+                raise codex_error(params.get("error"))
+            if method == "turn/completed":
+                if params["turn"].get("status") != "completed":
+                    raise codex_error(params["turn"].get("error"))
+                return

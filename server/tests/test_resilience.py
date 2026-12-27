@@ -31,7 +31,7 @@ async def phone(tmp_path):
     prompts = []
     paused = asyncio.Event()
 
-    async def runner(mode, task, prompt):
+    async def runner(mode, task, prompt, **options):
         prompts.append(prompt)
         if task.endswith("Wait"):
             yield {"type": "delta", "text": "Partial"}
@@ -99,6 +99,9 @@ async def test_retry_with_different_reply_target_cannot_replay_first_draft(phone
     first = await client.post("/v1/chat", json=request)
     draft = json.loads(first.text.splitlines()[-1])["draft"]
     assert db.get(draft)["meta"]["origin"] == "one"
+    replay = await client.post("/v1/chat", json=request)
+    assert json.loads(replay.text.splitlines()[-1])["draft"] == draft
+    assert len(db.search("", "draft", 5, 0)) == 1
     retry = await client.post("/v1/chat", json={**request, "draft_for": "two"})
     assert retry.status_code == 409
     assert len(prompts) == 1
@@ -125,6 +128,8 @@ def test_failed_calendar_refresh_preserves_previous_snapshot(tmp_path, monkeypat
     db = Store(tmp_path)
     old = {**letter("old"), "kind": "event", "source": "Calendar"}
     db.put([old])
+    db.status("Calendar", 1, "Read only")
+    last_good = db.statuses()[0]["last"]
     (tmp_path / "icloud.json").write_text("{}")
 
     def timeout(_):
@@ -139,6 +144,8 @@ def test_failed_calendar_refresh_preserves_previous_snapshot(tmp_path, monkeypat
     assert db.get("old") == old
     status = next(s for s in db.statuses() if s["source"] == "Calendar")
     assert status["count"] == 1 and "TimeoutError" in status["status"]
+    assert status["last"] == last_good
+    assert next(s for s in db.statuses() if s["source"] == "Mail")["last"] is None
 
 
 async def test_late_history_cannot_replace_newer_live_message(tmp_path, monkeypatch):
@@ -167,6 +174,9 @@ async def test_late_history_cannot_replace_newer_live_message(tmp_path, monkeypa
             self.event = lambda kind: lambda fn: callbacks.setdefault(kind, fn)
             self.event.qr = lambda fn: fn
 
+        async def mark_read(self, *args, **kwargs):
+            pytest.fail("Receiving a WhatsApp message must leave it unread")
+
         async def connect(self):
             for kind, event in [(ConnectedEv, None), (MessageEv, live), (HistorySyncEv, history)]:
                 await callbacks[kind](self, event)
@@ -180,3 +190,45 @@ async def test_late_history_cannot_replace_newer_live_message(tmp_path, monkeypa
     await sources.read_whatsapp(tmp_path, db, seconds=0)
     rows = db.search("", "message", 10, 0)
     assert [r["body"] for r in rows] == ["Updated", "Earlier"]
+
+
+@pytest.mark.parametrize("destination", ["queued", "deleted"])
+async def test_late_update_cannot_recreate_draft(phone, monkeypatch, destination):
+    client, db, _, _ = phone
+    draft = (await client.post("/v1/notes/draft", json={"title": "A", "body": "Original"})).json()
+    key = draft["id"]
+    get = db.get
+
+    def finish_while_editing(k):
+        original = get(k)
+        if k == key:
+            with db.db() as conn:
+                if destination == "deleted":
+                    conn.execute("DELETE FROM records WHERE id=?", (k,))
+                else:
+                    conn.execute("UPDATE records SET kind='queued' WHERE id=?", (k,))
+        return original
+
+    monkeypatch.setattr(db, "get", finish_while_editing)
+    response = await client.put("/v1/drafts/" + key, json={"title": "A", "body": "Edited"})
+    assert response.status_code == 404
+    item = get(key)
+    if destination == "queued":
+        assert item["kind"] == "queued" and item["body"] == "Original"
+    else:
+        assert item is None
+
+
+async def test_error_recording_interruption_releases_chat(phone, monkeypatch):
+    client, db, _, _ = phone
+    thread = str(uuid4())
+
+    def unavailable(turn):
+        raise OSError("write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "interrupt", unavailable)
+        with pytest.raises(OSError, match="write failed"):
+            await client.post("/v1/chat", json={"thread": thread, "question": "Hello"})
+    res = await client.post("/v1/chat", json={"thread": thread, "question": "Another question"})
+    assert res.status_code == 200 and json.loads(res.text.splitlines()[-1])["type"] == "done"

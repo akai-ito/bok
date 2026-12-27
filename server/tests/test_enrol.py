@@ -66,6 +66,21 @@ def test_qr_lifecycle(client):
     assert client.get("/code/telegram").status_code == 404
 
 
+def test_whatsapp_is_independent_of_telegram_registration(client, monkeypatch):
+    unlock(client)
+    client.headers.update({"Origin": pair.ORIGIN})
+
+    async def start_example(service):
+        pair.pair.status(service, "Example started")
+
+    monkeypatch.setattr(pair.pair, "begin", start_example)
+    assert not client.get("/state").json()["registered"]
+    assert client.post("/start/whatsapp").status_code == 200
+    state = client.get("/state").json()["state"]
+    assert state["whatsapp"] == "Example started"
+    assert state["telegram"] == "Application required"
+
+
 def test_pairing_needs_setup(client):
     unlock(client)
     client.headers.update({"Origin": pair.ORIGIN})

@@ -8,13 +8,13 @@ from fastapi.testclient import TestClient
 
 from parallax.answers import Output
 from parallax.api import make_app
-from parallax.engine import public_event
+from parallax.engine import ModelError, public_event
 from parallax.routing import decision
 
 KEY = "x" * 44
 
 
-async def response(mode, q, p):
+async def response(mode, q, p, **options):
     yield {"type": "model", "label": mode}
     yield {"type": "tool", "label": "Search", "state": "started", "ref": "example"}
     yield {"type": "delta", "text": "A clear trend\n@@p"}
@@ -64,6 +64,28 @@ def test_private(client):
         ).status_code
         == 422
     )
+
+
+def test_workout_retry_respects_saved_session_and_other_records(client):
+    from uuid import uuid4
+
+    path = "/v1/workouts"
+    body = {
+        "id": str(uuid4()),
+        "day": "2031-04-02",
+        "name": "Circuit",
+        "duration": 200,
+        "sets": [{"exercise": "Dip", "amount": 4, "unit": "reps"}],
+    }
+    assert client.post(path, json={**body, "sets": []}).status_code == 422
+    first = client.post(path, json=body)
+    assert first.status_code == 200
+    assert client.post(path, json=body).json() == first.json()
+    assert client.post(path, json={**body, "duration": 300}).status_code == 409
+    assert client.get("/v1/search?kind=workout").json() == [first.json()]
+    draft = client.post("/v1/notes/draft", json={"title": "Review", "body": "Friday?"}).json()
+    assert client.post(path, json={**body, "id": draft["id"]}).status_code == 409
+    assert client.get("/v1/records/" + draft["id"]).json() == draft
 
 
 def test_drafts(client):
@@ -137,7 +159,8 @@ def test_panels():
         assert next(o.close())["panel"]["kind"] == "list"
     o = Output()
     o.feed('A@@panel {"kind":"html","script":"hello"}')
-    assert next(o.close())["type"] == "notice"
+    with pytest.raises(ModelError, match="interactive answer"):
+        list(o.close())
 
 
 async def test_routing(monkeypatch):
@@ -414,3 +437,184 @@ def test_restore_fictional_library_while_database_is_open(client, tmp_path):
             assert check.get("/v1/records/" + item["id"]).json() == item
         assert check.get("/v1/records/" + newer["id"]).status_code == 404
         assert check.get("/v1/home").json()["drafts"][0]["meta"]["origin"] == ref["id"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        'Context@@panel {"kind":"chart","title":"Invalid","items":[{"label":"Missing value"}]}',
+        '@@panel {"kind":"list","title":"No draft text","items":[{"label":"A"}]}',
+    ],
+)
+def test_invalid_draft_stops_before_save(tmp_path, payload):
+    async def runner(mode, query, prompt, **options):
+        yield {"type": "delta", "text": payload}
+
+    app = make_app(tmp_path, KEY, runner=runner)
+    db = app.state.store
+    db.put(
+        [
+            {
+                "id": "source",
+                "kind": "mail",
+                "title": "Example",
+                "source": "Mail",
+                "body": "Hello",
+                "meta": {"complete": True},
+                "date": "2030-01-01",
+            }
+        ]
+    )
+    with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as client:
+        result = events(client, draft_for="source")
+        assert result[-1]["type"] == "error"
+        assert db.existing(result[0]["turn"])["result"]["status"] == "interrupted"
+        assert not db.search("", "draft", 10, 0)
+
+
+def test_usage_counts_first_visible_panel_and_routes_by_engine(tmp_path):
+    async def runner(mode, query, prompt, **options):
+        yield {
+            "type": "tool",
+            "label": "Local route",
+            "ref": "route",
+            "state": "finished",
+            "engine": "studio",
+        }
+        yield {
+            "type": "delta",
+            "text": '@@panel {"kind":"list","title":"Packing","items":[{"label":"Umbrella"}]}',
+        }
+
+    app = make_app(tmp_path, KEY, runner=runner)
+    with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as client:
+        assert events(client, mode="auto")[-1]["type"] == "done"
+        totals = {r["engine"]: r for r in client.get("/v1/usage").json()}
+        assert set(totals) == {"decider", "studio"}
+        assert totals["studio"]["first"] is not None
+
+
+def test_model_defaults_and_one_off_override(tmp_path, monkeypatch):
+    from parallax import api, routing
+
+    monkeypatch.setattr(routing, "DEFAULT_MODEL", "gpt-6.1-terra")
+
+    async def catalogue():
+        return [
+            {"id": m, "name": m, "efforts": ["low", "high"], "standard": "low"}
+            for m in ("gpt-6.1-terra", "example")
+        ]
+
+    monkeypatch.setattr(api, "available_models", catalogue)
+    sent = []
+
+    async def runner(mode, query, prompt, **options):
+        sent.append(options)
+        yield {"type": "delta", "text": "Done."}
+
+    app = make_app(tmp_path, KEY, runner=runner)
+    with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as client:
+        original = client.get("/v1/models").json()["defaults"]
+        assert set(original.values()) == {"gpt-6.1-terra"}
+        assert client.put("/v1/models/mail", json={"model": "no-such-model"}).status_code == 422
+        assert client.put("/v1/models/other", json={"model": "example"}).status_code == 404
+        changed = client.put("/v1/models/mail", json={"model": "example"}).json()["defaults"]
+        assert changed == {**original, "mail": "example"}
+        app.state.store.put(
+            [
+                {
+                    "id": "mail",
+                    "source": "Mail",
+                    "kind": "mail",
+                    "title": "Subject",
+                    "body": "Hello",
+                    "date": "2031-07-01",
+                    "meta": {"complete": True},
+                }
+            ]
+        )
+        assert events(client, draft_for="mail")[-1]["draft"]
+        assert sent[-1]["model"] == "example"
+        assert sent[-1]["search"] is False
+        assert events(client, draft_for="mail", model="gpt-6.1-terra", effort="high")[-1]["draft"]
+        assert sent[-1]["model"] == "gpt-6.1-terra"
+        assert sent[-1]["effort"] == "high"
+        assert client.get("/v1/models").json()["defaults"] == changed
+        assert events(client, attach=["mail"])[-1]["type"] == "done"
+        assert sent[-1]["search"] is True
+        assert sent[-1]["model"] == "gpt-6.1-terra"
+        for mode in ["studio", "auto"]:
+            assert (
+                client.post(
+                    "/v1/chat", json={"question": "Hi", "mode": mode, "model": "example"}
+                ).status_code
+                == 422
+            )
+    assert routing.defaults(make_app(tmp_path, KEY, runner=runner).state.store) == changed
+
+
+@pytest.mark.asyncio
+async def test_codex_catalogue_handles_pages():
+    from parallax.engine import catalogue
+
+    async def rpc(_, method, params):
+        assert method == "model/list" and params["includeHidden"] is False
+        row = {
+            "model": "example",
+            "displayName": "Example",
+            "inputModalities": ["text"],
+            "hidden": False,
+            "defaultReasoningEffort": "high",
+            "supportedReasoningEfforts": [{"reasoningEffort": "high"}],
+        }
+        if params["cursor"] is None:
+            return {
+                "data": [{"hidden": True}, {**row, "inputModalities": ["image"]}],
+                "nextCursor": "next",
+            }
+        assert params["cursor"] == "next"
+        return {"data": [row], "nextCursor": None}
+
+    assert await catalogue(rpc) == [
+        {"id": "example", "name": "Example", "standard": "high", "efforts": ["high"]}
+    ]
+
+
+def test_codex_diagnostics_are_specific_and_sanitized():
+    from parallax.engine import codex_error
+
+    for code, expected in [
+        ("unauthorized", "sign-in"),
+        ("usageLimitExceeded", "usage limit"),
+        ({"responseStreamDisconnected": {"httpStatusCode": 500}}, "disconnected"),
+        ("private text", "couldn’t complete"),
+    ]:
+        message = str(
+            codex_error(
+                {
+                    "codexErrorInfo": code,
+                    "message": "private text",
+                    "additionalDetails": "private text",
+                }
+            )
+        )
+        assert expected in message
+        assert "private text" not in message
+
+
+def test_web_tools_in_ordinary_chat_have_separate_usage(tmp_path):
+    async def runner(mode, question, prompt, **options):
+        assert mode == "codex" and options["search"]
+        if question.endswith("search"):
+            yield {"type": "tool", "label": "Web search", "ref": "web", "state": "started"}
+            yield {"type": "tool", "label": "Web search", "ref": "web", "state": "finished"}
+        yield {"type": "delta", "text": "A result"}
+
+    app = make_app(tmp_path, KEY, runner=runner)
+    with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as client:
+        for question in ["ordinary", "search"]:
+            assert events(client, question=question, temporary=True)[-1]["type"] == "done"
+        assert {r["engine"]: r["calls"] for r in client.get("/v1/usage").json()} == {
+            "codex": 1,
+            "web": 1,
+        }

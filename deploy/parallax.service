@@ -5,6 +5,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=%h/parallax/server
 EnvironmentFile=%h/.local/share/parallax/service.env
+EnvironmentFile=-%h/.local/share/parallax/storage.env
 ExecStart=%h/parallax/server/.venv/bin/parallax serve
 UMask=0077
 Restart=on-failure

@@ -48,7 +48,8 @@ async function update(){
   if(!response.ok)throw Error()
   const {state,registered}=await response.json()
   one('#reg').hidden=registered
-  one('#services').hidden=!registered
+  one('#services').hidden=false
+  one('#telegram').hidden=!registered
   one('#two').hidden=state.telegram!=='Two-step verification'
   for(const [s,v] of Object.entries(state)){
    const card=one('#'+s), qr=card.querySelector('img'), btn=card.querySelector('button')
@@ -64,7 +65,13 @@ async function update(){
    one('main>p:not(#alert)').textContent='The sessions are saved on your server. You can close this tab.'
    return
   }
- }catch{for(const e of document.querySelectorAll('strong'))e.textContent='Setup disconnected';for(const q of document.images)q.hidden=true}
+ }catch{
+  report('Setup disconnected. Reload to check the connection.')
+  one('#services').hidden=true
+  one('#reg').hidden=true
+  one('#two').hidden=true
+  return
+ }
  timer=setTimeout(update,1800)
 }update()
 </script></html>

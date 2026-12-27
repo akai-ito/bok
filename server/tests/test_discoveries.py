@@ -45,8 +45,8 @@ def test_save_keeps_source(tmp_path):
 async def test_research_requires_tool_and_deduplicates(tmp_path):
     db = Store(tmp_path)
 
-    async def fake(mode, topic, prompt):
-        assert mode == "web" and "Stop immediately" in prompt
+    async def fake(mode, topic, prompt, **options):
+        assert mode == "codex" and options["search"] and "Stop immediately" in prompt
         if topic != "no tool":
             yield {"type": "tool", "label": "Web search", "state": "finished"}
         yield {"type": "delta", "text": finding(7)}

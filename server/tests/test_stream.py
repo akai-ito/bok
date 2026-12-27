@@ -50,7 +50,7 @@ def test_eager_but_no_partial_items():
 
 
 def test_one_list_in_history_and_followup(tmp_path):
-    async def generated(mode, q, prompt):
+    async def generated(mode, q, prompt, **options):
         if q == "Which ingredient?":
             assert "Butter" in prompt
             yield {"type": "delta", "text": "Butter."}
