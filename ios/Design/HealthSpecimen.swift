@@ -4,7 +4,7 @@ import SwiftUI
 struct HealthSpecimen: View {
   @State private var date: Date?
   @State private var meditation = false
-  @State private var showSteps = true
+  @State private var showSteps = false
   @State private var span = HealthSpan.month
   @State private var focus: ClosedRange<Date>?
   @State private var selected: String?

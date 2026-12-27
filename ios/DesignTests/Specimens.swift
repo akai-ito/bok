@@ -7,7 +7,7 @@ import XCTest
     let tab = app.buttons["Health"]
     XCTAssertTrue(tab.waitForExistence(timeout: 8))
     tab.tap()
-    let chart = app.descendants(matching: .any)["Sleep, training and steps"].firstMatch
+    let chart = app.descendants(matching: .any)["Sleep and training"].firstMatch
     XCTAssertTrue(chart.waitForExistence(timeout: 5))
     let overview = XCTAttachment(screenshot: app.screenshot())
     overview.name = "Overview"
@@ -46,6 +46,16 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Sleep stages"].waitForExistence(timeout: 3))
     day.tap()
     XCTAssertFalse(day.isSelected)
+    let mixed = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Running' AND label CONTAINS 'Strength'")).firstMatch
+    XCTAssertTrue(mixed.waitForExistence(timeout: 3))
+    XCTAssertFalse(app.staticTexts["4.7 km"].exists)
+    mixed.tap()
+    XCTAssertTrue(app.staticTexts["4.7 km"].waitForExistence(timeout: 3))
+    let workouts = XCTAttachment(screenshot: app.screenshot())
+    workouts.name = "Workouts"
+    workouts.lifetime = .keepAlways
+    add(workouts)
+    mixed.tap()
     for (range, back) in [("90 days", "All weeks"), ("Year", "All months")] {
       app.buttons[range].firstMatch.tap()
       let row = app.buttons["Open period"].firstMatch
@@ -63,7 +73,7 @@ import XCTest
     app.buttons["4 weeks"].firstMatch.tap()
     let steps = app.switches["Show steps on chart"].firstMatch
     steps.tap()
-    XCTAssertTrue(app.descendants(matching: .any)["Sleep and training"].firstMatch.waitForExistence(timeout: 3))
+    XCTAssertTrue(app.descendants(matching: .any)["Sleep, training and steps"].firstMatch.waitForExistence(timeout: 3))
     let readings = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'All readings'")).firstMatch
     for _ in 0..<3 where !readings.isHittable { app.swipeUp() }
     XCTAssertTrue(readings.waitForExistence(timeout: 3))

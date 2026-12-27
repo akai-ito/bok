@@ -5,7 +5,7 @@ struct HealthPage: View {
   @Environment(Session.self) private var model
   @Environment(\.scenePhase) private var phase
   @Environment(\.dynamicTypeSize) private var size
-  @AppStorage("health.showSteps") private var showSteps = true
+  @AppStorage("health.showSteps") private var showSteps = false
   @AppStorage("useHealth") private var enabled = false
   @AppStorage("training.inprogress") private var pending = Data()
   @State private var window = HealthWindow(.week, through: .now)
@@ -462,7 +462,7 @@ private struct SleepEditor: View {
 
 struct HealthSettings: View {
   @AppStorage("useHealth") private var enabled = false
-  @AppStorage("health.showSteps") private var showSteps = true
+  @AppStorage("health.showSteps") private var showSteps = false
   var body: some View {
     Form {
       Section {

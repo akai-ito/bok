@@ -135,21 +135,27 @@ public struct HealthDay: Sendable, Identifiable {
     guard !linked.contains(id.lowercased()) else { return }
     moves.append(Movement(name: "Strength", start: nil, seconds: seconds))
   }
-  // Close start times share one marker. Untimed log entries have no clock position.
+  // Only the icons merge. Each workout still has its own proportional time block.
   public struct TrainingMark: Identifiable, Sendable {
     public var id: UUID { movement.id }
     public let movement: Movement
     public let hour: Double
+    public var endHour: Double { min(30, hour + movement.seconds / 3600) }
+    public var midpoint: Double { (hour + endHour) / 2 }
     public fileprivate(set) var count = 1
   }
 
-  public func trainingMarks(minimumHours: Double) -> [TrainingMark] {
-    let marks = training.compactMap { move in
+  public var trainingBlocks: [TrainingMark] {
+    training.compactMap { move in
       move.start.map { TrainingMark(movement: move, hour: clockHour($0)) }
-    }.sorted { $0.hour < $1.hour }
+    }.sorted { $0.midpoint < $1.midpoint }
+  }
+
+  public static func trainingMarks(_ blocks: [TrainingMark], minimumHours: Double) -> [TrainingMark]
+  {
     var groups: [TrainingMark] = []
-    for mark in marks {
-      if let last = groups.last, mark.hour - last.hour < minimumHours {
+    for mark in blocks {
+      if let last = groups.last, mark.midpoint - last.midpoint < minimumHours {
         groups[groups.count - 1].count += 1
       } else {
         groups.append(mark)

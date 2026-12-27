@@ -14,8 +14,8 @@ extension SleepPart.Stage {
 }
 
 extension Ink.Data {
-  static let meditation = Color(red: 0.44, green: 0.85, blue: 0.94)
-  static let lifting = Color(red: 1, green: 0.78, blue: 0.30)
+  static let meditation = Color(red: 0.58, green: 0.77, blue: 0.85)
+  static let lifting = Color(red: 0.91, green: 0.73, blue: 0.48)
   static let running = InkRole.sage.color
   static let steps = Color(red: 0.52, green: 0.8, blue: 0.94)
   static let pulse = InkRole.rose.color
@@ -31,9 +31,9 @@ extension Ink.Data {
   static func movement(_ name: String) -> Color {
     switch name {
     case "Strength": lifting
-    case "Running": Color(red: 0.32, green: 0.93, blue: 0.65)
+    case "Running": Color(red: 0.55, green: 0.81, blue: 0.67)
     case "Walking": steps
-    default: Color(red: 0.98, green: 0.57, blue: 0.92)
+    default: Color(red: 0.84, green: 0.63, blue: 0.77)
     }
   }
 }
@@ -48,7 +48,7 @@ func healthDuration(_ seconds: Double?) -> String {
 struct HealthChart: View {
   let days: [HealthDay]
   @Binding var selection: Date?
-  var showSteps = true
+  var showSteps = false
   var onSleep: () -> Void
   var onTraining: () -> Void
   var onMeditation: (() -> Void)?
@@ -144,9 +144,16 @@ struct HealthChart: View {
     let n = yearly ? 30 : 7
     if let delta = HealthPeriod.change(days, length: n) {
       let amount = healthDuration(Double(abs(delta)) * 60)
-      let difference = delta == 0 ? "Unchanged" : amount + (delta < 0 ? " less" : " more")
-      Text("\(difference) sleep per night in the last \(n) days vs the previous \(n).")
-        .font(TypeStyle.detail).frame(maxWidth: .infinity, alignment: .leading)
+      let difference = delta == 0 ? "No change" : (delta < 0 ? "−" : "+") + amount + "/night"
+      let reference = yearly ? "previous 30 days" : "previous week"
+      HStack(spacing: 6) {
+        Image(systemName: "moon.fill").foregroundStyle(Ink.Data.sleep)
+        Text(difference).fontWeight(.medium)
+        Text("vs \(reference)").foregroundStyle(Ink.secondary)
+      }.font(TypeStyle.caption).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+          "Average sleep in the last \(n) days, \(difference) versus the \(reference)")
     }
   }
 
@@ -306,30 +313,11 @@ struct HealthChart: View {
         Button {
           toggle(day)
         } label: {
-          VStack(spacing: 4) {
-            let layout =
-              dynamicSize.isAccessibilitySize
-              ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-              HStack(spacing: 8) {
-                Text(day.id.formatted(.dateTime.weekday(.abbreviated).day())).fontWeight(.medium)
-                Text(day.slept == 0 ? "0h" : healthDuration(day.slept))
-                  .foregroundStyle(day.slept == 0 ? Ink.secondary : Ink.Data.sleep)
-              }
-              if !dynamicSize.isAccessibilitySize { Spacer(minLength: 2) }
-              if !day.training.isEmpty {
-                activityLabel(day)
-              }
-              if showSteps {
-                HStack(spacing: 3) {
-                  Image(systemName: "figure.walk")
-                  Text(compactSteps(day.steps))
-                }.foregroundStyle(Ink.Data.steps)
-              }
-            }.font(TypeStyle.caption.monospacedDigit()).minimumScaleFactor(0.75)
-              .frame(maxWidth: .infinity, alignment: .leading)
-            DayTimeline(day: day)
-          }.padding(.vertical, 7).contentShape(Rectangle())
+          DayTimeline(
+            day: day, steps: showSteps ? compactSteps(day.steps) : nil,
+            selected: selection == day.id
+          )
+          .contentShape(Rectangle())
         }.buttonStyle(.plain)
           .background(selection == day.id ? Ink.quietControl : .clear, in: .rect(cornerRadius: 10))
           .accessibilityLabel(summary(day))
@@ -340,25 +328,6 @@ struct HealthChart: View {
         }
       }
     }
-  }
-
-  private func activityLabel(_ day: HealthDay) -> some View {
-    let moves = day.training
-    return HStack(spacing: 5) {
-      if moves.count == 1, let move = moves.first {
-        ViewThatFits(in: .horizontal) {
-          HStack(spacing: 5) {
-            Text(move.name)
-            if let start = move.start { Text(start, style: .time) }
-          }.fixedSize()
-          if let start = move.start { Text(start, style: .time) } else { Text(move.name) }
-        }
-      } else {
-        Text("\(moves.count) workouts")
-      }
-      Text("·")
-      Text(healthDuration(day.seconds))
-    }.foregroundStyle(moves.count == 1 ? Ink.Data.movement(moves[0].name) : Ink.primary)
   }
 
   private var trainingCalendar: some View {
@@ -604,23 +573,24 @@ private struct MeditationSummary: View {
     layout {
       Label("Meditation", systemImage: "leaf.fill").foregroundStyle(Ink.Data.meditation)
       if !size.isAccessibilitySize { Spacer(minLength: 2) }
-      if days.count == 7 && count > 0 {
+      if days.count == 7 {
         HStack(spacing: 4) {
           ForEach(days) { day in
             Circle().fill(day.meditations.isEmpty ? Ink.outline : Ink.Data.meditation)
               .frame(width: 9, height: 9)
           }
         }.accessibilityHidden(true)
-        if !size.isAccessibilitySize { Spacer(minLength: 2) }
+      } else {
+        Text(count == 0 ? "—" : days.count == 1 ? time : label)
+          .foregroundStyle(count == 0 ? Ink.secondary : Ink.primary)
       }
-      Text(count == 0 ? "No sessions recorded" : days.count == 1 ? time : label + " · " + time)
-        .lineLimit(size.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.75)
-        .foregroundStyle(count == 0 ? Ink.secondary : Ink.primary)
       if !size.isAccessibilitySize {
         Image(systemName: "chevron.right").glyph(11).foregroundStyle(.tertiary)
       }
     }.font(TypeStyle.detail).frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
-      .contentShape(Rectangle()).accessibilityElement(children: .combine)
+      .contentShape(Rectangle()).accessibilityElement(children: .ignore)
+      .accessibilityLabel("Meditation")
+      .accessibilityValue(count > 0 ? "\(label), \(time)" : "No sessions recorded")
   }
 }
 
@@ -691,45 +661,82 @@ struct MeditationHistory: View {
 
 private struct DayTimeline: View {
   let day: HealthDay
-  private let radius: CGFloat = 11
+  let steps: String?
+  let selected: Bool
+  @Environment(\.dynamicTypeSize) private var size
+  private let inset: CGFloat = 11
+  private var date: some View {
+    Text(day.id.formatted(.dateTime.weekday(.abbreviated).day())).fontWeight(.medium)
+  }
+
+  private var titles: some View {
+    HStack(spacing: 8) {
+      date
+      if selected {
+        Text(healthDuration(day.slept)).foregroundStyle(Ink.Data.sleep)
+      }
+      if let steps {
+        HStack(spacing: 2) {
+          Image(systemName: "figure.walk")
+          Text(steps).fixedSize(horizontal: true, vertical: false)
+        }.foregroundStyle(Ink.Data.steps)
+      }
+      if let untimed = day.training.first(where: { $0.start == nil }) {
+        Image(systemName: untimed.symbol).foregroundStyle(Ink.Data.movement(untimed.name))
+      }
+    }.font(TypeStyle.caption.monospacedDigit())
+  }
 
   var body: some View {
-    GeometryReader { proxy in
-      let width = max(1, proxy.size.width - 2 * radius)
-      let marks = day.trainingMarks(minimumHours: 24 * 30 / width)
-      ZStack(alignment: .leading) {
-        Canvas { ctx, size in
-          for i in 1...4 {
-            let x = radius + CGFloat(i) * width / 5
-            let mark = CGRect(x: x, y: 0, width: Measure.rule, height: size.height)
-            ctx.fill(Path(mark), with: .color(Ink.primary.opacity(i == 1 ? 0.32 : 0.16)))
-          }
-          for span in day.sleepBlocks {
-            let start = day.clockHour(span.start) / 30
-            let end = day.clockHour(span.end) / 30
-            let rect = CGRect(
-              x: radius + width * start, y: 0, width: max(1, width * (end - start)),
-              height: size.height)
-            ctx.fill(
-              Path(roundedRect: rect, cornerRadius: min(3, rect.width / 3)),
-              with: .color(Ink.Data.sleep))
-          }
-        }.frame(height: 16).background(Ink.quietControl).clipShape(.rect(cornerRadius: 5))
-        ForEach(marks) { mark in
-          let color = Ink.Data.movement(mark.movement.name)
-          let x = radius + width * (mark.hour / 30)
-          Image(systemName: mark.movement.symbol)
-            .font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.canvas)
-            .frame(width: 2 * radius, height: 2 * radius)
-            .background(color, in: Circle())
-            .overlay(alignment: .topTrailing) {
-              if mark.count > 1 {
-                Image(systemName: "plus.circle.fill").font(.system(size: 12))
-                  .foregroundStyle(Ink.primary, Ink.canvas).offset(x: 4, y: -3)
+    let timed = day.trainingBlocks
+    let early = timed.contains { $0.midpoint < 12 }
+    let separate =
+      !timed.isEmpty
+      && (size.isAccessibilitySize || selected
+        || (early && (steps != nil || day.training.contains { $0.start == nil })))
+    VStack(alignment: .leading, spacing: 2) {
+      if separate { titles }
+      GeometryReader { proxy in
+        let width = max(1, proxy.size.width - 2 * inset)
+        let marks = HealthDay.trainingMarks(timed, minimumHours: 26 * 30 / width)
+        ZStack(alignment: .leading) {
+          if !separate { titles }
+          ForEach(marks) { mark in
+            let move = mark.movement
+            Image(systemName: move.symbol)
+              .font(.system(size: 16, weight: .semibold))
+              .foregroundStyle(Ink.Data.movement(move.name))
+              .overlay(alignment: .topTrailing) {
+                if mark.count > 1 {
+                  Image(systemName: "plus.circle.fill").font(.system(size: 10))
+                    .foregroundStyle(Ink.primary, Ink.canvas).offset(x: 6, y: -2)
+                }
               }
-            }.position(x: x, y: radius)
+              .position(x: inset + width * mark.midpoint / 30, y: 10)
+          }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      }.frame(height: size.isAccessibilitySize && !separate ? 38 : 20)
+      Canvas { ctx, frame in
+        let width = max(1, frame.width - 2 * inset)
+        func band(_ start: Double, _ end: Double, _ color: Color) {
+          let x = inset + width * start / 30
+          let length = width * (min(30, end) - start) / 30
+          guard length > 0 else { return }
+          let rect = CGRect(x: x, y: 0, width: length, height: frame.height)
+          ctx.fill(Path(roundedRect: rect, cornerRadius: min(3, length / 3)), with: .color(color))
         }
-      }
-    }.frame(height: 2 * radius).accessibilityHidden(true)
+        for i in 1...4 {
+          let x = inset + CGFloat(i) * width / 5
+          let mark = CGRect(x: x, y: 0, width: Measure.rule, height: frame.height)
+          ctx.fill(Path(mark), with: .color(Ink.primary.opacity(i == 1 ? 0.32 : 0.16)))
+        }
+        for span in day.sleepBlocks {
+          band(day.clockHour(span.start), day.clockHour(span.end), Ink.Data.sleep.opacity(0.9))
+        }
+        for block in timed {
+          band(block.hour, block.endHour, Ink.Data.movement(block.movement.name))
+        }
+      }.frame(height: 16).background(Ink.quietControl).clipShape(.rect(cornerRadius: 5))
+    }.padding(.vertical, 7)
   }
 }

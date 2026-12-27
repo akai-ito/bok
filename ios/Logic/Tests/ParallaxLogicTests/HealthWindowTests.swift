@@ -65,7 +65,10 @@ struct HealthWindowTests {
       session(13, 0, name: "Walking"),
       Movement(name: "Strength", start: nil, seconds: 900),
     ]
-    let marks = day.trainingMarks(minimumHours: 2)
+    let blocks = day.trainingBlocks
+    #expect(blocks.count == 3)
+    #expect(abs(blocks[0].endHour - blocks[0].hour - 1.0 / 3) < 0.0001)
+    let marks = HealthDay.trainingMarks(blocks, minimumHours: 2)
     #expect(marks.map(\.hour) == [14.5, 27])
     #expect(marks.map(\.count) == [2, 1])
     #expect(day.training.count == 4)
