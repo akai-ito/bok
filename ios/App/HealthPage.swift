@@ -84,24 +84,18 @@ struct HealthPage: View {
               selection = nil
               focus = dates
             })
-          Divider()
           if let selected {
             journal(selected)
-          } else {
-            trend(
-              .cardio, \.cardio, unit: "mL/kg/min", symbol: "waveform.path.ecg",
-              color: Ink.Data.running)
-            Divider()
-            trend(.heart, \.pulse, unit: "bpm", symbol: "heart.fill", color: Ink.Data.pulse)
-            Divider()
-            Button {
-              panel = .logs
-            } label: {
-              Label("Training history", systemImage: "dumbbell").frame(
-                maxWidth: .infinity, alignment: .leading
-              ).frame(minHeight: 44)
-              Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+          } else if enabled {
+            VStack(spacing: Measure.gap) {
+              trend(
+                .cardio, \.cardio, unit: "mL/kg/min", symbol: "waveform.path.ecg",
+                color: Ink.Data.running)
+              Divider()
+              trend(.heart, \.pulse, unit: "bpm", symbol: "heart.fill", color: Ink.Data.pulse)
             }
+            .padding(.horizontal, Measure.content).padding(.vertical, Measure.inset)
+            .background(Ink.surface, in: .rect(cornerRadius: Measure.cardRadius))
           }
         }
       }.padding(.horizontal, Measure.gutter).padding(.top, 64).padding(.bottom, 32)
@@ -280,10 +274,10 @@ struct HealthPage: View {
             Ink.secondary)
         }
         Spacer(minLength: 1)
-        if value != nil && !size.isAccessibilitySize {
+        if value != nil && size <= .xLarge {
           HealthTrendChart(days: days, field: field, unit: unit, color: color, compact: true).frame(
-            width: 84, height: 35
-          ).accessibilityHidden(true)
+            minWidth: 36, maxWidth: 84, minHeight: 35, maxHeight: 35
+          ).layoutPriority(-1).accessibilityHidden(true)
         }
         Text(
           value.map { $0.formatted(.number.precision(.fractionLength(page == .heart ? 0 : 1))) }
@@ -305,7 +299,7 @@ struct HealthPage: View {
         Image(systemName: "chevron.right").glyph(12)
       }
     }.frame(minHeight: 44)
-    ForEach(day.moves) { move in
+    ForEach(day.moves.filter { $0.name == "Walking" }) { move in
       LabeledContent {
         Text(
           [

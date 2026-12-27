@@ -47,7 +47,10 @@ struct HealthSpecimen: View {
         ]
       }
       if i >= 351 && (i < 358 || i % 3 != 0) {
-        var sessions = [DateInterval(start: date.addingTimeInterval(13 * 3600), duration: 600)]
+        let minute = [358: 530, 359: 780, 361: 1120, 362: 570][i] ?? 780
+        var sessions = [
+          DateInterval(start: date.addingTimeInterval(Double(minute * 60)), duration: 600)
+        ]
         if i == 364 {
           sessions.append(DateInterval(start: date.addingTimeInterval(18 * 3600), duration: 300))
         }

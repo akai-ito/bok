@@ -9,6 +9,10 @@ import XCTest
     tab.tap()
     let chart = app.descendants(matching: .any)["Sleep and training"].firstMatch
     XCTAssertTrue(chart.waitForExistence(timeout: 5))
+    let comparison = app.descendants(matching: .any).matching(
+      NSPredicate(format: "label BEGINSWITH 'Average sleep,' AND label CONTAINS ' versus '")
+    ).firstMatch
+    XCTAssertTrue(comparison.exists)
     let overview = XCTAttachment(screenshot: app.screenshot())
     overview.name = "Overview"
     overview.lifetime = .keepAlways
@@ -25,6 +29,9 @@ import XCTest
     XCTAssertEqual(chart.value as? String, before)
     app.buttons["7 days"].firstMatch.tap()
     XCTAssertFalse(app.staticTexts["Core"].exists)
+    XCTAssertFalse(comparison.exists)
+    let mindfulDays = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Meditation at '"))
+    XCTAssertEqual(mindfulDays.count, 5)
     let weekly = XCTAttachment(screenshot: app.screenshot())
     weekly.name = "Week"
     weekly.lifetime = .keepAlways
@@ -46,20 +53,25 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Sleep stages"].waitForExistence(timeout: 3))
     day.tap()
     XCTAssertFalse(day.isSelected)
-    let mixed = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Running' AND label CONTAINS 'Strength'")).firstMatch
+    let mixed = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Running at ' AND label CONTAINS 'Strength at '")).firstMatch
     XCTAssertTrue(mixed.waitForExistence(timeout: 3))
     XCTAssertFalse(app.staticTexts["4.7 km"].exists)
     mixed.tap()
     XCTAssertTrue(app.staticTexts["4.7 km"].waitForExistence(timeout: 3))
+    XCTAssertTrue(mixed.label.contains("Meditation at "))
+    XCTAssertTrue(app.staticTexts["Meditation"].firstMatch.exists)
+    XCTAssertTrue(mixed.isSelected)
     let workouts = XCTAttachment(screenshot: app.screenshot())
     workouts.name = "Workouts"
     workouts.lifetime = .keepAlways
     add(workouts)
     mixed.tap()
+    XCTAssertFalse(mixed.isSelected)
     for (range, back) in [("90 days", "All weeks"), ("Year", "All months")] {
       app.buttons[range].firstMatch.tap()
       let row = app.buttons["Open period"].firstMatch
       XCTAssertTrue(row.waitForExistence(timeout: 4))
+      XCTAssertTrue(comparison.exists)
       let image = XCTAttachment(screenshot: app.screenshot())
       image.name = range
       image.lifetime = .keepAlways

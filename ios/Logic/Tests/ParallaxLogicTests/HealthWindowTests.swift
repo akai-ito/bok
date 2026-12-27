@@ -65,14 +65,39 @@ struct HealthWindowTests {
       session(13, 0, name: "Walking"),
       Movement(name: "Strength", start: nil, seconds: 900),
     ]
-    let blocks = day.trainingBlocks
+    let blocks = day.timelineBlocks
     #expect(blocks.count == 3)
     #expect(abs(blocks[0].endHour - blocks[0].hour - 1.0 / 3) < 0.0001)
-    let marks = HealthDay.trainingMarks(blocks, minimumHours: 2)
+    let marks = HealthDay.timelineMarks(blocks, minimumHours: 2).workouts
     #expect(marks.map(\.hour) == [14.5, 27])
     #expect(marks.map(\.count) == [2, 1])
     #expect(day.training.count == 4)
     #expect(day.seconds == 4500)
+  }
+
+  @Test func meditationSharesTheClockButNeverDisplacesAWorkout() {
+    let date = Calendar.current.startOfDay(for: last)
+    var day = HealthDay(date)
+    let morning = date.addingTimeInterval(8 * 3600)
+    day.moves = [Movement(name: "Running", start: morning, seconds: 1800)]
+    day.setMeditations([
+      DateInterval(start: morning.addingTimeInterval(1800), duration: 600),
+      DateInterval(start: morning.addingTimeInterval(2700), duration: 300),
+      DateInterval(start: date.addingTimeInterval(86340), duration: 600),
+    ])
+    let blocks = day.timelineBlocks
+    #expect(blocks.map(\.activity.isMeditation) == [false, true, true, true])
+    #expect(blocks[1].hour == 14.5)
+    #expect(abs(blocks[1].endHour - 14.5 - 1.0 / 6) < 0.0001)
+    #expect(blocks.last?.endHour == 30)
+    let marks = HealthDay.timelineMarks(blocks, minimumHours: 2)
+    #expect(marks.stacked)
+    #expect(marks.meditations.map(\.count) == [2, 1])
+    #expect(marks.workouts.map(\.count) == [1])
+    #expect(day.seconds == 1800)
+    #expect(day.mindfulSeconds == 1500)
+    day.moves = []
+    #expect(!HealthDay.timelineMarks(day.timelineBlocks, minimumHours: 2).stacked)
   }
 
   @Test func localDaysSurviveDaylightSaving() {

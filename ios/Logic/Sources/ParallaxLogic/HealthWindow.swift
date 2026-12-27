@@ -135,33 +135,75 @@ public struct HealthDay: Sendable, Identifiable {
     guard !linked.contains(id.lowercased()) else { return }
     moves.append(Movement(name: "Strength", start: nil, seconds: seconds))
   }
-  // Only the icons merge. Each workout still has its own proportional time block.
-  public struct TrainingMark: Identifiable, Sendable {
-    public var id: UUID { movement.id }
-    public let movement: Movement
+  public enum Activity: Identifiable, Sendable {
+    case workout(Movement)
+    case meditation(DateInterval)
+
+    public var id: String {
+      switch self {
+      case .workout(let move): move.id.uuidString
+      case .meditation(let session): "mindful-\(session.start.timeIntervalSinceReferenceDate)"
+      }
+    }
+    public var start: Date? {
+      switch self {
+      case .workout(let move): move.start
+      case .meditation(let session): session.start
+      }
+    }
+    public var seconds: Double {
+      switch self {
+      case .workout(let move): move.seconds
+      case .meditation(let session): session.duration
+      }
+    }
+    public var isMeditation: Bool {
+      if case .meditation = self { return true }
+      return false
+    }
+  }
+
+  public var activities: [Activity] {
+    (training.map(Activity.workout) + meditations.map(Activity.meditation))
+      .sorted { ($0.start ?? .distantFuture) < ($1.start ?? .distantFuture) }
+  }
+
+  public struct TimelineBlock: Identifiable, Sendable {
+    public var id: String { activity.id }
+    public let activity: Activity
     public let hour: Double
-    public var endHour: Double { min(30, hour + movement.seconds / 3600) }
+    public var endHour: Double { min(30, hour + activity.seconds / 3600) }
     public var midpoint: Double { (hour + endHour) / 2 }
     public fileprivate(set) var count = 1
   }
 
-  public var trainingBlocks: [TrainingMark] {
-    training.compactMap { move in
-      move.start.map { TrainingMark(movement: move, hour: clockHour($0)) }
+  public var timelineBlocks: [TimelineBlock] {
+    activities.compactMap { event in
+      event.start.map { TimelineBlock(activity: event, hour: clockHour($0)) }
     }.sorted { $0.midpoint < $1.midpoint }
   }
 
-  public static func trainingMarks(_ blocks: [TrainingMark], minimumHours: Double) -> [TrainingMark]
+  // Only group nearby icons of the same kind. Keep all the time bands at true scale.
+  public static func timelineMarks(_ blocks: [TimelineBlock], minimumHours: Double)
+    -> (workouts: [TimelineBlock], meditations: [TimelineBlock], stacked: Bool)
   {
-    var groups: [TrainingMark] = []
-    for mark in blocks {
-      if let last = groups.last, mark.midpoint - last.midpoint < minimumHours {
-        groups[groups.count - 1].count += 1
-      } else {
-        groups.append(mark)
+    func grouped(_ meditation: Bool) -> [TimelineBlock] {
+      var groups: [TimelineBlock] = []
+      for mark in blocks where mark.activity.isMeditation == meditation {
+        if let last = groups.last, mark.midpoint - last.midpoint < minimumHours {
+          groups[groups.count - 1].count += 1
+        } else {
+          groups.append(mark)
+        }
       }
+      return groups
     }
-    return groups
+    let workouts = grouped(false)
+    let meditations = grouped(true)
+    let stacked = meditations.contains { session in
+      workouts.contains { abs($0.midpoint - session.midpoint) < minimumHours }
+    }
+    return (workouts, meditations, stacked)
   }
 
   public var training: [Movement] { moves.filter { $0.name != "Walking" } }
