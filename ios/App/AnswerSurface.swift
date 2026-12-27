@@ -74,12 +74,12 @@ private struct AnswerDocument: Decodable, Sendable {
     @MainActor var pigment: Color {
       switch color {
       case .white: .white
-      case .muted: Color(0x737782)
-      case .blue: Color(0x77afff)
-      case .teal: sea
-      case .gold: Color(0xffce86)
-      case .ink: Color(0x0a0b0e)
-      case .rose: Color(0xff8d9f)
+      case .muted: Ink.Figure.muted
+      case .blue: Ink.Figure.blue
+      case .teal: Ink.Figure.teal
+      case .gold: Ink.Figure.gold
+      case .ink: Ink.Figure.ink
+      case .rose: Ink.Figure.rose
       }
     }
   }
@@ -146,7 +146,7 @@ private struct LiveIllustration: View {
           }
         }
       }
-    }.aspectRatio(320 / (block.height ?? 1), contentMode: .fit).background(.black).clipped()
+    }.aspectRatio(320 / (block.height ?? 1), contentMode: .fit).background(Ink.canvas).clipped()
   }
 }
 struct AnswerSurface: View {

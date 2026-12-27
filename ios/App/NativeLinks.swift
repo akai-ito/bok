@@ -122,7 +122,7 @@ struct PersonLink: View {
                 VStack(alignment: .leading) {
                   Text(CNContactFormatter.string(from: contact, style: .fullName) ?? label)
                   if let value = contact.emailAddresses.first?.value {
-                    Text(value as String).font(.footnote).foregroundStyle(.secondary)
+                    Text(value as String).font(TypeStyle.caption).foregroundStyle(.secondary)
                   }
                 }
               }
@@ -231,7 +231,7 @@ struct NativeLinks: View {
         }
       }
       if item.kind == "draft", let recipient = item.meta?.recipient, !recipient.isEmpty {
-        Text("To \(recipient)").font(.footnote).foregroundStyle(.secondary)
+        Text("To \(recipient)").font(TypeStyle.caption).foregroundStyle(.secondary)
         Button("Review in Mail", systemImage: "envelope") {
           guard MFMailComposeViewController.canSendMail() else {
             note = "Set up Apple Mail on this device first."
@@ -273,8 +273,8 @@ struct NativeLinks: View {
           }
         }
       }
-      if !note.isEmpty { Text(note).font(.footnote).foregroundStyle(.secondary) }
-    }.font(.subheadline).task(id: item.id) {
+      if !note.isEmpty { Text(note).font(TypeStyle.caption).foregroundStyle(.secondary) }
+    }.font(TypeStyle.detail).task(id: item.id) {
       guard item.kind != "message", item.meta?.restricted != true else { return }
       mentions = await Self.names(String(item.body.prefix(5000)))
     }
@@ -310,8 +310,8 @@ struct DraftReminder: View {
   var body: some View {
     DisclosureGroup("Remind me") {
       DatePicker("When", selection: $date, in: Date.now...).labelsHidden()
-      Toggle("Time sensitive", isOn: $urgent).tint(sea)
-      Text("Use for a deadline that needs your attention at that time.").font(.footnote)
+      Toggle("Time sensitive", isOn: $urgent).tint(Ink.accent)
+      Text("Use for a deadline that needs your attention at that time.").font(TypeStyle.caption)
         .foregroundStyle(.secondary)
       HStack {
         Button("Schedule") { Task { await schedule() } }.buttonStyle(.glass)
@@ -320,7 +320,7 @@ struct DraftReminder: View {
           note = "Reminder removed."
         }
       }
-      if !note.isEmpty { Text(note).font(.footnote) }
+      if !note.isEmpty { Text(note).font(TypeStyle.caption) }
     }
   }
   static func remove(_ id: String) {

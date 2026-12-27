@@ -13,7 +13,7 @@ struct Composer: View {
 private struct ComposerField: View {
   let placeholder: String
   @Environment(Session.self) private var m
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.reducedMotion) private var reduce
   @Environment(\.dynamicTypeSize) private var type
   @FocusState private var focus: Bool
   @FocusState private var editorFocus: Bool
@@ -37,14 +37,14 @@ private struct ComposerField: View {
       ZStack(alignment: .bottom) {
         HStack(alignment: .top, spacing: 0) {
           TextField("", text: $m.input, selection: $selection, axis: .vertical)
-            .focused($focus).font(.body).tint(.white)
+            .focused($focus).font(TypeStyle.body).tint(.white)
             .lineLimit(1...(type.isAccessibilitySize ? 3 : 6))
             .autocorrectionDisabled(m.temporary)
             .accessibilityLabel(placeholder).accessibilityIdentifier("Composer")
             .overlay(alignment: .leading) {
               if m.input.isEmpty {
                 Text(placeholder).font(expanded ? .body : .callout)
-                  .foregroundStyle(Color(0xa1a1a6)).lineLimit(1).minimumScaleFactor(0.8)
+                  .foregroundStyle(Ink.placeholder).lineLimit(1).minimumScaleFactor(0.8)
                   .frame(maxWidth: .infinity, alignment: expanded ? .leading : .center)
                   .allowsHitTesting(false).accessibilityHidden(true).transition(.identity)
               }
@@ -60,7 +60,7 @@ private struct ComposerField: View {
               m.cancelSuggestion()
             } label: {
               Image(systemName: "xmark.circle.fill").glyph(20)
-                .foregroundStyle(Ink.secondary).frame(width: 44, height: 44)
+                .foregroundStyle(Ink.secondary).frame(width: Measure.hit, height: Measure.hit)
             }.accessibilityLabel("Discard suggestion")
           } else if long {
             Button {
@@ -68,7 +68,7 @@ private struct ComposerField: View {
               expandedEditor = true
             } label: {
               Image(systemName: "arrow.up.backward.and.arrow.down.forward")
-                .glyph(15).frame(width: 44, height: 44)
+                .glyph(15).frame(width: Measure.hit, height: Measure.hit)
             }.accessibilityLabel("Expand editor")
           }
         }.padding(.bottom, expanded ? 44 : 0)
@@ -77,7 +77,7 @@ private struct ComposerField: View {
             focus = false
             m.sheet = .attach
           } label: {
-            Image(systemName: "plus").glyph(21).frame(width: 44, height: 44)
+            Image(systemName: "plus").glyph(21).frame(width: Measure.hit, height: Measure.hit)
           }.accessibilityLabel("Attach")
           if expanded { modelMenu }
           Spacer(minLength: 0)
@@ -86,7 +86,7 @@ private struct ComposerField: View {
               focus = false
             } label: {
               Image(systemName: "keyboard.chevron.compact.down").glyph(17)
-                .frame(width: 44, height: 44)
+                .frame(width: Measure.hit, height: Measure.hit)
             }.accessibilityLabel("Hide keyboard")
           }
           submission
@@ -120,17 +120,18 @@ private struct ComposerField: View {
       VStack(alignment: .leading, spacing: 0) {
         HStack {
           if let source = m.attachment {
-            Label(source.title, systemImage: "paperclip").font(.subheadline).lineLimit(1)
+            Label(source.title, systemImage: "paperclip").font(TypeStyle.detail).lineLimit(1)
           }
           Spacer()
           Button {
             expandedEditor = false
           } label: {
-            Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44)
+            Image(systemName: "arrow.down.right.and.arrow.up.left").frame(
+              width: Measure.hit, height: Measure.hit)
           }.accessibilityLabel("Collapse editor")
         }
         TextEditor(text: $m.input, selection: $selection)
-          .font(.body).scrollContentBackground(.hidden).focused($editorFocus)
+          .font(TypeStyle.body).scrollContentBackground(.hidden).focused($editorFocus)
           .autocorrectionDisabled(m.temporary).tint(.white)
           .accessibilityIdentifier("Large editor")
         HStack {
@@ -168,14 +169,13 @@ private struct ComposerField: View {
       } label: {
         Label(item.title, systemImage: m.draftFor == nil ? "paperclip" : "arrowshape.turn.up.left")
           .font(.subheadline.weight(.medium)).lineLimit(1).padding(.leading, 14)
-          .frame(minHeight: 44)
+          .frame(minHeight: Measure.hit)
       }.accessibilityIdentifier("Inspect source")
       Button {
-        m.attachment = nil
-        m.draftFor = nil
+        m.attach(nil)
       } label: {
         Image(systemName: "xmark").glyph(12, weight: .semibold).foregroundStyle(Ink.secondary)
-          .frame(width: 44, height: 44)
+          .frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Remove source")
     }.background(.white.opacity(0.08), in: Capsule())
   }
@@ -202,7 +202,7 @@ private struct ComposerField: View {
       HStack(spacing: 6) {
         Text(name).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
         Image(systemName: "chevron.down").glyph(10).foregroundStyle(Ink.secondary)
-      }.frame(minHeight: 44).padding(.horizontal, 4)
+      }.frame(minHeight: Measure.hit).padding(.horizontal, 4)
     }.accessibilityLabel("Answer with").accessibilityValue(name).accessibilityIdentifier("Model")
   }
 
@@ -213,7 +213,7 @@ private struct ComposerField: View {
       } label: {
         Image(systemName: "stop.fill").glyph(14).foregroundStyle(.black)
           .frame(width: 34, height: 34).background(.white, in: Circle())
-          .frame(width: 44, height: 44)
+          .frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Stop")
     } else if ready {
       Button {
@@ -224,7 +224,7 @@ private struct ComposerField: View {
       } label: {
         Image(systemName: "arrow.up").glyph(19, weight: .semibold).foregroundStyle(.black)
           .frame(width: 34, height: 34).background(Ink.primary, in: Circle())
-          .frame(width: 44, height: 44)
+          .frame(width: Measure.hit, height: Measure.hit)
       }.keyboardShortcut(.return, modifiers: .command)
         .accessibilityLabel("Send").accessibilityIdentifier("Send")
         .disabled(m.opening || m.openFailure != nil)

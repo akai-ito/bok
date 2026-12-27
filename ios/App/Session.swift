@@ -1,3 +1,4 @@
+import ParallaxLogic
 import SwiftUI
 
 enum Area: String, CaseIterable, Identifiable {
@@ -89,13 +90,22 @@ struct Exchange: Identifiable {
   var sheet: Sheet?
   var menu = false
   var busy = false
-  var temporary = false
-  var input = ""
+  private var editor = DraftBook<Item>()
+  var temporary: Bool { editor.current.temporary }
+  var input: String {
+    get { editor.text }
+    set { editor.text = newValue }
+  }
+  var staged: Suggestion? {
+    guard let id = editor.suggestionID else { return nil }
+    return Suggestion.ideas.first { $0.id == id }
+  }
   var thread: String?
   var searchTurn: UUID?
   var turns: [Exchange] = []
-  var attachment: Item?
-  var draftFor: Item?
+  var attachment: Item? { editor.current.attachment }
+  var draftFor: Item? { editor.current.replyTo }
+  func attach(_ source: Item?) { editor.attach(source) }
   var mode = UserDefaults.standard.string(forKey: "mode") ?? "codex" {
     didSet { UserDefaults.standard.set(mode, forKey: "mode") }
   }
@@ -118,15 +128,7 @@ struct Exchange: Identifiable {
   private var cached: [String: [Exchange]] = [:]
   private var order: [String] = []
   private var tasks: [UUID: Task<Void, Never>] = [:]
-  private var sending: [UUID: Composition] = [:]
-  private var beforeSuggestion: Composition?
-  private struct Unsent {
-    let draft: Composition
-    var idea: Suggestion?
-    var previous: Composition?
-  }
-  private var unsent: [Unsent] = []
-  var staged: Suggestion?
+  private var sending: [UUID: MessageDraft<Item>] = [:]
   var showingSuggestions = false
   var editEpoch = 0
   var account = UUID()
@@ -136,14 +138,6 @@ struct Exchange: Identifiable {
   var trainingDate = Date()
   var dailyRefresh = 0
   private var selection = UUID()
-  private struct Composition {
-    let text: String
-    let attachment: Item?
-    let draft: Item?
-    let temporary: Bool
-    var nonempty: Bool { !text.isEmpty || attachment != nil }
-  }
-  private var compositions: [String: Composition] = [:]
   var localEdits: [String: String] = [:]
   var checks: [UUID: Set<Int>] = [:]
   func resetAccount() {
@@ -156,9 +150,7 @@ struct Exchange: Identifiable {
     account = UUID()
     refreshVersion = UUID()
     hasStudio = false
-    beforeSuggestion = nil
-    unsent.removeAll()
-    staged = nil
+    editor = DraftBook()
     showingSuggestions = false
     featured = nil
     findings = []
@@ -168,7 +160,6 @@ struct Exchange: Identifiable {
     chartSelections.removeAll()
     chartTables.removeAll()
     lastRefresh = .distantPast
-    compositions.removeAll()
     localEdits.removeAll()
     checks.removeAll()
     editing = nil
@@ -189,14 +180,6 @@ struct Exchange: Identifiable {
     } catch { warning = error.localizedDescription }
   }
 
-  private var composition: Composition {
-    .init(text: input, attachment: attachment, draft: draftFor, temporary: temporary)
-  }
-  private func restore(_ value: Composition?) {
-    input = value?.text ?? ""
-    attachment = value?.attachment
-    draftFor = value?.draft
-  }
   private func discardLocalState(_ history: [Exchange]) {
     for turn in history {
       checks[turn.id] = nil
@@ -205,25 +188,19 @@ struct Exchange: Identifiable {
     }
   }
   func switchPrivacy() {
-    guard turns.isEmpty, draftFor == nil else { return }
-    // The draft hasn't been sent. Only its destination changes.
-    temporary.toggle()
+    guard turns.isEmpty, thread == nil else { return }
+    editor.togglePrivacy()
   }
   func stage(_ idea: Suggestion) {
-    if staged == nil { beforeSuggestion = composition }
-    staged = idea
-    restore(nil)
-    input = idea.question
+    guard thread == nil, turns.isEmpty, draftFor == nil else { return }
+    editor.suggest(id: idea.id, text: idea.question)
     editEpoch += 1
     showingSuggestions = false
     composerFocused = true
   }
   func cancelSuggestion() {
     guard staged != nil else { return }
-    if let prior = beforeSuggestion { temporary = prior.temporary }
-    restore(beforeSuggestion)
-    beforeSuggestion = nil
-    staged = nil
+    editor.discardSuggestion()
     composerFocused = false
     showingSuggestions = true
     editEpoch += 1
@@ -251,33 +228,17 @@ struct Exchange: Identifiable {
       return
     }
     clear()
-    if let held = unsent.popLast() {
-      restore(held.draft)
-      staged = held.idea
-      beforeSuggestion = held.previous
-    }
+    editor.resume()
   }
   func clear() {
     showingSuggestions = false
     if temporary {
       stop()
       discardLocalState(turns)
-      parkOriginalDraft()
-    } else {
-      if let thread {
-        compositions[thread] = composition.nonempty ? composition : nil
-        if !turns.isEmpty { remember(thread, turns) }
-      } else if staged != nil || composition.nonempty {
-        // New questions have no thread ID yet. Keep independent drafts in memory,
-        // including edits to suggestions. Never park Temporary input here.
-        unsent.append(
-          Unsent(
-            draft: composition, idea: staged,
-            previous: beforeSuggestion?.temporary == true ? nil : beforeSuggestion))
-      }
+    } else if let thread, !turns.isEmpty {
+      remember(thread, turns)
     }
-    staged = nil
-    beforeSuggestion = nil
+    editor.leave(thread: thread)
     busy = false
     opening = false
     openingItem = nil
@@ -286,9 +247,7 @@ struct Exchange: Identifiable {
     thread = nil
     searchTurn = nil
     turns = []
-    restore(nil)
     composerFocused = false
-    temporary = false
     area = .home
     menu = false
     sheet = nil
@@ -301,12 +260,12 @@ struct Exchange: Identifiable {
       busy = false
       turns[turns.count - 1].notice = message
       turns[turns.count - 1].interrupted = true
-      if input.isEmpty && attachment == nil { restore(backup) }
+      if let backup { editor.recover(backup) }
     } else if let target, var history = cached[target], history.last?.id == id {
       history[history.count - 1].notice = message
       history[history.count - 1].interrupted = true
       cached[target] = history
-      if compositions[target] == nil { compositions[target] = backup }
+      if let backup { editor.recover(backup, inBackground: target) }
     }
   }
   func stop() {
@@ -364,7 +323,7 @@ struct Exchange: Identifiable {
     thread = item.id
     searchTurn = target
     openingItem = item
-    restore(compositions[item.id])
+    editor.resume(thread: item.id)
     if let prior = cached.removeValue(forKey: item.id), !prior.isEmpty {
       turns = prior
       busy = tasks[prior.last!.id] != nil
@@ -398,19 +357,15 @@ struct Exchange: Identifiable {
       }
     } catch { if request == selection { openFailure = error.localizedDescription } }
   }
-  private func parkOriginalDraft() {
-    guard let prior = beforeSuggestion, !prior.temporary, prior.nonempty else { return }
-    unsent.append(Unsent(draft: prior))
-  }
-
   func send() {
     guard let connection else {
       sheet = .settings
       return
     }
-    let q = input.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !q.isEmpty, !busy, !opening else { return }
-    guard q.count <= 12000 else {
+    guard !busy, !opening, openFailure == nil else { return }
+    let q = editor.current.question
+    guard !q.isEmpty else { return }
+    guard !editor.current.isTooLong else {
       warning = "Shorten the message to 12,000 characters."
       return
     }
@@ -427,16 +382,13 @@ struct Exchange: Identifiable {
       }
     } else if let target {
       payload["thread"] = target
-      compositions[target] = nil
     }
     if let attachment { payload["attach"] = [attachment.id] }
     if let draftFor, !temporary { payload["draft_for"] = draftFor.id }
     guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-    parkOriginalDraft()
-    staged = nil
-    beforeSuggestion = nil
+    guard let draft = editor.submit() else { return }
     showingSuggestions = false
-    sending[id] = composition
+    sending[id] = draft
     thread = target
     // Sending the same question after an empty interruption replaces its placeholder.
     if let prior = turns.last, prior.interrupted, prior.answer.isEmpty, prior.panel == nil,
@@ -456,7 +408,6 @@ struct Exchange: Identifiable {
           date: Date.now.ISO8601Format(), source: "Chat"), at: 0)
     }
     busy = true
-    restore(nil)
     area = .home
     warning = nil
     tasks[id] = Task {
@@ -488,14 +439,13 @@ struct Exchange: Identifiable {
       area = .home
       sheet = nil
       menu = false
-      attachment = item
+      editor.attach(item)
       composerFocused = true
       return
     }
     clear()
-    attachment = item
+    editor.attach(item, forReply: draft)
     if draft {
-      draftFor = item
       input = "Draft a reply saying "
     }
     composerFocused = true

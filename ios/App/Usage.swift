@@ -9,9 +9,9 @@ struct Usage: Decodable, Identifiable, Sendable {
   var id: String { engine }
   var color: Color {
     switch engine {
-    case "decider": .orange
-    case "studio": sea
-    default: Color(0x85afff)
+    case "decider": Ink.Data.decider
+    case "studio": Ink.Data.studio
+    default: Ink.Data.hosted
     }
   }
 }
@@ -30,7 +30,7 @@ struct UsagePage: View {
           Text("7 days").tag(7)
           Text("30 days").tag(30)
         }.pickerStyle(.segmented)
-        if !note.isEmpty { Text(note).foregroundStyle(.orange) }
+        if !note.isEmpty { Text(note).foregroundStyle(Ink.warning) }
         if busy { ProgressView() }
         if !busy && rows.isEmpty && note.isEmpty {
           ContentUnavailableView("No activity yet", systemImage: "chart.bar")
@@ -38,7 +38,7 @@ struct UsagePage: View {
         if !rows.isEmpty {
           let count = rows.reduce(0) { $0 + $1.calls }
           VStack(alignment: .leading, spacing: 12) {
-            Text("Model calls").font(.subheadline).foregroundStyle(Ink.secondary)
+            Text("Model calls").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
             Text(count.formatted()).font(.system(size: 42, weight: .medium, design: .rounded))
               .monospacedDigit()
             GeometryReader { g in
@@ -53,7 +53,7 @@ struct UsagePage: View {
             VStack(alignment: .leading, spacing: 14) {
               HStack {
                 Circle().fill(r.color).frame(width: 8, height: 8)
-                Text(r.engine.capitalized).font(.headline)
+                Text(r.engine.capitalized).font(TypeStyle.headline)
                 Spacer()
                 Text("\(r.calls.formatted()) calls").foregroundStyle(.secondary)
               }
@@ -70,7 +70,7 @@ struct UsagePage: View {
                 }
               }
               if r.cancelled > 0 {
-                Text("\(r.cancelled) cancelled").font(.footnote).foregroundStyle(.secondary)
+                Text("\(r.cancelled) cancelled").font(TypeStyle.caption).foregroundStyle(.secondary)
               }
               if let cost = r.cost {
                 LabeledContent("Estimated", value: cost.formatted(.currency(code: "USD")))
@@ -79,7 +79,7 @@ struct UsagePage: View {
           }
           Text(
             "UTC days. Timings include routing. Estimates appear only when a rate is configured."
-          ).font(.footnote).foregroundStyle(Ink.secondary)
+          ).font(TypeStyle.caption).foregroundStyle(Ink.secondary)
         }
       }.padding(20)
     }.refreshable { await load() }.task(id: days) { await load() }

@@ -9,11 +9,14 @@ settings:
     MARKETING_VERSION: 0.1
     CURRENT_PROJECT_VERSION: 1
     ASSETCATALOG_COMPILER_APPICON_NAME: ""
+packages:
+  ParallaxLogic:
+    path: Logic
 targets:
   Parallax:
     type: application
     platform: iOS
-    sources: [App,Shared]
+    sources: [App,Shared,Design]
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
@@ -43,10 +46,13 @@ targets:
           - CFBundleURLSchemes: [parallaxpersonal]
     dependencies:
       - target: Glance
+      - package: ParallaxLogic
   Glance:
     type: app-extension
     platform: iOS
-    sources: [Widgets,Shared]
+    sources: [Widgets,Shared,Design/Ink.swift]
+    dependencies:
+      - package: ParallaxLogic
     configFiles:
       Debug: Config/Widget.xcconfig
       Release: Config/Widget.xcconfig
@@ -61,6 +67,30 @@ targets:
         CFBundleDisplayName: Glance
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  DesignLab:
+    type: application
+    platform: iOS
+    sources: [Design,DesignLab]
+    dependencies:
+      - package: ParallaxLogic
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.Parallax.DesignLab
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        SUPPORTED_PLATFORMS: iphonesimulator
+  DesignTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [DesignTests]
+    dependencies:
+      - target: DesignLab
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.Parallax.DesignTests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: DesignLab
   Journeys:
     type: bundle.ui-testing
     platform: iOS
@@ -73,6 +103,13 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: Parallax
 schemes:
+  DesignLab:
+    build:
+      targets:
+        DesignLab: all
+        DesignTests: [test]
+    test:
+      targets: [DesignTests]
   Parallax:
     build:
       targets:

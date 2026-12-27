@@ -1,9 +1,10 @@
 import Charts
+import ParallaxLogic
 import SwiftUI
 
 struct Conversation: View {
   @Environment(Session.self) private var m
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.reducedMotion) private var reduce
   @State private var position = ScrollPosition(edge: .top)
   @State private var moreBelow = false
   @State private var viewport: CGFloat = 0
@@ -98,7 +99,7 @@ struct Conversation: View {
             withAnimation(reduce ? nil : Rhythm.change(false)) { position.scrollTo(edge: .bottom) }
           } label: {
             Image(systemName: "arrow.down").glyph(15, weight: .semibold)
-              .frame(width: 33, height: 33).glass(17).frame(width: 44, height: 44)
+              .frame(width: 33, height: 33).glass(17).frame(width: Measure.hit, height: Measure.hit)
           }.accessibilityLabel("Jump to latest").transition(.opacity)
         }
       }
@@ -119,7 +120,7 @@ struct Conversation: View {
       try? await Task.sleep(for: .milliseconds(1450))
       if !Task.isCancelled { copied = nil }
     }
-    .sensoryFeedback(.success, trigger: copied) { _, new in new != nil }
+    .sensoryFeedback(Feedback.confirm, trigger: copied) { _, new in new != nil }
     .animation(Rhythm.change(reduce), value: copied)
     .animation(Rhythm.change(reduce), value: moreBelow)
   }
@@ -135,6 +136,7 @@ private struct ExchangeView: View {
   let streaming: Bool
   @Binding var copied: UUID?
   @Environment(Session.self) private var m
+  @Environment(\.reducedMotion) private var reduce
   @State private var replace = false
   @State private var quietWait = false
   private var progress: Int { streaming && turn.panel == nil ? turn.answer.utf8.count : 0 }
@@ -143,7 +145,7 @@ private struct ExchangeView: View {
     VStack(alignment: .leading, spacing: 14) {
       VStack(alignment: .trailing, spacing: 7) {
         if let title = turn.attachmentTitle {
-          Label(title, systemImage: "paperclip").font(.footnote).lineLimit(2)
+          Label(title, systemImage: "paperclip").font(TypeStyle.caption).lineLimit(2)
             .foregroundStyle(Ink.secondary).padding(.horizontal, 6)
         }
         Text(verbatim: turn.question).lineSpacing(4).textSelection(.enabled)
@@ -171,15 +173,17 @@ private struct ExchangeView: View {
         WorkingLabel().transition(.opacity)
       }
       if let panel = turn.panel {
-        if panel.kind == "list" {
-          CheckableAnswer(panel: panel, turnID: turn.id, streaming: streaming)
+        if panel.kind == .list {
+          CheckableAnswer(
+            panel: panel, streaming: streaming,
+            checked: Binding(get: { m.checks[turn.id] ?? [] }, set: { m.checks[turn.id] = $0 }))
         } else {
-          Interactive(panel: panel, turnID: turn.id)
+          ChartAnswer(panel: panel, turnID: turn.id)
         }
       }
       if let notice = turn.notice {
-        Text(notice).font(.subheadline).foregroundStyle(
-          turn.interrupted ? Color.orange : Ink.secondary
+        Text(notice).font(TypeStyle.detail).foregroundStyle(
+          turn.interrupted ? Ink.warning : Ink.secondary
         )
         .textSelection(.enabled)
       }
@@ -197,8 +201,7 @@ private struct ExchangeView: View {
             "Replace the unsent question?", isPresented: $replace, titleVisibility: .visible
           ) {
             Button("Replace", role: .destructive) {
-              m.attachment = nil
-              m.draftFor = nil
+              m.attach(nil)
               edit()
             }
           }
@@ -210,7 +213,7 @@ private struct ExchangeView: View {
         ReplyActions(turn: turn, copy: copy).padding(.top, -9)
           .transition(.opacity)
       }
-    }.animation(.easeOut(duration: 0.18), value: streaming)
+    }.animation(Rhythm.tap(reduce), value: streaming)
       .task(id: progress) {
         if quietWait { quietWait = false }
         guard progress > 0 else { return }
@@ -262,7 +265,7 @@ private struct ToolProgress: View {
           }.frame(minHeight: 38)
         }.accessibilityHint("Show tool activity")
       }
-    }.font(.footnote).foregroundStyle(Ink.secondary)
+    }.font(TypeStyle.caption).foregroundStyle(Ink.secondary)
   }
 }
 
@@ -278,7 +281,7 @@ private struct ReplyActions: View {
     guard let panel = turn.panel else { return turn.answer }
     let checks = m.checks[turn.id] ?? []
     let rows = panel.items.enumerated().map { index, point in
-      if let value = point.value, panel.kind == "chart" {
+      if let value = point.value, panel.kind == .chart {
         return point.label + "  " + value.formatted() + (panel.unit.isEmpty ? "" : " " + panel.unit)
       }
       return (checks.contains(index) ? "☑ " : "☐ ") + point.label
@@ -293,10 +296,10 @@ private struct ReplyActions: View {
       Button {
         copy(text)
       } label: {
-        Image(systemName: "square.on.square").frame(width: 44, height: 44)
+        Image(systemName: "square.on.square").frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Copy")
       ShareLink(item: text) {
-        Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
+        Image(systemName: "square.and.arrow.up").frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Share")
       if !m.temporary {
         Button {
@@ -308,7 +311,7 @@ private struct ReplyActions: View {
             } else {
               Image(systemName: saved ? "bookmark.fill" : "bookmark")
             }
-          }.frame(width: 44, height: 44)
+          }.frame(width: Measure.hit, height: Measure.hit)
         }.accessibilityLabel(saved ? "View saved" : "Save").disabled(saving)
       }
       Spacer()
@@ -320,10 +323,10 @@ private struct ReplyActions: View {
         if let elapsed = turn.elapsed { Text("\(elapsed, specifier: "%.1f") seconds") }
         Button("Copy question", systemImage: "doc.on.doc") { copy(turn.question) }
       } label: {
-        Image(systemName: "ellipsis").frame(width: 44, height: 44)
+        Image(systemName: "ellipsis").frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Reply details")
     }.font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.secondary)
-      .padding(.horizontal, -9).sensoryFeedback(.success, trigger: saved)
+      .padding(.horizontal, -9).sensoryFeedback(Feedback.confirm, trigger: saved)
   }
 
   private func save(_ text: String) async {
@@ -344,42 +347,27 @@ private struct ReplyActions: View {
   }
 }
 
-private struct Interactive: View {
+private struct ChartAnswer: View {
   let panel: Panel
   let turnID: UUID
   @Environment(Session.self) private var model
-  @Environment(\.accessibilityReduceMotion) private var reduce
-  private var checked: Set<Int> { model.checks[turnID] ?? [] }
+  @Environment(\.reducedMotion) private var reduce
   private var table: Bool { model.chartTables.contains(turnID) }
-  private var selected: Int {
-    min(
-      max(model.chartSelections[turnID] ?? (panel.items.count - 1), 0),
-      max(0, panel.items.count - 1))
-  }
-  private var axisLabels: [Int] {
-    let last = panel.items.count - 1
-    if last <= 3 { return Array(panel.items.indices) }
-    return (0...3).map { Int((Double(last * $0) / 3).rounded()) }
-  }
+  private var selected: Int { panel.selectedIndex(model.chartSelections[turnID]) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 8) {
-        Text(panel.title).font(.headline).accessibilityAddTraits(.isHeader)
+        Text(panel.title).font(TypeStyle.headline).accessibilityAddTraits(.isHeader)
         Spacer(minLength: 0)
-        if panel.kind == "chart" {
-          Button {
-            if table { model.chartTables.remove(turnID) } else { model.chartTables.insert(turnID) }
-          } label: {
-            Image(systemName: table ? "chart.xyaxis.line" : "tablecells")
-              .glyph(17).frame(width: 44, height: 44)
-          }.accessibilityLabel("Toggle table").accessibilityValue(table ? "Table" : "Chart")
-        } else {
-          Text("\(checked.count)/\(panel.items.count)").font(.footnote).monospacedDigit()
-            .foregroundStyle(Ink.secondary)
-        }
+        Button {
+          if table { model.chartTables.remove(turnID) } else { model.chartTables.insert(turnID) }
+        } label: {
+          Image(systemName: table ? "chart.xyaxis.line" : "tablecells")
+            .glyph(17).frame(width: Measure.hit, height: Measure.hit)
+        }.accessibilityLabel("Toggle table").accessibilityValue(table ? "Table" : "Chart")
       }.frame(minHeight: 38)
-      if panel.kind == "chart" && !table && !panel.items.isEmpty {
+      if !table {
         graph
       } else {
         ForEach(panel.items.indices, id: \.self) { i in
@@ -388,9 +376,8 @@ private struct Interactive: View {
         }
       }
     }.padding(.horizontal, 16).padding(.vertical, 12).tile()
-      .animation(reduce ? nil : .easeInOut(duration: 0.18), value: table)
-      .sensoryFeedback(.selection, trigger: selected)
-      .sensoryFeedback(.selection, trigger: checked)
+      .animation(Rhythm.tap(reduce), value: table)
+      .sensoryFeedback(Feedback.selection, trigger: selected)
   }
 
   private func amount(_ i: Int) -> String {
@@ -399,30 +386,16 @@ private struct Interactive: View {
   }
 
   private func row(_ i: Int) -> some View {
-    let list = panel.kind == "list"
-    let marked = list ? checked.contains(i) : i == selected
+    let marked = i == selected
     return Button {
-      if list {
-        var next = checked
-        if !next.insert(i).inserted { next.remove(i) }
-        model.checks[turnID] = next
-      } else {
-        model.chartSelections[turnID] = i
-      }
+      model.chartSelections[turnID] = i
     } label: {
       HStack(spacing: 11) {
-        if list {
-          Image(systemName: marked ? "checkmark.circle.fill" : "circle")
-            .font(.title3).foregroundStyle(marked ? sea : Ink.secondary)
-        }
-        Text(panel.items[i].label).strikethrough(list && marked)
-          .multilineTextAlignment(.leading)
+        Text(panel.items[i].label).multilineTextAlignment(.leading)
         Spacer(minLength: 0)
-        if !list {
-          Text(amount(i)).monospacedDigit().fontWeight(marked ? .semibold : .regular)
-          Image(systemName: "checkmark").glyph(14).foregroundStyle(sea).opacity(marked ? 1 : 0)
-        }
-      }.frame(minHeight: 44).contentShape(Rectangle())
+        Text(amount(i)).monospacedDigit().fontWeight(marked ? .semibold : .regular)
+        Image(systemName: "checkmark").glyph(14).foregroundStyle(Ink.accent).opacity(marked ? 1 : 0)
+      }.frame(minHeight: Measure.hit).contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityAddTraits(marked ? .isSelected : [])
   }
 
@@ -432,19 +405,19 @@ private struct Interactive: View {
       HStack(alignment: .firstTextBaseline) {
         Text(amount(i)).font(.title).monospacedDigit().minimumScaleFactor(0.65)
         Spacer()
-        Text(panel.items[i].label).font(.subheadline).foregroundStyle(Ink.secondary)
+        Text(panel.items[i].label).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
       }
       Chart {
         ForEach(panel.items.indices, id: \.self) { n in
           if let y = panel.items[n].value {
-            LineMark(x: .value("Position", n), y: .value(panel.unit, y)).foregroundStyle(sea)
+            LineMark(x: .value("Position", n), y: .value(panel.unit, y)).foregroundStyle(Ink.accent)
             PointMark(x: .value("Position", n), y: .value(panel.unit, y))
               .foregroundStyle(n == i ? Color.white : Ink.secondary).symbolSize(n == i ? 80 : 32)
               .accessibilityLabel(panel.items[n].label).accessibilityValue(amount(n))
           }
         }
       }.chartXAxis {
-        AxisMarks(values: axisLabels) { value in
+        AxisMarks(values: panel.axisLabels) { value in
           if let j = value.as(Int.self), panel.items.indices.contains(j) {
             AxisValueLabel(centered: false, anchor: .top, collisionResolution: .disabled) {
               Text(panel.items[j].label).lineLimit(1)

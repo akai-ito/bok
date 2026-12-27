@@ -1,19 +1,39 @@
+import ParallaxLogic
 import SwiftUI
 import UIKit
 
+extension EnvironmentValues {
+  @Entry var previewReducedMotion = false
+  @Entry var previewSolid = false
+  var reducedMotion: Bool { accessibilityReduceMotion || previewReducedMotion }
+  var solidControls: Bool { accessibilityReduceTransparency || previewSolid }
+}
+
 enum Rhythm {
-  static func change(_ reduce: Bool) -> Animation {
-    reduce ? .linear(duration: 0.12) : .smooth(duration: 0.28)
+  private static func movement(_ role: Timing, _ reduce: Bool) -> Animation {
+    let duration = role.seconds(reduceMotion: reduce)
+    return reduce ? .linear(duration: duration) : .smooth(duration: duration)
   }
-  static func unfold(_ reduce: Bool) -> Animation {
-    reduce ? .linear(duration: 0.14) : .smooth(duration: 0.52)
-  }
-  static func layer(_ reduce: Bool) -> Animation {
-    reduce ? .linear(duration: 0.13) : .smooth(duration: 0.39)
+  static func change(_ reduce: Bool) -> Animation { movement(.change, reduce) }
+  static func unfold(_ reduce: Bool) -> Animation { movement(.unfold, reduce) }
+  static func layer(_ reduce: Bool) -> Animation { movement(.layer, reduce) }
+  static func tap(_ reduce: Bool) -> Animation? { reduce ? nil : movement(.tap, false) }
+  static let arrival = Animation.easeOut(duration: Timing.typing.seconds(reduceMotion: false))
+  static let line = Animation.easeOut(duration: Timing.line.seconds(reduceMotion: false))
+  static let shimmer = Animation.linear(duration: 1.48).repeatForever(autoreverses: false)
+  static func lift(_ reduce: Bool) -> AnyTransition {
+    reduce ? .opacity : .offset(y: 14).combined(with: .opacity)
   }
   static func slide(_ reduce: Bool) -> AnyTransition {
     reduce ? .opacity : .move(edge: .leading).combined(with: .opacity)
   }
+}
+
+enum Feedback {
+  static let selection = SensoryFeedback.selection
+  static let confirm = SensoryFeedback.success
+  static let send = SensoryFeedback.impact(weight: .light, intensity: 0.48)
+  static let record = SensoryFeedback.impact(weight: .light)
 }
 
 extension View {
@@ -22,13 +42,6 @@ extension View {
   }
   func glass(_ radius: CGFloat = 23, rest: Bool = false) -> some View {
     modifier(ControlGlass(radius: radius, rest: rest))
-  }
-  func aboveDock() -> some View {
-    padding(.bottom, Dock.height)
-      .background(alignment: .bottom) {
-        EdgeMist(dock: true).frame(height: Dock.height + 111)
-          .padding(.bottom, -36).allowsHitTesting(false)
-      }
   }
   func controlBackdrop(top: Bool = false) -> some View {
     background {
@@ -42,16 +55,16 @@ extension View {
 private struct ControlGlass: ViewModifier {
   let radius: CGFloat
   let rest: Bool
-  @Environment(\.accessibilityReduceTransparency) private var solid
+  @Environment(\.solidControls) private var solid
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
     if solid {
-      content.background(Color(0x1e1e20), in: shape)
+      content.background(InkRole.glassSolid.color, in: shape)
         .overlay(shape.stroke(Ink.border, lineWidth: 0.8).allowsHitTesting(false))
     } else {
       // Keep the field mounted while its size and tint change. Replacing it loses the first tap.
-      let edge = rest ? Color(0x161617).opacity(0.17) : Color.white.opacity(0.052)
-      let centre = rest ? Color(0x1f1f1f).opacity(0.55) : Color.white.opacity(0.052)
+      let edge = rest ? InkRole.glassEdge.color.opacity(0.17) : Color.white.opacity(0.052)
+      let centre = rest ? InkRole.glassCentre.color.opacity(0.55) : Color.white.opacity(0.052)
       content.background {
         shape.fill(
           LinearGradient(
@@ -64,7 +77,7 @@ private struct ControlGlass: ViewModifier {
 struct EdgeMist: View {
   var top = false
   var dock = false
-  @Environment(\.accessibilityReduceTransparency) var solid
+  @Environment(\.solidControls) var solid
   var body: some View {
     ZStack {
       if solid {

@@ -1,30 +1,6 @@
 import SwiftUI
 import UserNotifications
 
-extension Color {
-  init(_ hex: Int) {
-    self.init(
-      red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255,
-      blue: Double(hex & 255) / 255)
-  }
-}
-let sea = Color(0xe4e3df)
-enum Ink {
-  static let border = Color.white.opacity(0.085)
-  static let message = Color(0x242424)
-  static let surface = Color(0x1c1c1c)
-  static let primary = Color(0xf6f5f2)
-  static let secondary = Color(0xa4a4aa)
-}
-extension View {
-  func tile() -> some View {
-    background(Ink.surface, in: .rect(cornerRadius: 23))
-      .overlay(
-        RoundedRectangle(cornerRadius: 23).stroke(Ink.border, lineWidth: 0.7).allowsHitTesting(
-          false))
-  }
-  func roundGlass() -> some View { frame(width: 44, height: 44).glass(22) }
-}
 final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
   func application(
     _ application: UIApplication,
@@ -118,13 +94,13 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
 }
 struct Shell: View {
   @Environment(Session.self) var m
-  @Environment(\.accessibilityReduceMotion) var reduce
+  @Environment(\.reducedMotion) var reduce
   @Namespace private var hero
   @State private var activeSheetSource = false
   var body: some View {
     @Bindable var m = m
     ZStack {
-      Color.black.ignoresSafeArea()
+      Ink.canvas.ignoresSafeArea()
       ZStack {
         ZStack {
           ForEach(Area.allCases) { area in
@@ -144,10 +120,11 @@ struct Shell: View {
                 Button {
                   m.warning = nil
                 } label: {
-                  Label(message, systemImage: "xmark.circle").font(.footnote).foregroundStyle(
-                    .orange
-                  )
-                  .padding(12).glass()
+                  Label(message, systemImage: "xmark.circle").font(TypeStyle.caption)
+                    .foregroundStyle(
+                      Ink.warning
+                    )
+                    .padding(12).glass()
                 }
               }
               if m.area == .home {
@@ -205,8 +182,8 @@ struct Shell: View {
         Destination(page: page)
       }
     }
-    .sensoryFeedback(.selection, trigger: m.area)
-    .sensoryFeedback(.impact(weight: .light, intensity: 0.48), trigger: m.busy) { _, active in
+    .sensoryFeedback(Feedback.selection, trigger: m.area)
+    .sensoryFeedback(Feedback.send, trigger: m.busy) { _, active in
       active && m.area == .home
     }
   }
@@ -231,19 +208,19 @@ struct Shell: View {
       }.accessibilityLabel("Menu")
       Spacer()
       if m.area != .home {
-        Text(m.area.rawValue).font(.headline)
+        Text(m.area.rawValue).font(TypeStyle.headline)
       } else if m.temporary {
-        Label("Temporary", systemImage: "clock.badge.xmark").font(.subheadline)
+        Label("Temporary", systemImage: "clock.badge.xmark").font(TypeStyle.detail)
       } else if !m.drafts.isEmpty && m.turns.isEmpty && !m.composerFocused {
         Button {
           m.sheet = .draft
         } label: {
           HStack(spacing: 7) {
-            Circle().fill(.orange).frame(width: 6, height: 6)
+            Circle().fill(Ink.review).frame(width: 6, height: 6)
             Text("\(m.drafts.count) to review")
             Image(systemName: "chevron.right").glyph(11)
           }
-        }.font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
+        }.font(TypeStyle.detail).frame(minHeight: Measure.hit).contentShape(Rectangle())
       }
       Spacer()
       if m.area == .home && m.turns.isEmpty && m.thread == nil {
@@ -256,7 +233,7 @@ struct Shell: View {
             .accessibilityValue(m.temporary ? "On" : "Off")
             .transition(.opacity)
         } else {
-          Color.clear.frame(width: 44, height: 44).allowsHitTesting(false)
+          Color.clear.frame(width: Measure.hit, height: Measure.hit).allowsHitTesting(false)
         }
       } else if m.area == .health {
         Button {
@@ -305,7 +282,7 @@ struct HomePage: View {
 struct Dock: View {
   static let height: CGFloat = 58
   @Environment(Session.self) private var m
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.reducedMotion) private var reduce
   @Namespace private var group
   var body: some View {
     HStack(spacing: 10) {
@@ -338,7 +315,7 @@ struct Dock: View {
                 .glyph(19, weight: here ? .bold : .medium)
             }
           }.frame(width: 20, height: 20).frame(width: 62, height: 44)
-            .foregroundStyle(here ? .white : Color(0x939397))
+            .foregroundStyle(here ? .white : Ink.control)
             .background {
               if here {
                 Capsule().fill(.white.opacity(0.29)).padding(.vertical, 1)

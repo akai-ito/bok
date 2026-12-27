@@ -35,3 +35,6 @@ icloud.json
 *.generated.plist
 WidgetLocal.xcconfig
 local-*.png
+
+.build/
+.swiftpm/

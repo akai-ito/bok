@@ -160,7 +160,7 @@ private struct ArrivingText: ViewModifier {
     content.textRenderer(InkArrival(count: size, animatableData: active ? settled : size))
       .onChange(of: length, initial: true) { old, new in
         if active && new > old {
-          withAnimation(.easeOut(duration: 0.20)) { settled = Double(new) }
+          withAnimation(Rhythm.arrival) { settled = Double(new) }
         } else {
           settled = Double(new)
         }
@@ -173,7 +173,7 @@ struct ReplyText: View {
   let streaming: Bool
   let copy: (String) -> Void
   @State private var layout = ReplyLayout()
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.reducedMotion) private var reduce
   @State private var lines: [ReplyLine] = []
 
   private struct Progress: Equatable {
@@ -193,7 +193,7 @@ struct ReplyText: View {
         let updated = await layout.render(text, finished: !streaming)
         if !Task.isCancelled {
           if streaming && !reduce && updated.count > lines.count {
-            withAnimation(.easeOut(duration: 0.13)) { lines = updated }
+            withAnimation(Rhythm.line) { lines = updated }
           } else {
             lines = updated
           }
@@ -226,7 +226,8 @@ struct ReplyText: View {
           Button {
             copy(String(line.text.characters))
           } label: {
-            Image(systemName: "square.on.square").glyph(15).frame(width: 44, height: 44)
+            Image(systemName: "square.on.square").glyph(15).frame(
+              width: Measure.hit, height: Measure.hit)
           }.accessibilityLabel("Copy code")
         }.foregroundStyle(Ink.secondary).padding(.leading, 15).padding(.trailing, 4)
         ScrollView(.horizontal) {

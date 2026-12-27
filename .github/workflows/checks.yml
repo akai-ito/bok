@@ -22,7 +22,11 @@ jobs:
       - run: brew install xcodegen
       - working-directory: ios
         run: |
+          swift test --package-path Logic
           xcodegen generate
           xcodebuild -project Parallax.xcodeproj -scheme Parallax \
+            -destination 'generic/platform=iOS Simulator' -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project Parallax.xcodeproj -scheme DesignLab \
             -destination 'generic/platform=iOS Simulator' -configuration Debug \
             CODE_SIGNING_ALLOWED=NO build

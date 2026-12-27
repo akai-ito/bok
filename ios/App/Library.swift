@@ -2,7 +2,7 @@ import SwiftUI
 
 struct Sidebar: View {
   @Environment(Session.self) private var m
-  @Environment(\.accessibilityReduceTransparency) private var solid
+  @Environment(\.solidControls) private var solid
 
   var body: some View {
     ScrollView {
@@ -21,7 +21,7 @@ struct Sidebar: View {
                   Image(systemName: area.symbol).glyph(20)
                 }
               }.frame(width: 22, height: 22)
-              Text(area.rawValue).font(.title3.weight(.medium)).tracking(-0.35)
+              Text(area.rawValue).font(TypeStyle.title).tracking(-0.35)
               Spacer()
             }.frame(minHeight: 54).contentShape(Rectangle())
           }.accessibilityLabel(area.rawValue).accessibilityAddTraits(
@@ -32,11 +32,11 @@ struct Sidebar: View {
           if m.connection == nil {
             Text("Connect in Settings to see your chats.").foregroundStyle(Ink.secondary)
           } else if let warning = m.warning {
-            Text(warning).font(.callout).foregroundStyle(.orange)
+            Text(warning).font(.callout).foregroundStyle(Ink.warning)
             Button("Try again") {
               m.warning = nil
               Task { await m.refresh() }
-            }.frame(minHeight: 44)
+            }.frame(minHeight: Measure.hit)
           } else if m.lastRefresh == .distantPast {
             ProgressView("Loading chats…").controlSize(.small)
           } else {
@@ -53,7 +53,7 @@ struct Sidebar: View {
               HStack(spacing: 10) {
                 Text(item.title).lineLimit(1).tracking(-0.2)
                 Spacer(minLength: 0)
-                if current { Image(systemName: "checkmark").glyph(14).foregroundStyle(sea) }
+                if current { Image(systemName: "checkmark").glyph(14).foregroundStyle(Ink.accent) }
               }.frame(minHeight: 48).contentShape(Rectangle())
             }.accessibilityAddTraits(current ? .isSelected : [])
           }
@@ -93,7 +93,7 @@ struct Sidebar: View {
     }
     .background {
       LinearGradient(
-        colors: [Color(0x202021).opacity(solid ? 1 : 0.91), .black.opacity(solid ? 1 : 0.71)],
+        colors: [Ink.drawer.opacity(solid ? 1 : 0.91), .black.opacity(solid ? 1 : 0.71)],
         startPoint: .leading, endPoint: .trailing
       ).ignoresSafeArea()
     }
@@ -107,12 +107,12 @@ struct Tools: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
         VStack(spacing: 0) {
-          entry(.train, "sparkles", sea)
+          entry(.train, "sparkles", Ink.accent)
           separator
           entry(.saved, "bookmark", Ink.primary)
         }.tile()
         VStack(spacing: 0) {
-          entry(.draft, "square.and.pencil", sea, count: m.drafts.count)
+          entry(.draft, "square.and.pencil", Ink.accent, count: m.drafts.count)
           separator
           entry(.mail, "envelope", Ink.primary)
           separator
@@ -137,10 +137,10 @@ struct Tools: View {
     } label: {
       HStack(spacing: 14) {
         Image(systemName: symbol).glyph(18).foregroundStyle(tint).frame(width: 24)
-        Text(page.title).font(.body.weight(.medium)).tracking(-0.2)
+        Text(page.title).font(TypeStyle.label).tracking(-0.2)
         Spacer(minLength: 0)
         if count > 0 {
-          Text("\(count)").monospacedDigit().foregroundStyle(sea)
+          Text("\(count)").monospacedDigit().foregroundStyle(Ink.accent)
         }
         Image(systemName: "chevron.right").glyph(12).foregroundStyle(Ink.secondary)
       }.multilineTextAlignment(.leading).padding(.horizontal, 18).padding(.vertical, 8)
@@ -172,7 +172,7 @@ struct Destination: View {
         case .words: Practice()
         default: IndexPage(page: page)
         }
-      }.background(.black).navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)
+      }.background(Ink.canvas).navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .confirmationAction) { Button("Done") { m.sheet = nil } }
         }
@@ -276,14 +276,7 @@ struct IndexPage: View {
                 Button {
                   scope = value
                 } label: {
-                  Text(name).font(.subheadline.weight(.medium))
-                    .foregroundStyle(value == scope ? Color.black : Ink.primary)
-                    .padding(.horizontal, 15)
-                    .frame(minHeight: 34)
-                    .background(
-                      value == scope ? Ink.primary : Color.white.opacity(0.08), in: Capsule()
-                    )
-                    .frame(minHeight: 44).contentShape(Rectangle())
+                  ScopeLabel(title: name, selected: scope == value)
                 }.buttonStyle(.plain).accessibilityIdentifier("Scope " + name)
                   .accessibilityAddTraits(scope == value ? .isSelected : [])
               }
@@ -291,17 +284,17 @@ struct IndexPage: View {
           }.scrollIndicators(.hidden).listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 0))
             .listRowBackground(Color.black)
-            .sensoryFeedback(.selection, trigger: scope)
+            .sensoryFeedback(Feedback.selection, trigger: scope)
         }
         if let problem {
           VStack(alignment: .leading, spacing: 8) {
-            Text(problem).foregroundStyle(.orange).font(.callout)
+            Text(problem).foregroundStyle(Ink.warning).font(.callout)
             Button("Try again") { Task { await load(offset: nextOffset ?? 0) } }
               .buttonStyle(.glass).disabled(loading)
           }
         }
         if page == .attach && !rows.isEmpty {
-          Text("Tap an item to add it to your question.").font(.subheadline)
+          Text("Tap an item to add it to your question.").font(TypeStyle.detail)
             .foregroundStyle(Ink.secondary).listRowSeparator(.hidden)
         }
         if requested == requestKey {
@@ -320,7 +313,7 @@ struct IndexPage: View {
           }.font(.callout).listRowSeparator(.hidden)
         } else if let nextOffset, problem == nil {
           Button("Show more") { Task { await load(offset: nextOffset) } }
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: Measure.hit)
         }
       }
     }
@@ -366,14 +359,13 @@ struct IndexPage: View {
   @ViewBuilder private func result(_ item: Item) -> some View {
     if page == .attach {
       Button {
-        m.draftFor = nil
-        m.attachment = item
+        m.attach(item)
         m.sheet = nil
         m.composerFocused = true
       } label: {
         HStack(spacing: 12) {
           LibraryRow(item: item)
-          Image(systemName: "plus.circle").glyph(21).foregroundStyle(sea)
+          Image(systemName: "plus.circle").glyph(21).foregroundStyle(Ink.accent)
         }.contentShape(Rectangle())
       }.accessibilityHint("Adds this item to your question")
     } else if item.kind == "chat" {
@@ -471,13 +463,13 @@ private struct LibraryRow: View {
           if item.date.count > 10 { Text(date, style: .time) }
         }
       }.font(.caption).foregroundStyle(Ink.secondary)
-      Text(item.title).font(.body.weight(.medium)).lineLimit(2)
+      Text(item.title).font(TypeStyle.label).lineLimit(2)
       if !item.body.isEmpty {
         Text(
           String(item.body.prefix(190)).replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "^#{1,6} +", with: "", options: .regularExpression)
         )
-        .lineLimit(2).foregroundStyle(Ink.secondary).font(.subheadline)
+        .lineLimit(2).foregroundStyle(Ink.secondary).font(TypeStyle.detail)
       }
     }.multilineTextAlignment(.leading).padding(.vertical, 6)
       .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -516,10 +508,10 @@ struct ItemPage: View {
             Text(date, style: .date)
             if item.date.count > 10 { Text(date, style: .time) }
           }
-        }.font(.subheadline).foregroundStyle(Ink.secondary)
+        }.font(TypeStyle.detail).foregroundStyle(Ink.secondary)
         Text(item.title).font(.title2.weight(.medium)).tracking(-0.45)
         if let reason = item.meta?.reason, !reason.isEmpty {
-          Text(reason).font(.subheadline).foregroundStyle(Ink.secondary)
+          Text(reason).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
         }
         if draft {
           NativeLinks(item: item, edited: edited).disabled(saving || removing)
@@ -532,19 +524,20 @@ struct ItemPage: View {
             ForEach(related) { event in
               CalendarLink(item: event) {
                 VStack(alignment: .leading, spacing: 4) {
-                  Text(event.title).font(.headline)
-                  Text(String(event.date.prefix(10)) + " · " + event.body).font(.footnote)
+                  Text(event.title).font(TypeStyle.headline)
+                  Text(String(event.date.prefix(10)) + " · " + event.body).font(TypeStyle.caption)
                     .foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 9)
               }
             }
           }
         }
-        if let problem { Text(problem).foregroundStyle(.orange).font(.footnote) }
+        if let problem { Text(problem).foregroundStyle(Ink.warning).font(TypeStyle.caption) }
         if draft || item.kind == "saved" {
           Divider()
           Button(removing ? "Removing…" : removeTitle, role: .destructive) { confirming = true }
-            .frame(minHeight: 44).disabled(removing || saving)
+            .tint(Ink.danger)
+            .frame(minHeight: Measure.hit).disabled(removing || saving)
             .confirmationDialog(
               removeTitle + "?", isPresented: $confirming, titleVisibility: .visible
             ) {
@@ -559,7 +552,7 @@ struct ItemPage: View {
         }
       }.frame(maxWidth: .infinity, alignment: .leading).padding(21)
     }
-    .background(.black).scrollDismissesKeyboard(.interactively)
+    .background(Ink.canvas).scrollDismissesKeyboard(.interactively)
     .task(id: item.id) {
       if ["mail", "draft"].contains(item.kind), let c = m.connection, item.meta?.address != nil {
         do { related = try await c.fetch("related/" + item.id) } catch {
@@ -579,7 +572,7 @@ struct ItemPage: View {
       }.buttonStyle(.glass).controlSize(.large)
       if item.kind == "mail" && item.meta?.complete != true {
         Text("Only a preview is available. Open the original in Mail to reply.")
-          .font(.footnote).foregroundStyle(Ink.secondary)
+          .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
       }
     }
     Text(item.body).lineSpacing(4).textSelection(.enabled)
@@ -594,7 +587,7 @@ struct ItemPage: View {
     {
       Link(destination: url) {
         Label(item.meta?.publisher ?? host, systemImage: "arrow.up.right")
-          .frame(minHeight: 44).foregroundStyle(sea)
+          .frame(minHeight: Measure.hit).foregroundStyle(Ink.accent)
       }
     }
     NativeLinks(item: item, edited: edited)
@@ -622,10 +615,10 @@ struct ItemPage: View {
     if let origin = item.meta?.origin {
       DisclosureGroup("Original request", isExpanded: $showOriginal) {
         if let original {
-          Text(original.body).font(.subheadline).lineSpacing(3).textSelection(.enabled)
+          Text(original.body).font(TypeStyle.detail).lineSpacing(3).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
         } else if let originalProblem {
-          Text(originalProblem).font(.footnote).foregroundStyle(.orange)
+          Text(originalProblem).font(TypeStyle.caption).foregroundStyle(Ink.warning)
         } else {
           ProgressView()
         }
@@ -649,7 +642,7 @@ struct ItemPage: View {
       Button(copied ? "Copied" : "Copy draft") {
         UIPasteboard.general.string = edited
         copied = true
-      }.frame(minHeight: 44).disabled(edited.isEmpty)
+      }.frame(minHeight: Measure.hit).disabled(edited.isEmpty)
         .task(id: copied) {
           guard copied else { return }
           do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -720,9 +713,9 @@ struct SettingsView: View {
             if busy {
               ProgressView().controlSize(.small)
             } else if status != nil {
-              Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(sea)
+              Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(Ink.success)
             } else {
-              Text("Unavailable").foregroundStyle(.orange)
+              Text("Unavailable").foregroundStyle(Ink.warning)
             }
           } label: {
             Text(URL(string: c.address)?.host ?? c.address).lineLimit(2)
@@ -743,7 +736,7 @@ struct SettingsView: View {
             .disabled(busy || trimmedAddress.isEmpty || trimmedKey.isEmpty)
         }
         if let problem {
-          Text(problem).foregroundStyle(.orange).font(.footnote)
+          Text(problem).foregroundStyle(Ink.warning).font(TypeStyle.caption)
           if m.connection != nil && !changing {
             Button("Try again") { attempt = UUID() }.disabled(busy)
           }
@@ -764,7 +757,7 @@ struct SettingsView: View {
                 if let time = LibraryGroup.date(source.last) {
                   Text(time.formatted(.relative(presentation: .named)))
                 }
-              }.font(.footnote).foregroundStyle(Ink.secondary)
+              }.font(TypeStyle.caption).foregroundStyle(Ink.secondary)
             }.padding(.vertical, 4)
           }
         }
@@ -869,14 +862,14 @@ struct ReceiptsToggle: View {
         Text("Draft receipt confirmations")
         if busy { ProgressView().controlSize(.small) }
       }
-    }.disabled(busy || !errorText.isEmpty).tint(sea).task { await update(nil) }
+    }.disabled(busy || !errorText.isEmpty).tint(Ink.accent).task { await update(nil) }
     if errorText.isEmpty {
       Text(
         "For new emails asking only for confirmation of receipt. You review each draft and send it in Mail."
       )
-      .font(.footnote).foregroundStyle(Ink.secondary)
+      .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
     } else {
-      Text(errorText).font(.footnote).foregroundStyle(.orange)
+      Text(errorText).font(TypeStyle.caption).foregroundStyle(Ink.warning)
       Button("Check again") { Task { await update(nil) } }.disabled(busy)
     }
   }

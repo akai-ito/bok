@@ -1,17 +1,7 @@
 import Foundation
+import ParallaxLogic
 import Security
 
-struct Panel: Decodable, Sendable {
-  struct Point: Decodable, Sendable {
-    let label: String
-    let quantity, group: String?
-    let value: Double?
-  }
-  let kind: String
-  let title: String
-  let unit: String
-  let items: [Point]
-}
 struct Event: Decodable, Sendable {
   let type, status, attachmentTitle: String?
   let thread, label, ref, state, model, draft: String?

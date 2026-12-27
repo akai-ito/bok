@@ -36,7 +36,7 @@ private struct DiscoveryArt: View {
         context.fill(
           Path(CGRect(origin: .zero, size: size)),
           with: .radialGradient(
-            Gradient(colors: [Color(0x917860), Color(0x3c332e), Color(0x191819)]),
+            Gradient(colors: [Ink.Figure.moon, Ink.Figure.shadow, Ink.Figure.night]),
             center: focus, startRadius: 0, endRadius: size.width * 0.94))
         var swing = Path()
         swing.addArc(
@@ -52,7 +52,7 @@ private struct DiscoveryArt: View {
           let alpha = dx == 11 ? 0.88 : 0.14
           context.stroke(wire, with: .color(.white.opacity(alpha)), lineWidth: 0.85)
           let bob = Path(ellipseIn: CGRect(x: x - 6, y: y - 6, width: 12, height: 12))
-          let gradient = Gradient(colors: [Color.white, Color(0xe8cfac), Color(0x544035)])
+          let gradient = Gradient(colors: [Color.white, Ink.Figure.highlight, Ink.Figure.falloff])
           context.opacity = alpha
           context.fill(
             bob,
@@ -64,21 +64,6 @@ private struct DiscoveryArt: View {
     } else {
       Text("📖").font(.system(size: 34)).saturation(0.45)
     }
-  }
-}
-
-struct PreviewRow<Art: View>: View {
-  let title, detail: String
-  @ViewBuilder var art: () -> Art
-  var body: some View {
-    HStack(spacing: 12) {
-      art().frame(width: 46, height: 46).clipShape(.rect(cornerRadius: 12)).accessibilityHidden(
-        true)
-      VStack(alignment: .leading, spacing: 4) {
-        Text(title).font(.callout.weight(.medium)).tracking(-0.25)
-        Text(detail).font(.subheadline).foregroundStyle(Ink.secondary)
-      }.frame(maxWidth: .infinity, alignment: .leading)
-    }.padding(12).multilineTextAlignment(.leading).tile()
   }
 }
 
@@ -126,7 +111,7 @@ struct DiscoveriesPage: View {
           }
         }
         if !m.researchNote.isEmpty {
-          Text(m.researchNote).font(.subheadline).foregroundStyle(.secondary)
+          Text(m.researchNote).font(TypeStyle.detail).foregroundStyle(.secondary)
         }
         ForEach(m.findings) { item in
           NavigationLink {
@@ -136,17 +121,17 @@ struct DiscoveriesPage: View {
           }
           .buttonStyle(.plain)
         }
-        Text("Interactive example").font(.subheadline).foregroundStyle(Ink.secondary).padding(
+        Text("Interactive example").font(TypeStyle.detail).foregroundStyle(Ink.secondary).padding(
           .top, 10)
         NavigationLink {
           ScrollView { AnswerSurface().padding(22) }
         } label: {
           HStack(spacing: 14) {
-            Image(systemName: "tram.fill").glyph(21).foregroundStyle(sea).frame(
+            Image(systemName: "tram.fill").glyph(21).foregroundStyle(Ink.accent).frame(
               width: 45, height: 45
             )
-            .background(Color(0x323232), in: .rect(cornerRadius: 12))
-            Text("The last train home").font(.body.weight(.medium))
+            .background(Ink.raised, in: .rect(cornerRadius: 12))
+            Text("The last train home").font(TypeStyle.label)
             Spacer()
             Image(systemName: "chevron.right").glyph(13).foregroundStyle(.secondary)
           }.padding(12).tile()
@@ -169,12 +154,12 @@ struct FindingPage: View {
       VStack(alignment: .leading, spacing: 23) {
         Text(item.title).font(.largeTitle.weight(.medium)).tracking(-0.8)
         if let hook = item.meta?.hook {
-          Text(hook).font(.title3).foregroundStyle(sea).lineSpacing(3)
+          Text(hook).font(.title3).foregroundStyle(Ink.accent).lineSpacing(3)
         }
         Text(item.body).lineSpacing(5).textSelection(.enabled)
         if let link = item.meta?.link, let url = URL(string: link), url.scheme == "https" {
           Link(destination: url) {
-            Label(item.source, systemImage: "arrow.up.right").font(.callout.weight(.medium))
+            Label(item.source, systemImage: "arrow.up.right").font(TypeStyle.cardTitle)
           }
         }
         if let why = item.meta?.why {
@@ -193,9 +178,9 @@ struct FindingPage: View {
           Button("Dismiss discovery") { submit("dismissed") }.disabled(saving).foregroundStyle(
             Ink.secondary)
         }
-        if !note.isEmpty { Text(note).font(.footnote) }
+        if !note.isEmpty { Text(note).font(TypeStyle.caption) }
       }.frame(maxWidth: .infinity, alignment: .leading).padding(24)
-    }.sensoryFeedback(.success, trigger: saved)
+    }.sensoryFeedback(Feedback.confirm, trigger: saved)
   }
   func submit(_ action: String) {
     guard let c = m.connection else { return }

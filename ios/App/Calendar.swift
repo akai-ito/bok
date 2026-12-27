@@ -77,7 +77,8 @@ struct Training: View {
                 typing = .name
               }
             } label: {
-              Image(systemName: "chevron.up.chevron.down").glyph(14).frame(width: 44, height: 44)
+              Image(systemName: "chevron.up.chevron.down").glyph(14).frame(
+                width: Measure.hit, height: Measure.hit)
             }.accessibilityLabel("Exercises in this session")
           }
         }
@@ -106,7 +107,7 @@ struct Training: View {
         TextField("Weight, kg (optional)", text: $weight).keyboardType(.decimalPad).focused(
           $typing, equals: .weight)
         Button(action: record) {
-          Label("Log set", systemImage: "plus").font(.body.weight(.medium))
+          Label("Log set", systemImage: "plus").font(TypeStyle.label)
             .frame(maxWidth: .infinity, minHeight: 36)
         }.accessibilityLabel("Log set").disabled(!valid)
       }
@@ -118,7 +119,7 @@ struct Training: View {
               Spacer()
               let load = entry.weight.map { " · " + $0.formatted() + " kg" } ?? ""
               Text("\(Int(entry.amount)) \(entry.unit)" + load).monospacedDigit().foregroundStyle(
-                sea)
+                Ink.accent)
             }
           }
           .onDelete { sets.remove(atOffsets: $0) }
@@ -139,10 +140,10 @@ struct Training: View {
         }
       }
       Text(note.isEmpty ? "Close to resume later. Your Watch workout stays separate." : note)
-        .font(.footnote).foregroundStyle(.secondary)
+        .font(TypeStyle.caption).foregroundStyle(.secondary)
     }.disabled(saving).interactiveDismissDisabled(saving).scrollContentBackground(.hidden)
       .scrollDismissesKeyboard(.interactively)
-      .sensoryFeedback(.impact(weight: .light), trigger: sets.count)
+      .sensoryFeedback(Feedback.record, trigger: sets.count)
       .onAppear {
         if let old = try? JSONDecoder().decode(Progress.self, from: pending) {
           sets = old.sets
@@ -232,8 +233,8 @@ struct Training: View {
   }
 }
 
-private let planGold = Color(0xffca78)
-private let sleepPurple = Color(0xb7acff)
+private let planGold = Ink.Data.plans
+private let sleepPurple = Ink.Data.sleep
 private enum Layer: String, CaseIterable {
   case plans = "Plans"
   case activity = "Activity"
@@ -251,13 +252,13 @@ private func activityStyle(_ name: String) -> (symbol: String, color: Color) {
   switch name {
   case "Strength": ("dumbbell", sleepPurple)
   case "Yoga": ("figure.yoga", planGold)
-  case "Walking": ("figure.walk", Color(0xbadf89))
-  case "Hiking": ("figure.hiking", Color(0xbadf89))
-  case "Swimming": ("figure.pool.swim", Color(0x86bffa))
-  case "Cycling": ("figure.outdoor.cycle", Color(0xf4a0c1))
-  case "Rowing": ("figure.rower", Color(0x86bffa))
-  case "Running": ("figure.run", sea)
-  default: ("figure.mixed.cardio", sea)
+  case "Walking": ("figure.walk", Ink.Data.walking)
+  case "Hiking": ("figure.hiking", Ink.Data.walking)
+  case "Swimming": ("figure.pool.swim", Ink.Data.water)
+  case "Cycling": ("figure.outdoor.cycle", Ink.Data.cycling)
+  case "Rowing": ("figure.rower", Ink.Data.water)
+  case "Running": ("figure.run", Ink.accent)
+  default: ("figure.mixed.cardio", Ink.accent)
   }
 }
 
@@ -267,7 +268,7 @@ private func durationText(_ minutes: Int) -> String {
 
 struct CalendarPage: View {
   @Environment(Session.self) private var m
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.reducedMotion) private var reduce
   @AppStorage("useHealth") private var useHealth = false
   let health: Bool
   @State private var month = DisplayMonth.current
@@ -309,15 +310,19 @@ struct CalendarPage: View {
                 showingPicker = false
               }
             ), displayedComponents: .date
-          ).datePickerStyle(.graphical).tint(sea)
+          ).datePickerStyle(.graphical).tint(Ink.accent)
         } else {
           ViewThatFits(in: .horizontal) {
             switches
             ScrollView(.horizontal) { switches }.scrollIndicators(.hidden)
           }
           grid
-          if !serverNote.isEmpty { Text(serverNote).font(.footnote).foregroundStyle(.orange) }
-          if !healthNote.isEmpty { Text(healthNote).font(.footnote).foregroundStyle(.orange) }
+          if !serverNote.isEmpty {
+            Text(serverNote).font(TypeStyle.caption).foregroundStyle(Ink.warning)
+          }
+          if !healthNote.isEmpty {
+            Text(healthNote).font(TypeStyle.caption).foregroundStyle(Ink.warning)
+          }
           if reading || loading { ProgressView().frame(maxWidth: .infinity) }
           if let selected {
             dayDetails(selected)
@@ -325,12 +330,12 @@ struct CalendarPage: View {
             overview
           }
           if health {
-            Toggle("Use Apple Health", isOn: $useHealth).tint(sea)
-              .font(.subheadline).padding(.top, 10)
+            Toggle("Use Apple Health", isOn: $useHealth).tint(Ink.accent)
+              .font(TypeStyle.detail).padding(.top, 10)
             Text(
               "Workouts and sleep stay on this iPhone. Logging sets leaves your Watch workout unchanged."
             )
-            .font(.footnote).foregroundStyle(.secondary)
+            .font(TypeStyle.caption).foregroundStyle(.secondary)
           }
         }
       }.padding(.horizontal, 21).padding(.top, 62).padding(.bottom, 24)
@@ -429,7 +434,7 @@ struct CalendarPage: View {
       Button("Today") {
         show(.now)
         showingPicker = false
-      }.font(.subheadline).frame(minHeight: 44)
+      }.font(TypeStyle.detail).frame(minHeight: Measure.hit)
       if !showingPicker {
         arrow(-1, "chevron.left", "Previous month")
         arrow(1, "chevron.right", "Next month")
@@ -441,18 +446,18 @@ struct CalendarPage: View {
       withAnimation(Rhythm.change(reduce)) { showingPicker.toggle() }
     } label: {
       HStack(spacing: 7) {
-        Text(month.start.formatted(.dateTime.month(.wide).year())).font(.title3.weight(.medium))
+        Text(month.start.formatted(.dateTime.month(.wide).year())).font(TypeStyle.title)
           .lineLimit(1).minimumScaleFactor(0.75)
         Image(systemName: showingPicker ? "chevron.up" : "chevron.down").glyph(12).foregroundStyle(
           .secondary)
-      }.frame(minHeight: 44)
+      }.frame(minHeight: Measure.hit)
     }.accessibilityHint("Choose a date")
   }
   private func arrow(_ offset: Int, _ symbol: String, _ label: String) -> some View {
     Button {
       move(offset)
     } label: {
-      Image(systemName: symbol).glyph(15).frame(width: 44, height: 44)
+      Image(systemName: symbol).glyph(15).frame(width: Measure.hit, height: Measure.hit)
     }.accessibilityLabel(label)
   }
   private var switches: some View {
@@ -471,7 +476,7 @@ struct CalendarPage: View {
             }.padding(.horizontal, 12).frame(height: 35)
               .foregroundStyle(on ? .black : Ink.secondary)
               .background(on ? Color.white : Color.white.opacity(0.09), in: Capsule()).frame(
-                minHeight: 44)
+                minHeight: Measure.hit)
           }.accessibilityLabel("Show " + layer.rawValue.lowercased()).accessibilityAddTraits(
             on ? .isSelected : [])
         }
@@ -492,7 +497,7 @@ struct CalendarPage: View {
         dateCell(days[number], number: number + 1)
       }
     }.id(month.start).transition(.opacity)
-      .sensoryFeedback(.selection, trigger: selected)
+      .sensoryFeedback(Feedback.selection, trigger: selected)
       .simultaneousGesture(
         DragGesture(minimumDistance: 28).onEnded { drag in
           let dx = drag.translation.width
@@ -538,10 +543,10 @@ struct CalendarPage: View {
     let logs = layers.contains(.activity) ? records?.logs ?? [] : []
     let workouts = layers.contains(.activity) ? device.workouts[day] ?? [] : []
     HStack {
-      Text(day.formatted(.dateTime.weekday(.wide).month().day())).font(.headline)
+      Text(day.formatted(.dateTime.weekday(.wide).month().day())).font(TypeStyle.headline)
       Spacer()
-      Button("Month") { select(nil) }.font(.subheadline).foregroundStyle(Ink.secondary).frame(
-        minHeight: 44)
+      Button("Month") { select(nil) }.font(TypeStyle.detail).foregroundStyle(Ink.secondary).frame(
+        minHeight: Measure.hit)
     }
     if layers.contains(.sleep) {
       summary(
@@ -560,7 +565,7 @@ struct CalendarPage: View {
     }
     ForEach(logs) { log in
       DisclosureGroup("Logged sets") {
-        Text(log.item.body).frame(maxWidth: .infinity, alignment: .leading).font(.subheadline)
+        Text(log.item.body).frame(maxWidth: .infinity, alignment: .leading).font(TypeStyle.detail)
           .foregroundStyle(Ink.secondary).padding(.vertical, 6)
       }
     }
@@ -585,7 +590,7 @@ struct CalendarPage: View {
         }
       }
       if !index.exercises.isEmpty {
-        Text("Logged sets").font(.headline).padding(.top, 6)
+        Text("Logged sets").font(TypeStyle.headline).padding(.top, 6)
         ForEach(
           index.exercises.keys.sorted(by: { ($0.name, $0.unit) < ($1.name, $1.unit) }), id: \.self
         ) { measure in
@@ -602,7 +607,7 @@ struct CalendarPage: View {
           durationText(device.nights.values.reduce(0, +) / count))
       }
       Text("Sleep bars show time asleep before each day. Missing nights are excluded.")
-        .font(.footnote).foregroundStyle(.secondary)
+        .font(TypeStyle.caption).foregroundStyle(.secondary)
     }
     if plans {
       ForEach(index.events) { entry in PlanRow(entry: entry, showDate: true) }
@@ -631,7 +636,7 @@ struct CalendarPage: View {
   {
     HStack(spacing: 12) {
       Image(systemName: symbol).glyph(18).foregroundStyle(color).frame(width: 24)
-      Text(title).font(.body.weight(.medium))
+      Text(title).font(TypeStyle.label)
       Spacer()
       Text(detail).font(.subheadline.monospacedDigit()).foregroundStyle(Ink.secondary)
     }.frame(minHeight: 32)
@@ -653,16 +658,17 @@ private struct PlanRow: View {
       Image(systemName: entry.tentative ? "circle.dashed" : "calendar")
         .glyph(18).foregroundStyle(planGold).frame(width: 22)
       VStack(alignment: .leading, spacing: 4) {
-        Text(entry.item.title).font(.body.weight(.medium))
+        Text(entry.item.title).font(TypeStyle.label)
         let prefix = showDate ? entry.start.formatted(.dateTime.day().month()) + " · " : ""
         Text(prefix + entry.time + (entry.tentative ? " · Tentative" : ""))
-          .font(.subheadline).foregroundStyle(Ink.secondary)
+          .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
         if !entry.location.isEmpty {
-          Text(entry.location).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+          Text(entry.location).font(TypeStyle.caption).foregroundStyle(.secondary).lineLimit(2)
         }
         if let change = entry.item.meta?.change {
-          Label(change, systemImage: "calendar.badge.clock").font(.footnote).foregroundStyle(
-            planGold)
+          Label(change, systemImage: "calendar.badge.clock").font(TypeStyle.caption)
+            .foregroundStyle(
+              planGold)
         }
       }
       Spacer()
@@ -697,7 +703,7 @@ private struct ExerciseTrend: View {
                 Capsule().fill(sleepPurple).frame(width: geo.size.width * value / max(peak, 0.001))
               }.frame(height: 7)
               Text(value.formatted() + " " + measure.unit).monospacedDigit()
-            }.font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
+            }.font(TypeStyle.detail).frame(minHeight: Measure.hit).contentShape(Rectangle())
           }.buttonStyle(.plain)
         }
       }
@@ -707,7 +713,7 @@ private struct ExerciseTrend: View {
         Text(measure.name)
         Spacer()
         let n = days.values.reduce(0) { $0 + $1.count }
-        Text(n == 1 ? "1 set" : "\(n) sets").font(.subheadline).foregroundStyle(Ink.secondary)
+        Text(n == 1 ? "1 set" : "\(n) sets").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
       }.frame(minHeight: 38)
     }
   }
@@ -739,6 +745,6 @@ private struct DayMarker: View {
         Capsule().fill(sleepPurple).frame(width: min(31, CGFloat(night) / 18), height: 3).offset(
           y: 22)
       }
-    }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+    }.frame(maxWidth: .infinity, minHeight: Measure.hit).contentShape(Rectangle())
   }
 }

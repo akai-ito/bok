@@ -24,15 +24,11 @@ struct Suggestion: Identifiable {
 struct Welcome: View {
   let hero: Namespace.ID
   @Environment(Session.self) private var m
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.reducedMotion) private var reduce
   private var writing: Bool { m.input.contains { !$0.isWhitespace } }
   private var showingTitle: Bool { m.staged?.question == m.input }
   private var open: Bool { m.showingSuggestions }
   private var feature: Item? { m.temporary ? nil : m.featured }
-  private var lift: AnyTransition {
-    reduce ? .opacity : .offset(y: 14).combined(with: .opacity)
-  }
-
   var body: some View {
     GeometryReader { frame in
       let compact = frame.size.height < 370 || (m.attachment != nil && m.composerFocused)
@@ -43,18 +39,18 @@ struct Welcome: View {
           if let staged = m.staged {
             VStack(spacing: 12) {
               artwork(staged)
-              Text(staged.title).font(.title3.weight(.medium)).tracking(-0.5)
+              Text(staged.title).font(TypeStyle.title).tracking(-0.5)
             }.multilineTextAlignment(.center)
               .opacity(showingTitle ? 1 : 0)
               .animation(Rhythm.change(reduce), value: showingTitle)
               .accessibilityElement(children: .combine).accessibilityHidden(!showingTitle)
-              .transition(lift)
+              .transition(Rhythm.lift(reduce))
           } else if !writing || open {
             if !open {
               if m.temporary {
                 VStack(spacing: 8) {
-                  Text("Temporary chat").font(.title3.weight(.medium))
-                  Text("This conversation won’t appear in history.").font(.subheadline)
+                  Text("Temporary chat").font(TypeStyle.title)
+                  Text("This conversation won’t appear in history.").font(TypeStyle.detail)
                     .foregroundStyle(Ink.secondary)
                 }.multilineTextAlignment(.center)
               } else {
@@ -74,14 +70,15 @@ struct Welcome: View {
               ForEach(
                 open ? Suggestion.ideas : (feature == nil ? Array(Suggestion.ideas.prefix(1)) : [])
               ) { idea in
-                suggestion(idea).transition(lift)
+                suggestion(idea).transition(Rhythm.lift(reduce))
               }
             }
             .background {
               if !open {
-                RoundedRectangle(cornerRadius: 23, style: .continuous)
-                  .fill(Color(0x161616)).overlay(
-                    RoundedRectangle(cornerRadius: 23).stroke(Ink.border, lineWidth: 0.6)
+                RoundedRectangle(cornerRadius: Measure.cardRadius, style: .continuous)
+                  .fill(Ink.underlay).overlay(
+                    RoundedRectangle(cornerRadius: Measure.cardRadius).stroke(
+                      Ink.border, lineWidth: 0.6)
                   )
                   .padding(.horizontal, 9).offset(y: 8)
               }
@@ -109,7 +106,7 @@ struct Welcome: View {
         .padding(.top, headroom)
       }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.hidden)
     }
-    .sensoryFeedback(.selection, trigger: open)
+    .sensoryFeedback(Feedback.selection, trigger: open)
     .animation(Rhythm.change(reduce), value: writing)
     .animation(Rhythm.unfold(reduce), value: open)
     .animation(Rhythm.change(reduce), value: m.staged?.id)
@@ -128,15 +125,18 @@ struct Welcome: View {
       reveal(!open)
     } label: {
       HStack(spacing: 7) {
-        if writing && !open { Text("Suggestions").font(.subheadline) }
+        if writing && !open { Text("Suggestions").font(TypeStyle.detail) }
         Image(systemName: "chevron.down").glyph(13, weight: .semibold)
           .rotationEffect(.degrees(open ? 180 : 0))
-      }.foregroundStyle(Ink.secondary).frame(minWidth: 60, minHeight: 44).contentShape(Rectangle())
+      }.foregroundStyle(Ink.secondary).frame(minWidth: 60, minHeight: Measure.hit).contentShape(
+        Rectangle())
     }.accessibilityLabel(open ? "Collapse" : "More suggestions")
   }
   private func artwork(_ idea: Suggestion) -> some View {
-    Text(idea.icon).font(.system(size: 32)).saturation(0.57).frame(width: 44, height: 44)
-      .accessibilityHidden(true)
+    Text(idea.icon).font(.system(size: 32)).saturation(0.57).frame(
+      width: Measure.hit, height: Measure.hit
+    )
+    .accessibilityHidden(true)
   }
   private func suggestion(_ idea: Suggestion) -> some View {
     Button {
@@ -150,7 +150,7 @@ struct Welcome: View {
 
 private struct DailyPassage: View {
   @State private var showSource = false
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.reducedMotion) private var reduce
   var body: some View {
     TimelineView(.everyMinute) { time in
       let passage = Daily.passage(time.date)
@@ -160,10 +160,10 @@ private struct DailyPassage: View {
         VStack(spacing: 12) {
           VStack(spacing: 4) {
             Text("“" + passage.opening)
-            Text(passage.closing + "”").foregroundStyle(Color(0xd8d8dc))
+            Text(passage.closing + "”").foregroundStyle(Ink.passage)
           }.font(.title3).tracking(-0.55).lineSpacing(2)
           Text(showSource ? passage.book : passage.author)
-            .font(.subheadline).foregroundStyle(Ink.secondary).contentTransition(.opacity)
+            .font(TypeStyle.detail).foregroundStyle(Ink.secondary).contentTransition(.opacity)
         }.multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
       }.animation(Rhythm.change(reduce), value: showSource)
         .accessibilityIdentifier("Daily quote").accessibilityHint(

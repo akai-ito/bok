@@ -30,7 +30,7 @@ struct TrainingLive: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: TrainingActivity.self) { context in
       HStack {
-        Image(systemName: "dumbbell.fill").foregroundStyle(.mint)
+        Image(systemName: "dumbbell.fill").foregroundStyle(Ink.accent)
         VStack(alignment: .leading, spacing: 4) {
           Text("Strength training").font(.headline)
           Text("\(context.state.sets) sets logged").foregroundStyle(.secondary)
@@ -44,7 +44,7 @@ struct TrainingLive: Widget {
       DynamicIsland {
         DynamicIslandExpandedRegion(.leading) { Label("Strength", systemImage: "dumbbell") }
         DynamicIslandExpandedRegion(.trailing) {
-          Text("\(context.state.sets) sets").foregroundStyle(.mint)
+          Text("\(context.state.sets) sets").foregroundStyle(Ink.accent)
         }
         DynamicIslandExpandedRegion(.bottom) {
           HStack {
@@ -55,7 +55,7 @@ struct TrainingLive: Widget {
           }
         }
       } compactLeading: {
-        Image(systemName: "dumbbell").foregroundStyle(.mint)
+        Image(systemName: "dumbbell").foregroundStyle(Ink.accent)
       } compactTrailing: {
         Text("\(context.state.sets)")
       } minimal: {
