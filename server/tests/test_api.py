@@ -1,4 +1,6 @@
 import json
+import sqlite3
+from contextlib import closing
 
 import httpx
 import pytest
@@ -373,3 +375,42 @@ def test_match_in_long_answer(client):
     row = client.get("/v1/search", params={"kind": "chat", "q": "SUNFLOWER"}).json()[0]
     assert "sunflower" in row["body"] and row["body"].startswith("…")
     assert row["meta"]["match"] == turn
+
+
+def test_restore_fictional_library_while_database_is_open(client, tmp_path):
+    """Validate a database snapshot by reading it through a second, isolated API."""
+    history = events(client, question="Elevation on the sample route")
+    thread = history[0]["thread"]
+    ref = client.post(
+        "/v1/notes/saved", json={"title": "A reading", "body": "Read chapter 4."}
+    ).json()
+    draft = client.post(
+        "/v1/notes/draft", json={"title": "A reply", "body": "Is noon good?", "origin": ref["id"]}
+    ).json()
+    workout = client.post(
+        "/v1/workouts",
+        json={
+            "name": "Rings",
+            "duration": 720,
+            "day": "2030-02-01",
+            "sets": [{"exercise": "Ring rows", "unit": "reps", "amount": 8}],
+        },
+    ).json()
+    expected = client.get("/v1/threads/" + thread).json()
+    restored = tmp_path / "separate-restore"
+    restored.mkdir()
+    db = client.app.state.store
+    with db.db() as source, closing(sqlite3.connect(restored / db.path.name)) as snapshot:
+        source.backup(snapshot)
+        assert snapshot.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    newer = client.post(
+        "/v1/notes/saved", json={"title": "After snapshot", "body": "Later."}
+    ).json()
+    with TestClient(
+        make_app(restored, KEY, runner=response), headers={"Authorization": "Bearer " + KEY}
+    ) as check:
+        assert check.get("/v1/threads/" + thread).json() == expected
+        for item in [ref, draft, workout]:
+            assert check.get("/v1/records/" + item["id"]).json() == item
+        assert check.get("/v1/records/" + newer["id"]).status_code == 404
+        assert check.get("/v1/home").json()["drafts"][0]["meta"]["origin"] == ref["id"]
