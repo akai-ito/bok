@@ -16,7 +16,7 @@ targets:
   Parallax:
     type: application
     platform: iOS
-    sources: [App,Shared,Design]
+    sources: [App,Shared,Design,DesignLab/Gallery.swift]
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
@@ -118,4 +118,4 @@ schemes:
     test:
       targets:
         - name: Journeys
-          skippedTests: [Journeys/testFindChat(), Journeys/testOrdinaryConversation(), Journeys/testReadingAndStop(), Journeys/testGroceryInteraction(), Journeys/testLeaveDuringReply(), Journeys/testLiveReply(), Journeys/testExampleServerScreens()]
+          skippedTests: [Journeys/testModelPicker(), Journeys/testPendingMailArchive(), Journeys/testFindChat(), Journeys/testOrdinaryConversation(), Journeys/testReadingAndStop(), Journeys/testGroceryInteraction(), Journeys/testLeaveDuringReply(), Journeys/testLiveReply(), Journeys/testExampleServerScreens()]

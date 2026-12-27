@@ -86,10 +86,7 @@ struct DiscoveriesPage: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         if m.researching {
-          HStack {
-            ProgressView()
-            Text("Checking sources. You can leave this page.")
-          }.font(.callout)
+          WorkingLabel(title: "Checking sources. You can leave this page.")
         } else if m.connection != nil {
           if composing {
             TextField("A public topic to explore", text: $topic, axis: .vertical)
@@ -101,7 +98,7 @@ struct DiscoveriesPage: View {
                 m.research(trimmed)
                 composing = false
                 topic = ""
-              }.buttonStyle(.glass).disabled(!(5...300).contains(trimmed.count))
+              }.buttonStyle(.glass).disabled(!(5...300).contains(trimmed.unicodeScalars.count))
             }
           } else {
             Button("Explore a topic", systemImage: "plus") {
@@ -109,6 +106,9 @@ struct DiscoveriesPage: View {
               writing = true
             }.buttonStyle(.glass)
           }
+        } else {
+          Text("Connect a server in Settings to research a topic.").font(TypeStyle.detail)
+            .foregroundStyle(Ink.secondary)
         }
         if !m.researchNote.isEmpty {
           Text(m.researchNote).font(TypeStyle.detail).foregroundStyle(.secondary)
@@ -183,7 +183,10 @@ struct FindingPage: View {
     }.sensoryFeedback(Feedback.confirm, trigger: saved)
   }
   func submit(_ action: String) {
-    guard let c = m.connection else { return }
+    guard let c = m.connection else {
+      note = "Server disconnected."
+      return
+    }
     saving = true
     Task {
       defer { saving = false }

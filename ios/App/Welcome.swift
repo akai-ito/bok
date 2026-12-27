@@ -148,7 +148,7 @@ struct Welcome: View {
   }
 }
 
-private struct DailyPassage: View {
+struct DailyPassage: View {
   @State private var showSource = false
   @Environment(\.reducedMotion) private var reduce
   var body: some View {

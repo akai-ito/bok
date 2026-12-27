@@ -9,6 +9,7 @@ struct CheckableAnswer: View {
   @State private var undo: Set<Int>?
   @State private var generation = UUID()
   @State private var taps = 0
+  @State private var added = false
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text(panel.title).font(TypeStyle.headline).tracking(-0.3).accessibilityAddTraits(.isHeader)
@@ -24,6 +25,7 @@ struct CheckableAnswer: View {
           Spacer()
           Button(undo == nil ? "Reset" : "Undo") {
             taps += 1
+            added = undo != nil
             if let undo {
               checked = undo
               self.undo = nil
@@ -56,7 +58,8 @@ struct CheckableAnswer: View {
             taps += 1
             undo = nil
             var selection = checked
-            if !selection.insert(index).inserted { selection.remove(index) }
+            added = selection.insert(index).inserted
+            if !added { selection.remove(index) }
             checked = selection
           } label: {
             CheckRow(
@@ -77,7 +80,7 @@ struct CheckableAnswer: View {
     .animation(Rhythm.tap(reduce), value: checked)
     .animation(Rhythm.tap(reduce), value: streaming)
     .animation(Rhythm.tap(reduce), value: panel.items.count)
-    .sensoryFeedback(Feedback.selection, trigger: taps)
+    .sensoryFeedback(trigger: taps) { _, _ in added ? Feedback.check : Feedback.release }
     .task(id: generation) {
       guard undo != nil else { return }
       try? await Task.sleep(for: .seconds(5))

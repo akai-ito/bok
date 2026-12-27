@@ -53,18 +53,17 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
           #endif
           await model.refresh()
         }
+        .task(id: model.connection) { await model.loadModels() }
         .onChange(of: phase) { _, value in
           if value == .active, Date().timeIntervalSince(model.lastRefresh) > 60 {
             Task { await model.refresh() }
           }
         }
-        .onChange(of: pendingDraft, initial: true) { _, id in
-          if !id.isEmpty {
-            Task {
-              await model.review(id)
-              pendingDraft = ""
-            }
-          }
+        .task(id: pendingDraft + (model.connection == nil ? "-disconnected" : "-connected")) {
+          let id = pendingDraft
+          guard !id.isEmpty else { return }
+          await model.review(id)
+          if !Task.isCancelled, model.connection != nil, pendingDraft == id { pendingDraft = "" }
         }
         .onChange(of: intentTarget, initial: true) { _, target in
           if target == "drafts" { model.sheet = .draft }
@@ -78,7 +77,8 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
           model.menu = false
           model.composerFocused = false
           switch url.host {
-          case "home": model.fresh()
+          case "home": model.area = .home
+          case "line": model.sheet = .passage
           case "training":
             model.trainingDate = .now
             model.sheet = .workout
@@ -175,17 +175,21 @@ struct Shell: View {
         m.editing = nil
       }
     ) { page in
+      destination(page)
+    }
+    .sensoryFeedback(Feedback.layer, trigger: m.menu)
+    .sensoryFeedback(Feedback.selection, trigger: m.area)
+    .sensoryFeedback(Feedback.send, trigger: m.sentCount)
+  }
+
+  @ViewBuilder private func destination(_ page: Sheet) -> some View {
+    Group {
       if page == .finding && !reduce {
         Destination(page: page).navigationTransition(.zoom(sourceID: Sheet.finding, in: hero))
-          .onAppear { activeSheetSource = true }
       } else {
         Destination(page: page)
       }
-    }
-    .sensoryFeedback(Feedback.selection, trigger: m.area)
-    .sensoryFeedback(Feedback.send, trigger: m.busy) { _, active in
-      active && m.area == .home
-    }
+    }.onAppear { activeSheetSource = page == .finding }
   }
   @ViewBuilder private func page(_ area: Area) -> some View {
     switch area {
@@ -314,11 +318,11 @@ struct Dock: View {
               Image(systemName: area.symbol).symbolVariant(here && area == .health ? .fill : .none)
                 .glyph(19, weight: here ? .bold : .medium)
             }
-          }.frame(width: 20, height: 20).frame(width: 62, height: 44)
+          }.frame(width: 20, height: 20).frame(width: 62, height: Measure.hit)
             .foregroundStyle(here ? .white : Ink.control)
             .background {
               if here {
-                Capsule().fill(.white.opacity(0.29)).padding(.vertical, 1)
+                Capsule().fill(Ink.selectedTab).padding(.vertical, 1)
                   .matchedGeometryEffect(id: "tab", in: group)
               }
             }.contentShape(Capsule())

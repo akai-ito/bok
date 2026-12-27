@@ -11,6 +11,7 @@ struct Usage: Decodable, Identifiable, Sendable {
     switch engine {
     case "decider": Ink.Data.decider
     case "studio": Ink.Data.studio
+    case "web": Ink.Data.web
     default: Ink.Data.hosted
     }
   }
@@ -31,7 +32,7 @@ struct UsagePage: View {
           Text("30 days").tag(30)
         }.pickerStyle(.segmented)
         if !note.isEmpty { Text(note).foregroundStyle(Ink.warning) }
-        if busy { ProgressView() }
+        if busy { WorkingLabel(title: "Loading usage") }
         if !busy && rows.isEmpty && note.isEmpty {
           ContentUnavailableView("No activity yet", systemImage: "chart.bar")
         }
@@ -39,7 +40,7 @@ struct UsagePage: View {
           let count = rows.reduce(0) { $0 + $1.calls }
           VStack(alignment: .leading, spacing: 12) {
             Text("Model calls").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-            Text(count.formatted()).font(.system(size: 42, weight: .medium, design: .rounded))
+            Text(count.formatted()).font(.largeTitle.weight(.medium))
               .monospacedDigit()
             GeometryReader { g in
               HStack(spacing: 0) {
@@ -53,7 +54,8 @@ struct UsagePage: View {
             VStack(alignment: .leading, spacing: 14) {
               HStack {
                 Circle().fill(r.color).frame(width: 8, height: 8)
-                Text(r.engine.capitalized).font(TypeStyle.headline)
+                Text(r.engine == "web" ? "Codex with web search" : r.engine.capitalized).font(
+                  TypeStyle.headline)
                 Spacer()
                 Text("\(r.calls.formatted()) calls").foregroundStyle(.secondary)
               }
@@ -64,7 +66,7 @@ struct UsagePage: View {
                   number("Cached", r.cached.formatted())
                 }
                 GridRow {
-                  number("First text", seconds(r.first))
+                  number("First result", seconds(r.first))
                   number("Total avg.", seconds(r.seconds))
                   number("Errors", String(r.errors))
                 }
@@ -95,8 +97,9 @@ struct UsagePage: View {
   }
   func load() async {
     busy = true
+    rows = []
     note = ""
-    defer { busy = false }
+    defer { if !Task.isCancelled { busy = false } }
     guard let c = model.connection else {
       note = "Connect a server in Settings."
       return

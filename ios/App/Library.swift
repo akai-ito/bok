@@ -38,7 +38,7 @@ struct Sidebar: View {
               Task { await m.refresh() }
             }.frame(minHeight: Measure.hit)
           } else if m.lastRefresh == .distantPast {
-            ProgressView("Loading chats…").controlSize(.small)
+            WorkingLabel(title: "Loading chats")
           } else {
             Text("No recent chats.").foregroundStyle(Ink.secondary)
           }
@@ -103,9 +103,22 @@ struct Sidebar: View {
 
 struct Tools: View {
   @Environment(Session.self) private var m
+  #if DEBUG
+    @State private var lab = false
+  #endif
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
+        #if DEBUG
+          Button {
+            lab = true
+          } label: {
+            row("Design Lab", "swatchpalette", Ink.primary)
+          }.buttonStyle(.plain).accessibilityLabel("Design Lab").tile()
+            .fullScreenCover(isPresented: $lab) {
+              Specimens(embedded: true).preferredColorScheme(.dark)
+            }
+        #endif
         VStack(spacing: 0) {
           entry(.train, "sparkles", Ink.accent)
           separator
@@ -135,18 +148,21 @@ struct Tools: View {
     Button {
       m.sheet = page
     } label: {
-      HStack(spacing: 14) {
-        Image(systemName: symbol).glyph(18).foregroundStyle(tint).frame(width: 24)
-        Text(page.title).font(TypeStyle.label).tracking(-0.2)
-        Spacer(minLength: 0)
-        if count > 0 {
-          Text("\(count)").monospacedDigit().foregroundStyle(Ink.accent)
-        }
-        Image(systemName: "chevron.right").glyph(12).foregroundStyle(Ink.secondary)
-      }.multilineTextAlignment(.leading).padding(.horizontal, 18).padding(.vertical, 8)
-        .frame(minHeight: 56).contentShape(Rectangle())
+      row(page.title, symbol, tint, count: count)
     }.buttonStyle(.plain).accessibilityLabel(page.title)
       .accessibilityValue(count > 0 ? "\(count) to review" : "")
+  }
+  private func row(_ title: String, _ symbol: String, _ tint: Color, count: Int = 0) -> some View {
+    HStack(spacing: 14) {
+      Image(systemName: symbol).glyph(18).foregroundStyle(tint).frame(width: 24)
+      Text(title).font(TypeStyle.label).tracking(-0.2)
+      Spacer(minLength: 0)
+      if count > 0 {
+        Text("\(count)").monospacedDigit().foregroundStyle(Ink.accent)
+      }
+      Image(systemName: "chevron.right").glyph(12).foregroundStyle(Ink.secondary)
+    }.multilineTextAlignment(.leading).padding(.horizontal, 18).padding(.vertical, 8)
+      .frame(minHeight: 56).contentShape(Rectangle())
   }
 }
 
@@ -169,6 +185,8 @@ struct Destination: View {
           } else {
             IndexPage(page: page)
           }
+        case .passage:
+          ScrollView { DailyPassage().padding(Measure.gutter) }.frame(maxWidth: .infinity)
         case .words: Practice()
         default: IndexPage(page: page)
         }
@@ -270,21 +288,10 @@ struct IndexPage: View {
         }
       } else {
         if page == .search {
-          ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-              ForEach(sources, id: \.0) { value, name in
-                Button {
-                  scope = value
-                } label: {
-                  ScopeLabel(title: name, selected: scope == value)
-                }.buttonStyle(.plain).accessibilityIdentifier("Scope " + name)
-                  .accessibilityAddTraits(scope == value ? .isSelected : [])
-              }
-            }
-          }.scrollIndicators(.hidden).listRowSeparator(.hidden)
+          ScopeStrip(values: sources, selection: $scope)
+            .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 0))
-            .listRowBackground(Color.black)
-            .sensoryFeedback(Feedback.selection, trigger: scope)
+            .listRowBackground(Ink.canvas)
         }
         if let problem {
           VStack(alignment: .leading, spacing: 8) {
@@ -307,10 +314,7 @@ struct IndexPage: View {
           }
         }
         if loading || requested != requestKey {
-          HStack(spacing: 12) {
-            ProgressView().controlSize(.small)
-            Text(term.isEmpty ? "Loading…" : "Searching…").foregroundStyle(Ink.secondary)
-          }.font(.callout).listRowSeparator(.hidden)
+          WorkingLabel(title: term.isEmpty ? "Loading" : "Searching").listRowSeparator(.hidden)
         } else if let nextOffset, problem == nil {
           Button("Show more") { Task { await load(offset: nextOffset) } }
             .frame(maxWidth: .infinity, minHeight: Measure.hit)
@@ -339,9 +343,6 @@ struct IndexPage: View {
       if page == .search && !loaded && m.connection != nil { searchFocused = true }
       if !term.isEmpty {
         do { try await Task.sleep(for: .milliseconds(170)) } catch { return }
-      }
-      if page == .draft && term.isEmpty && !m.drafts.isEmpty {
-        replace(Array(m.drafts.prefix(batch)))
       }
       await load(offset: 0)
     }
@@ -438,7 +439,7 @@ struct IndexPage: View {
       loaded = true
     } catch {
       if key == requestID && !Task.isCancelled && requestKey == queryKey {
-        if queryKey != requested { replace([]) }
+        if offset == 0 || queryKey != requested { replace([]) }
         requested = queryKey
         problem = error.localizedDescription
       }
@@ -480,7 +481,18 @@ struct ItemPage: View {
   @Environment(Session.self) private var m
   @Environment(\.dismiss) private var dismiss
   let item: Item
-  var onUpdate: ((Item?) -> Void)? = nil
+  let onUpdate: ((Item?) -> Void)?
+  @State private var queued: Bool
+  private static func archiveKey(_ id: String) -> String { "mail.pendingArchive." + id }
+
+  init(item: Item, onUpdate: ((Item?) -> Void)? = nil) {
+    self.item = item
+    self.onUpdate = onUpdate
+    _queued = State(
+      initialValue: item.kind == "draft"
+        && UserDefaults.standard.bool(forKey: Self.archiveKey(item.id)))
+  }
+
   @State private var savedBody: String?
   @State private var original: Item?
   @State private var originalProblem: String?
@@ -513,8 +525,25 @@ struct ItemPage: View {
         if let reason = item.meta?.reason, !reason.isEmpty {
           Text(reason).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
         }
-        if draft {
-          NativeLinks(item: item, edited: edited).disabled(saving || removing)
+        if draft && queued {
+          Label("Already queued in Mail.", systemImage: "envelope.badge")
+          Button(saving ? "Archiving…" : "Retry archive") {
+            Task { await archive() }
+          }.buttonStyle(.glass).disabled(saving)
+        } else if draft {
+          NativeLinks(
+            item: item, edited: edited,
+            saveBeforeReview: {
+              if changed { await save() }
+              return !changed && !removing && !queued
+            },
+            onQueued: {
+              UserDefaults.standard.set(true, forKey: Self.archiveKey(item.id))
+              queued = true
+              DraftReminder.remove(item.id)
+              Task { await archive() }
+            }
+          ).disabled(saving || removing)
           draftEditor
         } else {
           reading
@@ -533,7 +562,7 @@ struct ItemPage: View {
           }
         }
         if let problem { Text(problem).foregroundStyle(Ink.warning).font(TypeStyle.caption) }
-        if draft || item.kind == "saved" {
+        if (draft && !queued) || item.kind == "saved" {
           Divider()
           Button(removing ? "Removing…" : removeTitle, role: .destructive) { confirming = true }
             .tint(Ink.danger)
@@ -620,7 +649,7 @@ struct ItemPage: View {
         } else if let originalProblem {
           Text(originalProblem).font(TypeStyle.caption).foregroundStyle(Ink.warning)
         } else {
-          ProgressView()
+          WorkingLabel(title: "Loading original")
         }
       }.task(id: showOriginal) {
         guard showOriginal, original == nil, let c = m.connection else { return }
@@ -634,7 +663,7 @@ struct ItemPage: View {
       "Reply", text: Binding(get: { edited }, set: { m.localEdits[item.id] = $0 }),
       axis: .vertical
     ).lineLimit(6...22).padding().tile()
-      .disabled(removing)
+      .disabled(removing || saving)
     HStack(spacing: 16) {
       Button(saving ? "Saving…" : savedBody != nil && !changed ? "Saved" : "Save changes") {
         Task { await save() }
@@ -668,27 +697,116 @@ struct ItemPage: View {
     } catch { problem = error.localizedDescription }
   }
 
+  // Retry only the acknowledgement. A queued message must never reopen the composer.
+  private func archive() async {
+    guard queued, !saving else { return }
+    guard let c = m.connection else {
+      problem = "Reconnect the server to archive this draft."
+      return
+    }
+    saving = true
+    defer { saving = false }
+    problem = nil
+    do {
+      let archived: Item = try await c.fetch("drafts/" + item.id + "/queued", method: "POST")
+      guard m.connection?.address == c.address, m.connection?.token == c.token else { return }
+      guard archived.id == item.id, archived.kind == "queued" else {
+        throw Failure("The server didn’t confirm the archive.")
+      }
+      finishRemoval()
+      UserDefaults.standard.removeObject(forKey: Self.archiveKey(item.id))
+    } catch { problem = "Couldn’t archive this draft. " + error.localizedDescription }
+  }
+
   private func remove() async {
-    guard let c = m.connection, !removing, !saving else { return }
+    guard let c = m.connection, !removing, !saving, !queued else { return }
     removing = true
     defer { removing = false }
     problem = nil
     do {
       try await c.dismiss(item)
       guard m.connection?.address == c.address, m.connection?.token == c.token else { return }
-      m.localEdits.removeValue(forKey: item.id)
-      if draft {
-        DraftReminder.remove(item.id)
-        m.drafts.removeAll { $0.id == item.id }
-      }
-      if let onUpdate {
-        dismiss()
-        onUpdate(nil)
-      } else if m.editing?.id == item.id {
-        m.sheet = nil
-      }
+      finishRemoval()
       if !draft, item.meta?.origin != nil { Task { await m.refresh() } }
     } catch { problem = error.localizedDescription }
+  }
+
+  private func finishRemoval() {
+    m.localEdits.removeValue(forKey: item.id)
+    if draft {
+      DraftReminder.remove(item.id)
+      m.drafts.removeAll { $0.id == item.id }
+    }
+    if let onUpdate {
+      dismiss()
+      onUpdate(nil)
+    } else if m.editing?.id == item.id {
+      m.sheet = nil
+    }
+  }
+}
+
+private struct ModelDefaults: View {
+  @Environment(Session.self) private var m
+  @State private var saving = false
+  @State private var issue: String?
+  private let tasks = [
+    ("chat", "Chat"), ("mail", "Mail drafts"), ("discovery", "Discovery"),
+  ]
+
+  var body: some View {
+    Form {
+      Section {
+        if let catalogue = m.catalogue {
+          ForEach(tasks, id: \.0) { key, title in
+            Picker(
+              title,
+              selection: Binding(
+                get: { catalogue.defaults[key] ?? "" },
+                set: { id in
+                  guard !saving, id != catalogue.defaults[key] else { return }
+                  saving = true
+                  Task { await save(key, id) }
+                })
+            ) {
+              if catalogue.lookup(catalogue.defaults[key]) == nil {
+                Text("Unavailable").tag(catalogue.defaults[key] ?? "")
+              }
+              ForEach(catalogue.models) { model in Text(model.name).tag(model.id) }
+            }.disabled(saving)
+          }
+        } else if m.catalogueProblem == nil {
+          WorkingLabel(title: "Loading models")
+        }
+        if let message = issue ?? m.catalogueProblem { Text(message).foregroundStyle(Ink.warning) }
+        Button("Refresh models") {
+          issue = nil
+          Task { await m.loadModels() }
+        }.disabled(saving)
+      } header: {
+        Text("Codex")
+      } footer: {
+        Text(
+          "Codex can search the web in chat. Mail drafts use the email itself. Choose a different model or effort in the composer for one answer."
+        )
+      }
+    }.scrollContentBackground(.hidden).background(Ink.canvas).navigationTitle("Model defaults")
+  }
+
+  private func save(_ key: String, _ id: String) async {
+    defer { saving = false }
+    guard let c = m.connection else {
+      issue = "Server disconnected."
+      return
+    }
+    issue = nil
+    do {
+      let body = try JSONEncoder().encode(["model": id])
+      let result: ModelCatalogue = try await c.fetch("models/" + key, method: "PUT", json: body)
+      guard m.connection?.address == c.address, m.connection?.token == c.token else { return }
+      m.catalogue = result
+      m.catalogueProblem = nil
+    } catch { issue = error.localizedDescription }
   }
 }
 
@@ -711,7 +829,7 @@ struct SettingsView: View {
         if let c = m.connection {
           LabeledContent {
             if busy {
-              ProgressView().controlSize(.small)
+              WorkingLabel(title: "Connecting")
             } else if status != nil {
               Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(Ink.success)
             } else {
@@ -743,6 +861,9 @@ struct SettingsView: View {
         }
       }
       if let status {
+        Section("Models") {
+          NavigationLink("Model defaults") { ModelDefaults() }
+        }
         Section("Routine replies") { ReceiptsToggle() }
         Section("Sources") {
           if status.sources.isEmpty {
@@ -754,8 +875,10 @@ struct SettingsView: View {
               HStack {
                 Text(source.status)
                 Spacer()
-                if let time = LibraryGroup.date(source.last) {
-                  Text(time.formatted(.relative(presentation: .named)))
+                if let last = source.last, let time = LibraryGroup.date(last) {
+                  Text("Last sync \(time.formatted(.relative(presentation: .named)))")
+                } else {
+                  Text("Never synced")
                 }
               }.font(TypeStyle.caption).foregroundStyle(Ink.secondary)
             }.padding(.vertical, 4)
@@ -768,9 +891,12 @@ struct SettingsView: View {
             "Disconnect this iPhone?", isPresented: $disconnect, titleVisibility: .visible
           ) {
             Button("Disconnect", role: .destructive) {
-              Connection.forget()
-              m.connection = nil
-              m.resetAccount()
+              do {
+                try Connection.forget()
+                status = nil
+                m.connection = nil
+                m.resetAccount()
+              } catch { problem = error.localizedDescription }
             }
             Button("Cancel", role: .cancel) {}
           } message: {
@@ -797,7 +923,9 @@ struct SettingsView: View {
       try Task.checkCancellation()
       if save {
         try c.save()
-        if m.connection?.token != c.token || m.connection?.address != c.address { m.resetAccount() }
+        if let previous = m.connection, previous.token != c.token || previous.address != c.address {
+          m.resetAccount()
+        }
         m.connection = c
         key = ""
         changing = false
@@ -813,6 +941,7 @@ struct SettingsView: View {
 }
 
 struct Practice: View {
+  @Environment(\.reducedMotion) private var reduce
   @AppStorage("practice") private var terms = ""
   @State private var term = ""
   @State private var index = 0
@@ -822,10 +951,12 @@ struct Practice: View {
       Spacer()
       if !words.isEmpty {
         Text(words[index % words.count]).font(.largeTitle.weight(.medium)).contentTransition(
-          .numericText())
+          reduce ? .identity : .opacity)
         Text("Use it in a sentence.").foregroundStyle(.secondary)
         if words.count > 1 {
-          Button("Next word") { withAnimation { index += 1 } }.buttonStyle(.glass)
+          Button("Next word") { withAnimation(Rhythm.tap(reduce)) { index += 1 } }.buttonStyle(
+            .glass
+          ).sensoryFeedback(Feedback.selection, trigger: index)
         }
       } else {
         Text("Which word keeps slipping away?").font(.title2)

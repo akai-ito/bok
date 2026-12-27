@@ -12,11 +12,14 @@ struct Training: View {
   }
   @State private var sets: [Entry] = []
   @State private var lastSet = Date()
+  @State private var recorded = 0
   @AppStorage("training.inprogress") private var pending = Data()
   struct Progress: Codable {
     let started, day, last: Date
     let sets: [Entry]
     let rounds: Int
+    var server: String?
+    var id: UUID?
   }
   @State private var name = ""
   @State private var amount = "10"
@@ -25,14 +28,17 @@ struct Training: View {
   @State private var note = ""
   @State private var saving = false
   @State private var started = Date()
+  @State private var sessionID = UUID()
   @State private var rounds = 1
+  @State private var blocked: String?
   private enum Field: Hashable { case name, amount, weight }
   @FocusState private var typing: Field?
 
   private var exercise: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var kg: Double? { Double(weight.replacingOccurrences(of: ",", with: ".")) }
   private var valid: Bool {
-    guard (1...100).contains(exercise.count), let n = Int(amount), (1...10000).contains(n),
+    guard (1...100).contains(exercise.unicodeScalars.count), let n = Int(amount),
+      (1...10000).contains(n),
       (sets.count + 1) * rounds <= 1000
     else { return false }
     return weight.isEmpty || (kg.map { $0.isFinite && (0...5000).contains($0) } ?? false)
@@ -55,117 +61,133 @@ struct Training: View {
     typing = nil
     note = ""
     lastSet = .now
+    recorded += 1
     sets.append(Entry(exercise: exercise, amount: Double(n), unit: unit, weight: kg))
   }
 
   var body: some View {
     @Bindable var m = m
     Form {
-      DatePicker("Training", selection: $m.trainingDate, displayedComponents: .date)
-      Section {
-        HStack {
-          TextField("Exercise name", text: $name).focused($typing, equals: .name).submitLabel(.done)
-          if !sets.isEmpty {
-            Menu {
-              ForEach(Array(Set(sets.map(\.exercise))).sorted(), id: \.self) { movement in
-                Button(movement) {
-                  if let item = sets.last(where: { $0.exercise == movement }) { choose(item) }
-                }
-              }
-              Button("New exercise", systemImage: "plus") {
-                clearExercise()
-                typing = .name
-              }
-            } label: {
-              Image(systemName: "chevron.up.chevron.down").glyph(14).frame(
-                width: Measure.hit, height: Measure.hit)
-            }.accessibilityLabel("Exercises in this session")
-          }
-        }
-        Picker("Unit", selection: $unit) {
-          Text("Reps").tag("reps")
-          Text("Seconds").tag("sec")
-          Text("Metres").tag("m")
-        }.pickerStyle(.segmented)
-        HStack {
-          TextField("Amount", text: $amount).keyboardType(.numberPad)
-            .font(.title2.monospacedDigit()).focused($typing, equals: .amount).frame(
-              minWidth: 52, maxWidth: 90)
-          Text(unit).foregroundStyle(.secondary)
-          Spacer()
-          Stepper(
-            "Adjust amount",
-            value: Binding(
-              get: { min(10000, max(1, Int(amount) ?? 1)) },
-              set: {
-                amount = String($0)
-                typing = nil
-              }
-            ), in: 1...10000
-          ).labelsHidden().fixedSize()
-        }
-        TextField("Weight, kg (optional)", text: $weight).keyboardType(.decimalPad).focused(
-          $typing, equals: .weight)
-        Button(action: record) {
-          Label("Log set", systemImage: "plus").font(TypeStyle.label)
-            .frame(maxWidth: .infinity, minHeight: 36)
-        }.accessibilityLabel("Log set").disabled(!valid)
-      }
-      if !sets.isEmpty {
+      if let blocked {
+        Text(blocked).foregroundStyle(Ink.warning)
+      } else {
+        DatePicker("Training", selection: $m.trainingDate, displayedComponents: .date)
         Section {
-          ForEach(sets) { entry in
-            HStack {
-              Text(entry.exercise)
-              Spacer()
-              let load = entry.weight.map { " · " + $0.formatted() + " kg" } ?? ""
-              Text("\(Int(entry.amount)) \(entry.unit)" + load).monospacedDigit().foregroundStyle(
-                Ink.accent)
+          HStack {
+            TextField("Exercise name", text: $name).focused($typing, equals: .name).submitLabel(
+              .done)
+            if !sets.isEmpty {
+              Menu {
+                ForEach(Array(Set(sets.map(\.exercise))).sorted(), id: \.self) { movement in
+                  Button(movement) {
+                    if let item = sets.last(where: { $0.exercise == movement }) { choose(item) }
+                  }
+                }
+                Button("New exercise", systemImage: "plus") {
+                  clearExercise()
+                  typing = .name
+                }
+              } label: {
+                Image(systemName: "chevron.up.chevron.down").glyph(14).frame(
+                  width: Measure.hit, height: Measure.hit)
+              }.accessibilityLabel("Exercises in this session")
             }
           }
-          .onDelete { sets.remove(atOffsets: $0) }
-          Stepper(
-            rounds == 1 ? "1 round" : "\(rounds) rounds",
-            value: $rounds, in: 1...max(1, min(30, 1000 / max(1, sets.count))))
-        } header: {
-          let n = sets.count * rounds
-          Text(n == 1 ? "1 set logged" : "\(n) sets logged")
-        } footer: {
-          if rounds > 1 { Text("Each round repeats every exercise above.") }
+          Picker("Unit", selection: $unit) {
+            Text("Reps").tag("reps")
+            Text("Seconds").tag("sec")
+            Text("Metres").tag("m")
+          }.pickerStyle(.segmented)
+          HStack {
+            TextField("Amount", text: $amount).keyboardType(.numberPad)
+              .font(.title2.monospacedDigit()).focused($typing, equals: .amount).frame(
+                minWidth: 52, maxWidth: 90)
+            Text(unit).foregroundStyle(.secondary)
+            Spacer()
+            Stepper(
+              "Adjust amount",
+              value: Binding(
+                get: { min(10000, max(1, Int(amount) ?? 1)) },
+                set: {
+                  amount = String($0)
+                  typing = nil
+                }
+              ), in: 1...10000
+            ).labelsHidden().fixedSize()
+          }
+          TextField("Weight, kg (optional)", text: $weight).keyboardType(.decimalPad).focused(
+            $typing, equals: .weight)
+          Button(action: record) {
+            Label("Log set", systemImage: "plus").font(TypeStyle.label)
+              .frame(maxWidth: .infinity, minHeight: 36)
+          }.accessibilityLabel("Log set").disabled(!valid)
         }
-        Button("Save training") { Task { await save() } }
-        Button("Discard session", role: .destructive) {
-          reset()
-          clearExercise()
-          note = ""
+        if !sets.isEmpty {
+          Section {
+            ForEach(sets) { entry in
+              HStack {
+                Text(entry.exercise)
+                Spacer()
+                let load = entry.weight.map { " · " + $0.formatted() + " kg" } ?? ""
+                Text("\(Int(entry.amount)) \(entry.unit)" + load).monospacedDigit().foregroundStyle(
+                  Ink.accent)
+              }
+            }
+            .onDelete { sets.remove(atOffsets: $0) }
+            Stepper(
+              rounds == 1 ? "1 round" : "\(rounds) rounds",
+              value: $rounds, in: 1...max(1, min(30, 1000 / max(1, sets.count))))
+          } header: {
+            let n = sets.count * rounds
+            Text(n == 1 ? "1 set logged" : "\(n) sets logged")
+          } footer: {
+            if rounds > 1 { Text("Each round repeats every exercise above.") }
+          }
+          Button("Save training") { Task { await save() } }
+          Button("Discard session", role: .destructive) {
+            reset()
+            clearExercise()
+            note = ""
+          }
         }
+        Text(note.isEmpty ? "Close to resume later. Your Watch workout stays separate." : note)
+          .font(TypeStyle.caption).foregroundStyle(.secondary)
       }
-      Text(note.isEmpty ? "Close to resume later. Your Watch workout stays separate." : note)
-        .font(TypeStyle.caption).foregroundStyle(.secondary)
     }.disabled(saving).interactiveDismissDisabled(saving).scrollContentBackground(.hidden)
       .scrollDismissesKeyboard(.interactively)
-      .sensoryFeedback(Feedback.record, trigger: sets.count)
+      .sensoryFeedback(Feedback.record, trigger: recorded)
       .onAppear {
-        if let old = try? JSONDecoder().decode(Progress.self, from: pending) {
+        guard !pending.isEmpty else { return }
+        do {
+          let old = try JSONDecoder().decode(Progress.self, from: pending)
+          if let server = old.server, server != m.connection?.address {
+            blocked = "Reconnect to the server where you started this session to resume it."
+            return
+          }
+          sessionID = old.id ?? sessionID
           sets = old.sets
           started = old.started
           rounds = old.rounds
           lastSet = old.last
           m.trainingDate = old.day
           if let last = old.sets.last { choose(last) }
-        }
+        } catch { blocked = "The unfinished session couldn’t be read. It has been left in place." }
       }
       .onChange(of: sets) { _, _ in persist() }
       .onChange(of: rounds) { _, _ in persist() }
       .onChange(of: m.trainingDate) { _, _ in persist() }
   }
   func persist() {
+    guard blocked == nil else { return }
     guard !sets.isEmpty else {
       reset()
       return
     }
     do {
       pending = try JSONEncoder().encode(
-        Progress(started: started, day: m.trainingDate, last: lastSet, sets: sets, rounds: rounds))
+        Progress(
+          started: started, day: m.trainingDate, last: lastSet, sets: sets, rounds: rounds,
+          server: m.connection?.address, id: sessionID))
       guard Calendar.current.isDateInToday(m.trainingDate),
         ActivityAuthorizationInfo().areActivitiesEnabled
       else {
@@ -200,6 +222,7 @@ struct Training: View {
     sets = []
     rounds = 1
     started = Date()
+    sessionID = UUID()
     finishLive()
   }
   func save() async {
@@ -207,12 +230,13 @@ struct Training: View {
       note = "Connect your server first."
       return
     }
-    guard !saving else { return }
+    guard !saving, blocked == nil, !sets.isEmpty else { return }
     let snapshot = pending
     saving = true
     defer { saving = false }
     do {
       struct Payload: Encodable {
+        let id: UUID
         let name: String
         let day: String
         let duration: Double
@@ -220,8 +244,8 @@ struct Training: View {
       }
       let data = try JSONEncoder().encode(
         Payload(
-          name: "Strength", day: m.trainingDate.dayID,
-          duration: max(0, lastSet.timeIntervalSince(started)),
+          id: sessionID, name: "Strength", day: m.trainingDate.dayID,
+          duration: max(0, lastSet.timeIntervalSince(started).rounded()),
           sets: Array(repeating: sets, count: rounds).flatMap { $0 }))
       let _: Item = try await c.fetch("workouts", method: "POST", json: data)
       m.dailyRefresh += 1
@@ -233,8 +257,6 @@ struct Training: View {
   }
 }
 
-private let planGold = Ink.Data.plans
-private let sleepPurple = Ink.Data.sleep
 private enum Layer: String, CaseIterable {
   case plans = "Plans"
   case activity = "Activity"
@@ -250,8 +272,8 @@ private enum Layer: String, CaseIterable {
 
 private func activityStyle(_ name: String) -> (symbol: String, color: Color) {
   switch name {
-  case "Strength": ("dumbbell", sleepPurple)
-  case "Yoga": ("figure.yoga", planGold)
+  case "Strength": ("dumbbell", Ink.Data.strength)
+  case "Yoga": ("figure.yoga", Ink.Data.yoga)
   case "Walking": ("figure.walk", Ink.Data.walking)
   case "Hiking": ("figure.hiking", Ink.Data.walking)
   case "Swimming": ("figure.pool.swim", Ink.Data.water)
@@ -317,13 +339,13 @@ struct CalendarPage: View {
             ScrollView(.horizontal) { switches }.scrollIndicators(.hidden)
           }
           grid
-          if !serverNote.isEmpty {
+          if !serverNote.isEmpty && !layers.isDisjoint(with: [.plans, .activity]) {
             Text(serverNote).font(TypeStyle.caption).foregroundStyle(Ink.warning)
           }
           if !healthNote.isEmpty {
             Text(healthNote).font(TypeStyle.caption).foregroundStyle(Ink.warning)
           }
-          if reading || loading { ProgressView().frame(maxWidth: .infinity) }
+          if reading || loading { WorkingLabel(title: "Loading month").frame(maxWidth: .infinity) }
           if let selected {
             dayDetails(selected)
           } else {
@@ -385,7 +407,11 @@ struct CalendarPage: View {
       index = next
       loaded = request
     } catch {
-      if !Task.isCancelled && request == key { serverNote = error.localizedDescription }
+      if !Task.isCancelled && request == key {
+        index = CalendarIndex()
+        loaded = nil
+        serverNote = error.localizedDescription
+      }
     }
   }
 
@@ -404,7 +430,10 @@ struct CalendarPage: View {
       guard !Task.isCancelled, date == localMonth else { return }
       device = next
     } catch {
-      if !Task.isCancelled && date == localMonth { healthNote = error.localizedDescription }
+      if !Task.isCancelled && date == localMonth {
+        device = HealthIndex()
+        healthNote = error.localizedDescription
+      }
     }
   }
 
@@ -470,18 +499,14 @@ struct CalendarPage: View {
               if on { layers.remove(layer) } else { layers.insert(layer) }
             }
           } label: {
-            HStack(spacing: 5) {
-              Image(systemName: on ? "checkmark" : layer.symbol).glyph(12).frame(width: 14)
-              Text(layer.rawValue).font(.subheadline.weight(.medium))
-            }.padding(.horizontal, 12).frame(height: 35)
-              .foregroundStyle(on ? .black : Ink.secondary)
-              .background(on ? Color.white : Color.white.opacity(0.09), in: Capsule()).frame(
-                minHeight: Measure.hit)
-          }.accessibilityLabel("Show " + layer.rawValue.lowercased()).accessibilityAddTraits(
-            on ? .isSelected : [])
+            ScopeLabel(title: layer.rawValue, selected: on, symbol: layer.symbol)
+          }.buttonStyle(.plain).accessibilityLabel("Show " + layer.rawValue.lowercased())
+            .accessibilityAddTraits(
+              on ? .isSelected : [])
         }
       }
     }.fixedSize(horizontal: true, vertical: false)
+      .sensoryFeedback(Feedback.selection, trigger: layers)
   }
 
   private var grid: some View {
@@ -492,7 +517,7 @@ struct CalendarPage: View {
       ForEach(month.weekdays, id: \.self) { weekday in
         Text(weekday).font(.caption).foregroundStyle(.secondary)
       }
-      ForEach(-month.leading..<0, id: \.self) { _ in Color.clear.frame(height: 44) }
+      ForEach(-month.leading..<0, id: \.self) { _ in Color.clear.frame(height: Measure.hit) }
       ForEach(days.indices, id: \.self) { number in
         dateCell(days[number], number: number + 1)
       }
@@ -548,10 +573,8 @@ struct CalendarPage: View {
       Button("Month") { select(nil) }.font(TypeStyle.detail).foregroundStyle(Ink.secondary).frame(
         minHeight: Measure.hit)
     }
-    if layers.contains(.sleep) {
-      summary(
-        "Sleep the night before", "moon.fill", sleepPurple,
-        device.nights[day].map(durationText) ?? "No record")
+    if layers.contains(.sleep), let night = device.nights[day] {
+      summary("Sleep the night before", "moon.fill", Ink.Data.sleep, durationText(night))
     }
     ForEach(events) { entry in PlanRow(entry: entry, showDate: false) }
     ForEach(workouts) { workout in
@@ -599,13 +622,11 @@ struct CalendarPage: View {
         }
       }
     }
-    if sleep {
+    if sleep && !device.nights.isEmpty {
       let count = device.nights.count
-      if count > 0 {
-        summary(
-          "Average sleep · \(count) nights", "moon.fill", sleepPurple,
-          durationText(device.nights.values.reduce(0, +) / count))
-      }
+      summary(
+        "Average sleep · \(count) nights", "moon.fill", Ink.Data.sleep,
+        durationText(device.nights.values.reduce(0, +) / count))
       Text("Sleep bars show time asleep before each day. Missing nights are excluded.")
         .font(TypeStyle.caption).foregroundStyle(.secondary)
     }
@@ -624,9 +645,7 @@ struct CalendarPage: View {
     if !loading && !reading && serverNote.isEmpty && healthNote.isEmpty {
       if layers.isEmpty {
         Text("Choose a layer to see its dates.")
-      } else if m.connection == nil && !useHealth {
-        Text("Connect a server in Settings to see plans and logged sets.")
-      } else {
+      } else if layers != [.sleep] {
         Text(selected == nil ? "No entries this month." : "No entries on this day.")
       }
     }
@@ -656,7 +675,7 @@ private struct PlanRow: View {
   private var detail: some View {
     HStack(spacing: 13) {
       Image(systemName: entry.tentative ? "circle.dashed" : "calendar")
-        .glyph(18).foregroundStyle(planGold).frame(width: 22)
+        .glyph(18).foregroundStyle(Ink.Data.plans).frame(width: 22)
       VStack(alignment: .leading, spacing: 4) {
         Text(entry.item.title).font(TypeStyle.label)
         let prefix = showDate ? entry.start.formatted(.dateTime.day().month()) + " · " : ""
@@ -668,7 +687,7 @@ private struct PlanRow: View {
         if let change = entry.item.meta?.change {
           Label(change, systemImage: "calendar.badge.clock").font(TypeStyle.caption)
             .foregroundStyle(
-              planGold)
+              Ink.Data.plans)
         }
       }
       Spacer()
@@ -700,7 +719,8 @@ private struct ExerciseTrend: View {
             HStack {
               Text(day.formatted(.dateTime.day().month())).frame(minWidth: 60, alignment: .leading)
               GeometryReader { geo in
-                Capsule().fill(sleepPurple).frame(width: geo.size.width * value / max(peak, 0.001))
+                Capsule().fill(Ink.Data.strength).frame(
+                  width: geo.size.width * value / max(peak, 0.001))
               }.frame(height: 7)
               Text(value.formatted() + " " + measure.unit).monospacedDigit()
             }.font(TypeStyle.detail).frame(minHeight: Measure.hit).contentShape(Rectangle())
@@ -709,7 +729,7 @@ private struct ExerciseTrend: View {
       }
     } label: {
       HStack(spacing: 12) {
-        Image(systemName: "dumbbell").glyph(17).foregroundStyle(sleepPurple).frame(width: 24)
+        Image(systemName: "dumbbell").glyph(17).foregroundStyle(Ink.Data.strength).frame(width: 24)
         Text(measure.name)
         Spacer()
         let n = days.values.reduce(0) { $0 + $1.count }
@@ -726,8 +746,8 @@ private struct DayMarker: View {
   let night: Int?
 
   var body: some View {
-    let fill = sports.first.map { activityStyle($0).color } ?? Color.white.opacity(0.07)
-    let text = sports.isEmpty ? (event || picked ? Color.white : Ink.secondary) : Color.black
+    let fill = sports.first.map { activityStyle($0).color } ?? Ink.quietControl
+    let text = sports.isEmpty ? (event || picked ? Ink.primary : Ink.secondary) : Ink.canvas
     ZStack {
       Circle().fill(fill).frame(width: 33, height: 33)
       if let other = sports.first(where: { $0 != sports.first }) {
@@ -736,13 +756,13 @@ private struct DayMarker: View {
       }
       if event {
         let stroke = StrokeStyle(lineWidth: 1.7, dash: confirmed ? [] : [3, 3])
-        Circle().stroke(planGold, style: stroke).frame(width: 34, height: 34)
+        Circle().stroke(Ink.Data.plans, style: stroke).frame(width: 34, height: 34)
       }
       if picked { Circle().stroke(.white, lineWidth: 1.5).frame(width: 39, height: 39) }
       Text(String(number)).font(.system(size: 15, weight: .medium))
         .foregroundStyle(text).underline(today)
       if let night {
-        Capsule().fill(sleepPurple).frame(width: min(31, CGFloat(night) / 18), height: 3).offset(
+        Capsule().fill(Ink.Data.sleep).frame(width: min(31, CGFloat(night) / 18), height: 3).offset(
           y: 22)
       }
     }.frame(maxWidth: .infinity, minHeight: Measure.hit).contentShape(Rectangle())

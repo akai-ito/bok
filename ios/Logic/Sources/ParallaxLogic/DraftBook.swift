@@ -7,6 +7,8 @@ public struct MessageDraft<Source: Sendable>: Sendable {
   public fileprivate(set) var attachment: Source?
   public fileprivate(set) var isReply = false
   public fileprivate(set) var temporary = false
+  public fileprivate(set) var model: String?
+  public fileprivate(set) var effort: String?
   public var replyTo: Source? { isReply ? attachment : nil }
   public var isEmpty: Bool { text.isEmpty && attachment == nil }
   public var question: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -32,6 +34,17 @@ public struct DraftBook<Source: Sendable>: Sendable {
   public init() {}
   public var current: Draft { page.draft }
   public var suggestionID: String? { page.proposal?.id }
+  public var model: String? {
+    get { current.model }
+    set {
+      if current.model != newValue { page.draft.effort = nil }
+      page.draft.model = newValue
+    }
+  }
+  public var effort: String? {
+    get { current.effort }
+    set { page.draft.effort = newValue }
+  }
   public var text: String {
     get { page.draft.text }
     set { page.draft.text = newValue }
@@ -51,7 +64,8 @@ public struct DraftBook<Source: Sendable>: Sendable {
     guard !current.isReply, !text.allSatisfy(\.isWhitespace) else { return }
     let original = page.proposal?.original ?? current
     page = Page(
-      draft: .init(text: text, temporary: current.temporary),
+      draft: .init(
+        text: text, temporary: current.temporary, model: current.model, effort: current.effort),
       proposal: .init(id: id, original: original))
   }
 

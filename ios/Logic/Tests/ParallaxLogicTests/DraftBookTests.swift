@@ -119,3 +119,22 @@ func wireLimitCountsUnicodeScalars(_ unit: String) {
   book.resume(thread: "thread")
   #expect(book.text == "reply to a different thread")
 }
+
+@Test func answerChoicesStayWithUnsentAndFailedQuestions() throws {
+  var book = Book()
+  book.text = "Keep this"
+  book.model = "example"
+  book.effort = "high"
+  book.leave(thread: "one")
+  #expect(book.current.model == nil)
+  book.resume(thread: "one")
+  #expect(book.current.effort == "high")
+  let submission = book.submit()
+  let draft = try #require(submission)
+  #expect(book.model == nil && book.effort == nil)
+  book.recover(draft)
+  #expect(book.current.model == "example")
+  #expect(book.current.effort == "high")
+  book.model = "another"
+  #expect(book.effort == nil)
+}

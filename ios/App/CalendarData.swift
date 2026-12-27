@@ -190,7 +190,7 @@ actor CalendarReader {
   {
     guard let connection else {
       latest = nil
-      return CalendarIndex()
+      throw Failure("Connect a server in Settings for plans and logged sets.")
     }
     if !force, let (request, time, result) = latest, key == request, -time.timeIntervalSinceNow < 60
     {
@@ -209,6 +209,7 @@ actor CalendarReader {
     }
     loading[key] = task
     defer { loading[key] = nil }
+    latest = nil
     let result = try await task.value
     latest = (key, .now, result)
     return result

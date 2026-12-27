@@ -27,7 +27,8 @@ struct Item: Decodable, Identifiable, Sendable {
 }
 struct Status: Decodable {
   struct Source: Decodable {
-    let source, status, last: String
+    let source, status: String
+    let last: String?
     let count: Int
   }
   let version: Int
@@ -39,7 +40,7 @@ struct Failure: LocalizedError {
   init(_ message: String) { self.message = message }
   var errorDescription: String? { message }
 }
-struct Connection: Codable, Sendable {
+struct Connection: Codable, Sendable, Equatable {
   var address: String
   var token: String
 
@@ -50,14 +51,18 @@ struct Connection: Codable, Sendable {
       kSecAttrAccount as String: "owner",
     ]
   }
-  static func current() -> Connection? {
+  static func current() throws -> Connection? {
     var q = query
     q[kSecReturnData as String] = true
     var result: CFTypeRef?
-    guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
-      let data = result as? Data
-    else { return nil }
-    return try? JSONDecoder().decode(Self.self, from: data)
+    let status = SecItemCopyMatching(q as CFDictionary, &result)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess, let data = result as? Data else {
+      throw Failure("Couldn’t read the saved connection from Keychain.")
+    }
+    do { return try JSONDecoder().decode(Self.self, from: data) } catch {
+      throw Failure("The saved server connection is unreadable. Reconnect in Settings.")
+    }
   }
   func save() throws {
     var attrs: [String: Any] = [
@@ -72,7 +77,12 @@ struct Connection: Codable, Sendable {
       throw Failure("Couldn’t save the connection in Keychain.")
     }
   }
-  static func forget() { SecItemDelete(query as CFDictionary) }
+  static func forget() throws {
+    let status = SecItemDelete(query as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else {
+      throw Failure("Couldn’t remove this connection from Keychain. The iPhone is still connected.")
+    }
+  }
   private static let session = URLSession(configuration: .ephemeral)
   func request(
     _ path: String, _ method: String = "GET", _ body: Data? = nil, params: [String: String] = [:]
@@ -101,8 +111,13 @@ struct Connection: Codable, Sendable {
     case 401: throw Failure("The server didn’t accept that access key.")
     case 403: throw Failure("This source is for reading only.")
     case 404: throw Failure("This item is no longer available.")
-    case 409: throw Failure("Another request is still in progress.")
+    case 409 where r.url?.lastPathComponent == "workouts":
+      throw Failure(
+        "This session was already saved with different details. Check Health before trying again.")
+    case 409: throw Failure("The request conflicts with an existing or unfinished change.")
     case 422: throw Failure("Check the selection and the length of your entry.")
+    case 502 where r.url?.pathComponents.contains("models") == true:
+      throw Failure("The server couldn’t read the Codex account.")
     case 502: throw Failure("Research couldn’t finish. Try again in a moment.")
     default: throw Failure("Request failed (\(r.statusCode)).")
     }

@@ -181,7 +181,10 @@ struct AnswerSurface: View {
   }
   @ViewBuilder private func render(_ b: AnswerDocument.Block) -> some View {
     switch b.kind {
-    case .scene: LiveIllustration(block: b, fields: values)
+    case .scene:
+      LiveIllustration(block: b, fields: values)
+        .accessibilityElement(children: .ignore).accessibilityLabel(b.text ?? "")
+        .accessibilityAddTraits(.isImage)
     case .text: Text(b.text ?? "").foregroundStyle(Ink.secondary).lineSpacing(4)
     case .slider:
       if let id = b.id, let lo = b.min, let hi = b.max, let step = b.step {

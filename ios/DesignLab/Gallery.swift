@@ -1,15 +1,9 @@
 import ParallaxLogic
 import SwiftUI
 
-@main struct DesignLab: App {
-  var body: some Scene {
-    WindowGroup {
-      Specimens().preferredColorScheme(.dark).tint(Ink.primary)
-    }
-  }
-}
-
-private struct Specimens: View {
+struct Specimens: View {
+  var embedded = false
+  @Environment(\.dismiss) private var dismiss
   @State private var page = 0
   @State private var bigger = false
   @State private var reduced = false
@@ -29,6 +23,14 @@ private struct Specimens: View {
         } label: {
           Image(systemName: "slider.horizontal.3").glyph().roundGlass()
         }.accessibilityLabel("Appearance")
+        if embedded {
+          Button {
+            dismiss()
+          } label: {
+            Image(systemName: "xmark").glyph().roundGlass()
+          }
+          .accessibilityLabel("Close Design Lab")
+        }
       }.padding(.horizontal, Measure.gutter)
       Picker("Section", selection: $page) {
         Text("Components").tag(0)
@@ -46,8 +48,9 @@ private struct Specimens: View {
           .dynamicTypeSize(bigger ? .accessibility2 : type)
           .environment(\.previewReducedMotion, reduced || reduceMotion)
           .environment(\.previewSolid, solid || reduceTransparency)
-      }.id(page)
-    }.padding(.top, 4).background(Ink.canvas.ignoresSafeArea())
+      }.id(page).transition(.opacity)
+    }.animation(Rhythm.change(reduced || reduceMotion), value: page).padding(.top, 4).background(
+      Ink.canvas.ignoresSafeArea())
   }
 }
 
@@ -64,6 +67,7 @@ private struct Components: View {
   @State private var selected = "All"
   @State private var checked: Set<Int> = [1]
   @State private var receiving = false
+  @State private var replay = 0
   // Pause on a real partial payload so a check can be made before the next update.
   private var sample: Panel? {
     let rows = [
@@ -84,30 +88,24 @@ private struct Components: View {
       }
       VStack(alignment: .leading, spacing: 6) {
         GroupLabel("Search filters")
-        ScrollView(.horizontal) {
-          HStack(spacing: 8) {
-            ForEach(["All", "Chats", "Saved", "Mail", "Plans"], id: \.self) { value in
-              Button {
-                selected = value
-              } label: {
-                ScopeLabel(title: value, selected: value == selected)
-              }
-              .accessibilityAddTraits(selected == value ? .isSelected : [])
-            }
-          }
-        }.scrollIndicators(.hidden).sensoryFeedback(Feedback.selection, trigger: selected)
+        ScopeStrip(
+          values: ["All", "Chats", "Saved", "Mail", "Plans", "Strength training"].map { ($0, $0) },
+          selection: $selected)
       }
       VStack(alignment: .leading, spacing: 10) {
         HStack {
           GroupLabel("Interactive list")
           Spacer()
           Button(receiving ? "Finish list" : "Replay stream") {
-            if !receiving { checked.removeAll() }
+            if !receiving {
+              checked.removeAll()
+              replay += 1
+            }
             receiving.toggle()
           }.font(TypeStyle.detail).frame(minHeight: Measure.hit)
         }
         if let sample {
-          CheckableAnswer(panel: sample, streaming: receiving, checked: $checked)
+          CheckableAnswer(panel: sample, streaming: receiving, checked: $checked).id(replay)
         } else {
           Text("Invalid list example").foregroundStyle(Ink.danger)
         }
@@ -167,51 +165,143 @@ private struct Motion: View {
   @Environment(\.reducedMotion) var reduce
   @State private var open = false
   @State private var menu = false
+
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
+      EffortPreview()
       GroupLabel("Expand in place")
-      Button {
-        open.toggle()
-      } label: {
-        VStack(spacing: 9) {
+      VStack(spacing: 8) {
+        Button {
+          withAnimation(Rhythm.unfold(reduce)) { open.toggle() }
+        } label: {
           PreviewRow(title: "A walk along the ridge", detail: "Trace the climb to the summit") {
             Text("🏔️").font(.largeTitle).saturation(0.57)
           }
-          if open {
-            PreviewRow(title: "A lemon tart", detail: "Make a shopping list") {
-              Text("🍋").font(.largeTitle).saturation(0.57)
-            }
-            .transition(Rhythm.lift(reduce))
-          }
-          Image(systemName: "chevron.down").glyph(13).rotationEffect(.degrees(open ? 180 : 0))
-            .frame(width: 44, height: 44)
+        }.accessibilityLabel(open ? "Collapse" : "Expand")
+        if open {
+          PreviewRow(title: "A lemon tart", detail: "Make a shopping list") {
+            Text("🍋").font(.largeTitle).saturation(0.57)
+          }.transition(Rhythm.lift(reduce))
         }
-      }.accessibilityLabel(open ? "Collapse" : "Expand")
-        .animation(Rhythm.unfold(reduce), value: open).sensoryFeedback(
-          Feedback.selection, trigger: open)
+        Button {
+          withAnimation(Rhythm.unfold(reduce)) { open.toggle() }
+        } label: {
+          Image(systemName: "chevron.down").glyph(13)
+            .rotationEffect(.degrees(open ? 180 : 0)).transaction {
+              if reduce { $0.animation = nil }
+            }
+            .frame(maxWidth: .infinity, minHeight: Measure.hit).contentShape(Rectangle())
+        }.accessibilityLabel("Toggle suggestions")
+      }.sensoryFeedback(Feedback.layer, trigger: open)
       GroupLabel("Open a layer")
       Button {
-        menu.toggle()
+        withAnimation(Rhythm.layer(reduce)) { menu.toggle() }
       } label: {
         ZStack(alignment: .leading) {
           VStack(alignment: .leading, spacing: 8) {
             Label("Show menu", systemImage: "line.3.horizontal").font(TypeStyle.label)
             Text("The controls below stay in place.").font(TypeStyle.detail).foregroundStyle(
               Ink.secondary)
-          }.padding(18).blur(radius: menu && !reduce ? 10 : 0)
-          if menu {
-            VStack(alignment: .leading, spacing: 16) {
-              Label("Home", systemImage: "house")
-              Label("Plans", systemImage: "calendar")
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
-              .background(Ink.drawer.opacity(0.94)).transition(Rhythm.slide(reduce))
-          }
-        }.frame(maxWidth: .infinity, minHeight: 112, alignment: .leading).tile().clipShape(
-          .rect(cornerRadius: Measure.cardRadius))
-      }.accessibilityLabel("Toggle menu").accessibilityAddTraits(menu ? .isSelected : []).animation(
-        Rhythm.layer(reduce), value: menu)
+          }.padding(18).blur(radius: menu && !reduce ? 10 : 0).opacity(menu ? 0 : 1)
+          VStack(alignment: .leading, spacing: 14) {
+            Label("Home", systemImage: "house")
+            Label("Plans", systemImage: "calendar")
+          }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Ink.drawer)
+            .offset(x: menu || reduce ? 0 : -76).opacity(menu ? 1 : 0)
+        }.frame(maxWidth: .infinity, minHeight: 112, alignment: .leading).tile()
+          .clipShape(.rect(cornerRadius: Measure.cardRadius))
+      }.accessibilityLabel("Toggle menu").accessibilityValue(menu ? "Open" : "Closed")
+        .accessibilityAddTraits(menu ? .isSelected : [])
+        .sensoryFeedback(Feedback.layer, trigger: menu)
       GroupLabel("Feedback")
-      WorkingLabel(title: "Reading the article")
+      Text("Compare the taps used across the app.").font(TypeStyle.detail).foregroundStyle(
+        Ink.secondary)
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 132))], spacing: Measure.gap) {
+        FeedbackSample(title: "Check", glyph: "checkmark.circle.fill", effect: Feedback.check)
+        FeedbackSample(title: "Uncheck", glyph: "circle", effect: Feedback.release)
+        FeedbackSample(title: "Selection", glyph: "checkmark.circle", effect: Feedback.selection)
+        FeedbackSample(title: "Send", glyph: "arrow.up.circle", effect: Feedback.send)
+        FeedbackSample(title: "Log set", glyph: "dumbbell", effect: Feedback.record)
+        FeedbackSample(title: "Success", glyph: "checkmark.seal", effect: Feedback.confirm)
+      }
     }.buttonStyle(.plain)
+  }
+}
+
+private struct FeedbackSample: View {
+  let title, glyph: String
+  let effect: SensoryFeedback
+  @State private var taps = 0
+  var body: some View {
+    Button {
+      taps += 1
+    } label: {
+      Label(title, systemImage: glyph).font(TypeStyle.label)
+        .frame(maxWidth: .infinity, minHeight: Measure.hit).contentShape(Rectangle())
+    }.buttonStyle(.glass).sensoryFeedback(effect, trigger: taps)
+  }
+}
+
+/// Local tactile study. Moving the dial never changes a model request.
+private struct EffortPreview: View {
+  private static let labels = ["Low", "Medium", "High", "Extra high"]
+  @State private var level = 1
+  @GestureState private var horizontal: Bool?
+  @Environment(\.reducedMotion) private var reduce
+  private var last: Int { Self.labels.count - 1 }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Response effort").font(TypeStyle.label)
+        Spacer()
+        Text(Self.labels[level]).font(TypeStyle.detail).foregroundStyle(Ink.primary)
+          .contentTransition(.opacity)
+      }
+      GeometryReader { frame in
+        let step = max(1, (frame.size.width - 24) / CGFloat(last))
+        ZStack(alignment: .leading) {
+          ForEach(0...(last * 6), id: \.self) { i in
+            Capsule().fill(
+              i == level * 6 ? Ink.primary : i % 6 == 0 ? Ink.secondary : Ink.outline.opacity(0.55)
+            )
+            .frame(width: i % 6 == 0 ? 3 : 1.5, height: i % 6 == 0 ? 23 : 9)
+            .position(x: 12 + CGFloat(i) * step / 6, y: 24)
+          }
+          Capsule().fill(Ink.primary).frame(width: 8, height: 32)
+            .position(x: 12 + CGFloat(level) * step, y: 24)
+        }.frame(width: frame.size.width, height: 48).contentShape(Rectangle())
+          .onTapGesture { position in select(position.x, step: step) }
+          .simultaneousGesture(
+            DragGesture(minimumDistance: 5)
+              .updating($horizontal) { sample, locked, _ in
+                if locked == nil {
+                  locked = abs(sample.translation.width) > abs(sample.translation.height)
+                }
+              }
+              .onChanged { sample in
+                if horizontal == true { select(sample.location.x, step: step) }
+              })
+      }.frame(height: 48)
+      Text("Drag across the marks to try each level.").font(TypeStyle.caption).foregroundStyle(
+        Ink.secondary)
+    }.padding(Measure.content).tile()
+      .animation(Rhythm.tap(reduce), value: level)
+      .sensoryFeedback(Feedback.selection, trigger: level)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("Response effort preview")
+      .accessibilityValue(Self.labels[level])
+      .accessibilityAdjustableAction { direction in
+        switch direction {
+        case .increment: level = min(last, level + 1)
+        case .decrement: level = max(0, level - 1)
+        @unknown default: break
+        }
+      }
+  }
+  private func select(_ x: CGFloat, step: CGFloat) {
+    let index = max(0, min(last, Int(((x - 12) / step).rounded())))
+    if level != index { level = index }
   }
 }

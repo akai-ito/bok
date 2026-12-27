@@ -17,10 +17,10 @@ struct Glance: Widget {
   var body: some WidgetConfiguration {
     StaticConfiguration(kind: "DailyLine", provider: Lines()) { entry in
       VStack(alignment: .leading, spacing: 7) {
-        Text(Daily.line(entry.date)).font(.body).minimumScaleFactor(0.7)
+        Text(Daily.line(entry.date)).font(TypeStyle.body).minimumScaleFactor(0.7)
         Text(Daily.passage(entry.date).author).font(.caption).foregroundStyle(.secondary)
-      }.containerBackground(.black, for: .widget)
-        .widgetURL(URL(string: "parallaxpersonal://home"))
+      }.containerBackground(Ink.canvas, for: .widget)
+        .widgetURL(URL(string: "parallaxpersonal://line"))
     }.configurationDisplayName("Today’s line").description("A short line for the day.")
       .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
   }
@@ -32,13 +32,13 @@ struct TrainingLive: Widget {
       HStack {
         Image(systemName: "dumbbell.fill").foregroundStyle(Ink.accent)
         VStack(alignment: .leading, spacing: 4) {
-          Text("Strength training").font(.headline)
+          Text("Strength training").font(TypeStyle.headline)
           Text("\(context.state.sets) sets logged").foregroundStyle(.secondary)
         }
         Spacer()
         Text(context.attributes.start, style: .timer).font(.title2.monospacedDigit())
           .multilineTextAlignment(.trailing)
-      }.padding(18).activityBackgroundTint(.black).foregroundStyle(.white)
+      }.padding(18).activityBackgroundTint(Ink.canvas).foregroundStyle(Ink.primary)
         .widgetURL(URL(string: "parallaxpersonal://training"))
     } dynamicIsland: { context in
       DynamicIsland {
@@ -81,7 +81,7 @@ struct ShortcutsWidget: Widget {
             }.frame(maxWidth: .infinity)
           }
         }
-      }.containerBackground(.black, for: .widget)
+      }.containerBackground(Ink.canvas, for: .widget)
     }.configurationDisplayName("Jump in").description("Open your plans, training log or drafts.")
       .supportedFamilies([.systemMedium])
   }

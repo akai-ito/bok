@@ -5,13 +5,14 @@ struct Composer: View {
 
   var body: some View {
     // Keep the editable field independent of the stream's updates to the turns array.
-    ComposerField(placeholder: m.turns.isEmpty ? "Ask anything" : "Send a message")
+    ComposerField(isHome: m.turns.isEmpty)
       .disabled(m.opening || m.openFailure != nil)
   }
 }
 
 private struct ComposerField: View {
-  let placeholder: String
+  let isHome: Bool
+  private var placeholder: String { isHome ? "Ask anything" : "Send a message" }
   @Environment(Session.self) private var m
   @Environment(\.reducedMotion) private var reduce
   @Environment(\.dynamicTypeSize) private var type
@@ -20,6 +21,7 @@ private struct ComposerField: View {
   @State private var selection: TextSelection?
   @State private var expandedEditor = false
   @State private var inspecting = false
+  @State private var choiceCount = 0
 
   private var expanded: Bool { focus || !m.input.isEmpty || m.attachment != nil }
   private var ready: Bool { m.input.contains { !$0.isWhitespace } }
@@ -93,9 +95,11 @@ private struct ComposerField: View {
         }.padding(.horizontal, 3).padding(.bottom, expanded ? 3 : 1)
       }
     }
-    .glass(expanded ? 22 : 23, rest: !expanded && m.turns.isEmpty)
+    .glass(expanded ? 22 : 23, rest: !expanded && isHome)
     .padding(.horizontal, expanded ? -4 : 4)
     .animation(reduce ? nil : Rhythm.change(false), value: expanded)
+    .sensoryFeedback(Feedback.selection, trigger: m.mode)
+    .sensoryFeedback(Feedback.selection, trigger: choiceCount)
     .onChange(of: focus) { _, value in m.composerFocused = value }
     .onChange(of: m.composerFocused, initial: true) { _, value in
       if !expandedEditor && !inspecting { focus = value }
@@ -177,33 +181,109 @@ private struct ComposerField: View {
         Image(systemName: "xmark").glyph(12, weight: .semibold).foregroundStyle(Ink.secondary)
           .frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Remove source")
-    }.background(.white.opacity(0.08), in: Capsule())
+    }.background(Ink.quietControl, in: Capsule())
   }
 
   private var modelMenu: some View {
-    @Bindable var m = m
-    let name =
-      switch m.mode {
-      case "auto": "Automatic"
-      case "web": "Codex + web"
-      case "studio": "Studio"
-      default: "Codex"
-      }
+    let title = m.selectedModel?.name ?? m.mode.name
+    let name = m.mode.name
     return Menu {
-      Picker("Answer with", selection: $m.mode) {
-        Text("Codex").tag("codex")
-        Text("Codex with web search").tag("web")
-        if m.hasStudio {
-          Text("Automatic").tag("auto")
-          Text("Studio").tag("studio")
+      if !m.mode.needsStudio && m.connection != nil {
+        if let catalogue = m.catalogue {
+          Section("Next answer") {
+            Menu {
+              Button {
+                if m.pickedModel != nil || m.pickedEffort != nil { choiceCount += 1 }
+                m.pickedModel = nil
+                m.pickedEffort = nil
+              } label: {
+                Text("Use default")
+                Text(catalogue.lookup(catalogue.defaults[m.currentPurpose])?.name ?? "Unavailable")
+                if m.pickedModel == nil { Image(systemName: "checkmark") }
+              }
+              Divider()
+              ForEach(catalogue.models) { choice in
+                Button {
+                  if m.pickedModel != choice.id {
+                    choiceCount += 1
+                    m.pickedModel = choice.id
+                    m.pickedEffort = nil
+                  }
+                } label: {
+                  Text(choice.name)
+                  if m.pickedModel == choice.id { Image(systemName: "checkmark") }
+                }
+              }
+            } label: {
+              Text("Model")
+              Text(m.selectedModel?.name ?? "Unavailable")
+            }
+            if let choice = m.selectedModel, !choice.efforts.isEmpty {
+              Menu {
+                Button {
+                  if m.pickedEffort != nil { choiceCount += 1 }
+                  m.pickedEffort = nil
+                } label: {
+                  Text("Use default")
+                  Text(effortLabel(choice.standard))
+                  if m.pickedEffort == nil { Image(systemName: "checkmark") }
+                }
+                Divider()
+                ForEach(choice.efforts, id: \.self) { effort in
+                  Button {
+                    if m.pickedEffort != effort { choiceCount += 1 }
+                    m.pickedEffort = effort
+                  } label: {
+                    Text(effortLabel(effort))
+                    if m.pickedEffort == effort { Image(systemName: "checkmark") }
+                  }
+                }
+              } label: {
+                Text("Reasoning effort")
+                Text(effortLabel(m.pickedEffort ?? choice.standard))
+              }
+            }
+          }
+        } else {
+          Button(m.catalogueProblem == nil ? "Loading models…" : "Retry loading models") {
+            Task { await m.loadModels() }
+          }
+        }
+      }
+      Section("Answer with") {
+        ForEach(AnswerMode.allCases, id: \.self) { mode in
+          let available = !mode.needsStudio || m.hasStudio
+          if available || mode == m.mode {
+            Button {
+              m.mode = mode
+            } label: {
+              Text(mode.name)
+              Text(
+                available
+                  ? (m.draftFor != nil && mode == .codex
+                    ? "Draft from email without web search" : mode.detail)
+                  : "Mac Studio is unavailable")
+              if m.mode == mode { Image(systemName: "checkmark") }
+            }.disabled(!available)
+              .accessibilityAddTraits(m.mode == mode ? .isSelected : [])
+          }
         }
       }
     } label: {
-      HStack(spacing: 6) {
-        Text(name).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
+      HStack(spacing: 5) {
+        Text(title + (m.pickedEffort.map { " · " + effortLabel($0) } ?? "")).font(
+          .subheadline.weight(.medium)
+        ).lineLimit(1).minimumScaleFactor(0.75)
         Image(systemName: "chevron.down").glyph(10).foregroundStyle(Ink.secondary)
       }.frame(minHeight: Measure.hit).padding(.horizontal, 4)
-    }.accessibilityLabel("Answer with").accessibilityValue(name).accessibilityIdentifier("Model")
+    }.accessibilityLabel("Answer with").accessibilityValue(
+      [name, title, m.pickedEffort.map(effortLabel)].compactMap { $0 }.joined(separator: ", ")
+    )
+    .accessibilityIdentifier("Model")
+  }
+
+  private func effortLabel(_ value: String) -> String {
+    value == "xhigh" ? "Extra high" : value.capitalized
   }
 
   @ViewBuilder private var submission: some View {
@@ -220,7 +300,7 @@ private struct ComposerField: View {
         focus = false
         editorFocus = false
         expandedEditor = false
-        m.send()
+        Task { await m.send() }
       } label: {
         Image(systemName: "arrow.up").glyph(19, weight: .semibold).foregroundStyle(.black)
           .frame(width: 34, height: 34).background(Ink.primary, in: Circle())

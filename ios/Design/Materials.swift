@@ -30,10 +30,14 @@ enum Rhythm {
 }
 
 enum Feedback {
-  static let selection = SensoryFeedback.selection
+  // A crisp stop for moving between choices. A heavier impact marks a commitment.
+  static let selection = SensoryFeedback.impact(flexibility: .rigid, intensity: 0.9)
+  static let check = SensoryFeedback.impact(weight: .medium, intensity: 1)
+  static let release = SensoryFeedback.impact(flexibility: .rigid, intensity: 1)
+  static let layer = SensoryFeedback.impact(weight: .medium, intensity: 0.85)
+  static let send = SensoryFeedback.impact(weight: .heavy, intensity: 0.90)
+  static let record = SensoryFeedback.impact(weight: .medium, intensity: 1)
   static let confirm = SensoryFeedback.success
-  static let send = SensoryFeedback.impact(weight: .light, intensity: 0.48)
-  static let record = SensoryFeedback.impact(weight: .light)
 }
 
 extension View {

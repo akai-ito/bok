@@ -24,11 +24,15 @@ enum Ink {
   static let placeholder = InkRole.placeholder.color
   static let control = InkRole.control.color
   static let outline = InkRole.outline.color
+  static let quietControl = Color.white.opacity(0.08)
+  static let selectedTab = Color.white.opacity(0.29)
   static let raised = InkRole.raised.color
   static let underlay = InkRole.underlay.color
   static let drawer = InkRole.drawer.color
   static let passage = InkRole.passage.color
   enum Data {
+    static let strength = InkRole.violet.color
+    static let yoga = InkRole.amber.color
     static let sleep = InkRole.violet.color
     static let walking = InkRole.sage.color
     static let water = InkRole.water.color
@@ -37,6 +41,7 @@ enum Ink {
     static let decider = InkRole.amber.color
     static let studio = InkRole.accent.color
     static let hosted = InkRole.water.color
+    static let web = InkRole.sage.color
   }
   enum Figure {
     static let gold = InkRole.amber.color
@@ -61,6 +66,7 @@ enum TypeStyle {
   static let body = Font.body
   static let detail = Font.subheadline
   static let caption = Font.footnote
+  static let filter = Font.subheadline.weight(.medium)
   static let value = Font.title.monospacedDigit()
 }
 enum Measure {

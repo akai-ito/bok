@@ -198,10 +198,10 @@ struct ComposeMail: UIViewControllerRepresentable {
 }
 
 struct NativeLinks: View {
-  @Environment(Session.self) var session
-  @State private var queued = false
   let item: Item
   let edited: String
+  var saveBeforeReview: (() async -> Bool)? = nil
+  var onQueued: (() -> Void)? = nil
   @Environment(\.openURL) private var openURL
   @State private var composer = false
   @State private var note = ""
@@ -230,41 +230,31 @@ struct NativeLinks: View {
           }
         }
       }
-      if item.kind == "draft", let recipient = item.meta?.recipient, !recipient.isEmpty {
+      if item.kind == "draft", let onQueued, let recipient = item.meta?.recipient,
+        !recipient.isEmpty
+      {
         Text("To \(recipient)").font(TypeStyle.caption).foregroundStyle(.secondary)
         Button("Review in Mail", systemImage: "envelope") {
           guard MFMailComposeViewController.canSendMail() else {
             note = "Set up Apple Mail on this device first."
             return
           }
-          composer = true
-        }.buttonStyle(.glass).disabled(edited.isEmpty || queued).sheet(isPresented: $composer) {
+          Task {
+            if let saveBeforeReview, !(await saveBeforeReview()) { return }
+            composer = true
+          }
+        }.buttonStyle(.glass).disabled(edited.isEmpty).sheet(isPresented: $composer) {
           ComposeMail(recipient: recipient, subject: item.title, bodyText: edited) { result in
             composer = false
             switch result {
-            case .sent:
-              queued = true
-              DraftReminder.remove(item.id)
-              note = "Queued in Mail."
-              Task {
-                do {
-                  guard let c = session.connection else { throw Failure("Server disconnected.") }
-                  let _: Item = try await c.fetch(
-                    "drafts/" + item.id + "/queued", method: "POST", json: Data("{}".utf8))
-                  await session.refresh()
-                  if session.sheet == .draft { session.sheet = nil }
-                } catch {
-                  note =
-                    "Queued in Mail. The server couldn’t archive the draft. Avoid sending twice."
-                }
-              }
+            case .sent: onQueued()
             case .saved: note = "Saved in Mail."
             case .cancelled: note = "Cancelled."
             default: note = "Mail didn’t complete the request."
             }
           }.ignoresSafeArea()
         }
-        if !queued { DraftReminder(item: item) }
+        DraftReminder(item: item)
       }
       if !mentions.isEmpty {
         DisclosureGroup("People mentioned") {

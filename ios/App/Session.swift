@@ -1,6 +1,36 @@
 import ParallaxLogic
 import SwiftUI
 
+struct ModelCatalogue: Decodable, Sendable {
+  struct Choice: Decodable, Identifiable, Sendable {
+    let id, name, standard: String
+    let efforts: [String]
+  }
+  let models: [Choice]
+  let defaults: [String: String]
+  func lookup(_ id: String?) -> Choice? { models.first { $0.id == id } }
+}
+
+enum AnswerMode: String, CaseIterable {
+  case codex, studio, auto
+
+  var name: String {
+    switch self {
+    case .codex: "Codex"
+    case .studio: "Mac Studio"
+    case .auto: "Automatic"
+    }
+  }
+  var detail: String {
+    switch self {
+    case .codex: "Searches the web when useful"
+    case .studio: "Local model without web access"
+    case .auto: "Studio chooses a mode for each question"
+    }
+  }
+  var needsStudio: Bool { self == .studio || self == .auto }
+}
+
 enum Area: String, CaseIterable, Identifiable {
   case home = "Home"
   case plans = "Plans"
@@ -17,10 +47,12 @@ enum Area: String, CaseIterable, Identifiable {
   }
 }
 enum Sheet: String, Identifiable {
-  case finding, settings, usage, search, saved, mail, message, draft, train, attach, workout, words
+  case passage, finding, settings, usage, search, saved, mail, message, draft, train, attach,
+    workout, words
   var id: String { rawValue }
   var title: String {
     switch self {
+    case .passage: "Today’s line"
     case .finding: "One find"
     case .usage: "Server activity"
     case .saved: "Saved"
@@ -48,6 +80,7 @@ struct Exchange: Identifiable {
   var elapsed: Double?
   var attachmentTitle: String?
   var interrupted = false
+  var draftSource: String?
   var context: String {
     guard let panel else { return answer }
     let rows = panel.items.map { point in
@@ -77,7 +110,10 @@ struct Exchange: Identifiable {
   }
 }
 @MainActor @Observable final class Session {
-  var connection = Connection.current()
+  var connection: Connection?
+  init() {
+    do { connection = try Connection.current() } catch { warning = error.localizedDescription }
+  }
   var visited: Set<Area> = [.home]
   var area = Area.home {
     didSet {
@@ -90,6 +126,7 @@ struct Exchange: Identifiable {
   var sheet: Sheet?
   var menu = false
   var busy = false
+  private(set) var sentCount = 0
   private var editor = DraftBook<Item>()
   var temporary: Bool { editor.current.temporary }
   var input: String {
@@ -106,8 +143,53 @@ struct Exchange: Identifiable {
   var attachment: Item? { editor.current.attachment }
   var draftFor: Item? { editor.current.replyTo }
   func attach(_ source: Item?) { editor.attach(source) }
-  var mode = UserDefaults.standard.string(forKey: "mode") ?? "codex" {
-    didSet { UserDefaults.standard.set(mode, forKey: "mode") }
+  var catalogue: ModelCatalogue?
+  var catalogueProblem: String?
+  var pickedModel: String? {
+    get { editor.model }
+    set { editor.model = newValue }
+  }
+  var pickedEffort: String? {
+    get { editor.effort }
+    set { editor.effort = newValue }
+  }
+  var currentPurpose: String { draftFor != nil ? "mail" : "chat" }
+  var selectedModel: ModelCatalogue.Choice? {
+    guard !mode.needsStudio, let catalogue else { return nil }
+    return catalogue.lookup(pickedModel ?? catalogue.defaults[currentPurpose])
+  }
+  private var loadingCatalogue: UUID?
+  func loadModels() async {
+    guard let c = connection else { return }
+    let request = UUID()
+    loadingCatalogue = request
+    catalogueProblem = nil
+    do {
+      let value: ModelCatalogue = try await c.fetch("models")
+      guard loadingCatalogue == request, !Task.isCancelled, connection?.address == c.address,
+        connection?.token == c.token
+      else {
+        return
+      }
+      catalogue = value
+    } catch {
+      guard loadingCatalogue == request, !Task.isCancelled, connection?.address == c.address,
+        connection?.token == c.token
+      else {
+        return
+      }
+      catalogue = nil
+      catalogueProblem = "Couldn’t load Codex models. " + error.localizedDescription
+    }
+  }
+  var mode = AnswerMode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .codex {
+    didSet {
+      if oldValue != mode {
+        pickedEffort = nil
+        if mode.needsStudio { pickedModel = nil }
+        UserDefaults.standard.set(mode.rawValue, forKey: "mode")
+      }
+    }
   }
   var recent: [Item] = []
   var drafts: [Item] = []
@@ -148,6 +230,9 @@ struct Exchange: Identifiable {
     cached.removeAll()
     order.removeAll()
     account = UUID()
+    catalogue = nil
+    catalogueProblem = nil
+    loadingCatalogue = nil
     refreshVersion = UUID()
     hasStudio = false
     editor = DraftBook()
@@ -167,7 +252,10 @@ struct Exchange: Identifiable {
     drafts = []
   }
   func review(_ id: String) async {
-    guard let c = connection else { return }
+    guard let c = connection else {
+      warning = "Connect a server in Settings to review drafts."
+      return
+    }
     do {
       let row: Item = try await c.fetch("records/" + id)
       guard self.connection?.token == c.token else { return }
@@ -308,7 +396,10 @@ struct Exchange: Identifiable {
     Task { await open(item) }
   }
   func open(_ item: Item) async {
-    guard let connection else { return }
+    guard let connection else {
+      warning = "Connect a server in Settings to open chats."
+      return
+    }
     let target = item.meta?.match.flatMap { UUID(uuidString: $0) }
     if thread == item.id && !turns.isEmpty {
       searchTurn = target
@@ -357,12 +448,16 @@ struct Exchange: Identifiable {
       }
     } catch { if request == selection { openFailure = error.localizedDescription } }
   }
-  func send() {
+  func send() async {
     guard let connection else {
       sheet = .settings
       return
     }
     guard !busy, !opening, openFailure == nil else { return }
+    guard !mode.needsStudio || hasStudio else {
+      warning = "This mode needs a configured Mac Studio. Choose Codex to continue."
+      return
+    }
     let q = editor.current.question
     guard !q.isEmpty else { return }
     guard !editor.current.isTooLong else {
@@ -370,11 +465,50 @@ struct Exchange: Identifiable {
       return
     }
     selection = UUID()
-    let current = Exchange(question: q, attachmentTitle: attachment?.title)
+    var current = Exchange(
+      question: q, attachmentTitle: attachment?.title, draftSource: draftFor?.id)
+    // When the final reply was lost, check whether the server already committed the draft.
+    if let source = draftFor?.id, let thread, let prior = turns.last, prior.interrupted,
+      prior.draftSource == source, prior.question == q
+    {
+      let request = selection
+      opening = true
+      defer { if selection == request { opening = false } }
+      do {
+        let history: [StoredTurn] = try await connection.fetch("threads/" + thread)
+        guard selection == request, editor.current.question == q, source == draftFor?.id else {
+          return
+        }
+        let stored = history.first { UUID(uuidString: $0.id) == prior.id }
+        if let stored, stored.result.status == "complete" {
+          guard stored.result.draft != nil else {
+            throw Failure("The previous reply had no draft.")
+          }
+          current.id = prior.id
+          current.answer = stored.answer
+          current.model = stored.result.model
+          current.draft = stored.result.draft
+          current.elapsed = stored.result.elapsed
+          turns[turns.count - 1] = current
+          _ = editor.submit()
+          warning = "The draft was already saved."
+          Task { await refresh() }
+          return
+        }
+        if stored?.result.status == "pending" {
+          throw Failure("This draft is still being prepared.")
+        }
+        if stored == nil { current.id = prior.id }
+        turns.removeLast()
+      } catch {
+        if request == selection { warning = error.localizedDescription }
+        return
+      }
+    }
     let id = current.id
     let target = temporary ? nil : (thread ?? UUID().uuidString.lowercased())
     var payload: [String: Any] = [
-      "turn": id.uuidString, "question": q, "temporary": temporary, "mode": mode,
+      "turn": id.uuidString, "question": q, "temporary": temporary, "mode": mode.rawValue,
     ]
     if temporary {
       payload["previous"] = turns.filter { !$0.interrupted }.suffix(6).map {
@@ -383,12 +517,27 @@ struct Exchange: Identifiable {
     } else if let target {
       payload["thread"] = target
     }
+    if !mode.needsStudio {
+      if let pickedModel { payload["model"] = pickedModel }
+      if let pickedEffort {
+        guard let selectedModel, selectedModel.efforts.contains(pickedEffort) else {
+          warning = "Check the reasoning effort for the selected model."
+          return
+        }
+        payload["model"] = selectedModel.id
+        payload["effort"] = pickedEffort
+      }
+    }
     if let attachment { payload["attach"] = [attachment.id] }
     if let draftFor, !temporary { payload["draft_for"] = draftFor.id }
-    guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+    guard let data = try? JSONSerialization.data(withJSONObject: payload) else {
+      warning = "Couldn’t prepare the question."
+      return
+    }
     guard let draft = editor.submit() else { return }
     showingSuggestions = false
     sending[id] = draft
+    sentCount += 1
     thread = target
     // Sending the same question after an empty interruption replaces its placeholder.
     if let prior = turns.last, prior.interrupted, prior.answer.isEmpty, prior.panel == nil,

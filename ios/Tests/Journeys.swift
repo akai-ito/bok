@@ -1,6 +1,61 @@
 import XCTest
 
 @MainActor final class Journeys: XCTestCase {
+  func testFeedbackLab() {
+    let app = XCUIApplication()
+    app.launch()
+    XCTAssertTrue(app.buttons["Tools"].waitForExistence(timeout: 8))
+    app.buttons["Tools"].tap()
+    let lab = app.buttons["Design Lab"]
+    XCTAssertTrue(lab.waitForExistence(timeout: 4))
+    lab.tap()
+    let row = app.buttons["Item 1"]
+    XCTAssertTrue(row.waitForExistence(timeout: 4))
+    row.tap()
+    XCTAssertTrue(row.isSelected)
+    row.tap()
+    XCTAssertFalse(row.isSelected)
+    app.buttons["Scope Saved"].tap()
+    XCTAssertTrue(app.buttons["Scope Saved"].isSelected)
+    app.buttons["Motion"].tap()
+    let effort = app.descendants(matching: .any)["Response effort preview"].firstMatch
+    XCTAssertTrue(effort.waitForExistence(timeout: 4))
+    let start = effort.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.52))
+    let end = effort.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.52))
+    start.press(forDuration: 0.15, thenDragTo: end)
+    XCTAssertEqual(effort.value as? String, "Extra high")
+    let view = XCTAttachment(screenshot: app.screenshot())
+    view.name = "Feedback"
+    view.lifetime = .keepAlways
+    add(view)
+    app.swipeUp()
+    for example in ["Check", "Uncheck", "Selection", "Send", "Log set", "Success"] {
+      let button = app.buttons[example]
+      XCTAssertTrue(button.waitForExistence(timeout: 3))
+      button.tap()
+    }
+    app.buttons["Close Design Lab"].tap()
+    XCTAssertTrue(lab.waitForExistence(timeout: 3))
+  }
+
+  func testAnswerModesKeepDraft() {
+    let app = XCUIApplication()
+    app.launch()
+    let composer = app.descendants(matching: .any)["Composer"].firstMatch
+    XCTAssertTrue(composer.waitForExistence(timeout: 8))
+    composer.tap()
+    composer.typeText("Keep this question")
+    let model = app.buttons["Model"]
+    XCTAssertTrue(model.waitForExistence(timeout: 3))
+    model.tap()
+    let codex = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Codex'")).firstMatch
+    XCTAssertTrue(codex.waitForExistence(timeout: 3))
+    XCTAssertFalse(app.buttons["Web search"].exists)
+    codex.tap()
+    XCTAssertEqual(composer.value as? String, "Keep this question")
+    XCTAssertTrue(app.keyboards.firstMatch.exists)
+  }
+
   func testDraftStaysOnHome() {
     let app = XCUIApplication()
     app.launch()
@@ -126,6 +181,69 @@ import XCTest
     story.name = "Interactive example"
     story.lifetime = .keepAlways
     add(story)
+  }
+
+  // A paired example account with Terra and Luna. No model turn is submitted.
+  func testModelPicker() {
+    let app = XCUIApplication()
+    app.launch()
+    let composer = app.descendants(matching: .any)["Composer"].firstMatch
+    XCTAssertTrue(composer.waitForExistence(timeout: 8))
+    composer.tap()
+    composer.typeText("A question to keep")
+    let modes = app.buttons["Model"].firstMatch
+    func pick(_ prefix: String) throws {
+      let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+      guard item.waitForExistence(timeout: 4) else {
+        XCTFail("Missing " + prefix)
+        throw CocoaError(.coderValueNotFound)
+      }
+      item.tap()
+    }
+    do {
+      XCTAssertTrue((modes.value as? String)?.contains("Terra") == true)
+      modes.tap()
+      try pick("Reasoning effort")
+      try pick("Ultra")
+      XCTAssertTrue((modes.value as? String)?.contains("Ultra") == true)
+      modes.tap()
+      try pick("Model")
+      try pick("GPT-6 Luna")
+      XCTAssertTrue((modes.value as? String)?.contains("Luna") == true)
+      XCTAssertFalse((modes.value as? String)?.contains("Ultra") == true)
+      modes.tap()
+      try pick("Reasoning effort")
+      XCTAssertFalse(app.buttons["Ultra"].exists)
+      try pick("High")
+      XCTAssertEqual(composer.value as? String, "A question to keep")
+      XCTAssertTrue(app.keyboards.firstMatch.exists)
+    } catch { return }
+  }
+
+  // Opt in only on the isolated example store. Simulate returning after a lost acknowledgement.
+  func testPendingMailArchive() {
+    let app = XCUIApplication()
+    app.launchArguments += ["-mail.pendingArchive.reply", "YES"]
+    app.launch()
+    guard app.buttons["1 to review"].waitForExistence(timeout: 8) else {
+      return XCTFail("Expected a fresh example store.")
+    }
+    app.buttons["1 to review"].tap()
+    let subject = app.staticTexts["Re: Saturday printmaking"].firstMatch
+    guard subject.waitForExistence(timeout: 5) else { return XCTFail("Missing example draft.") }
+    subject.tap()
+    let retry = app.buttons["Retry archive"]
+    guard retry.waitForExistence(timeout: 5) else { return XCTFail("Expected archive-only state.") }
+    XCTAssertFalse(app.buttons["Review in Mail"].exists)
+    XCTAssertFalse(app.buttons["Dismiss draft"].exists)
+    retry.tap()
+    XCTAssertTrue(retry.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(subject.waitForNonExistence(timeout: 5))
+    app.terminate()
+    app.launchArguments = []
+    app.launch()
+    XCTAssertTrue(app.buttons["Tools"].waitForExistence(timeout: 6))
+    XCTAssertFalse(app.buttons["1 to review"].waitForExistence(timeout: 2))
   }
 
   // Paired only to the separate, fictional example database.

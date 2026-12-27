@@ -45,12 +45,8 @@ struct WorkingLabel: View {
           .allowsHitTesting(false)
         }
       }
-      .onAppear {
-        if !reduce {
-          withAnimation(Rhythm.shimmer) {
-            progress = 1.6
-          }
-        }
+      .onChange(of: reduce, initial: true) { _, reduced in
+        if reduced { progress = -0.6 } else { withAnimation(Rhythm.shimmer) { progress = 1.6 } }
       }
       .accessibilityLabel(title)
   }
@@ -58,6 +54,7 @@ struct WorkingLabel: View {
 
 struct CheckRow: View {
   let label: String
+  @Environment(\.reducedMotion) private var reduce
   let quantity: String?
   let selected: Bool
   var body: some View {
@@ -65,7 +62,7 @@ struct CheckRow: View {
       Image(systemName: selected ? "checkmark.circle.fill" : "circle")
         .font(.system(size: 21, weight: .regular))
         .foregroundStyle(selected ? Ink.primary : Ink.outline)
-        .contentTransition(.symbolEffect(.replace))
+        .contentTransition(reduce ? .identity : .symbolEffect(.replace))
       ViewThatFits(in: .horizontal) {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
           item.fixedSize()
@@ -95,11 +92,60 @@ struct CheckRow: View {
 struct ScopeLabel: View {
   let title: String
   let selected: Bool
+  var symbol: String? = nil
+  var highlight: Namespace.ID? = nil
   var body: some View {
-    Text(title).font(.subheadline.weight(.medium))
-      .foregroundStyle(selected ? Ink.canvas : Ink.primary)
-      .padding(.horizontal, 15).frame(minHeight: 34)
-      .background(selected ? Ink.primary : Color.white.opacity(0.08), in: Capsule())
+    HStack(spacing: Measure.tight) {
+      if let symbol {
+        Image(systemName: selected ? "checkmark" : symbol).glyph(12).frame(width: 14)
+          .accessibilityHidden(true)
+      }
+      Text(title).font(TypeStyle.filter).fixedSize(horizontal: true, vertical: true)
+    }.foregroundStyle(selected ? Ink.canvas : Ink.primary)
+      .padding(.horizontal, symbol == nil ? 15 : Measure.inset).padding(.vertical, 6).frame(
+        minHeight: 34
+      )
+      .background {
+        Capsule().fill(Ink.quietControl)
+        if selected {
+          if let highlight {
+            Capsule().fill(Ink.primary).matchedGeometryEffect(id: "current", in: highlight)
+          } else {
+            Capsule().fill(Ink.primary)
+          }
+        }
+      }
       .frame(minHeight: Measure.hit).contentShape(Rectangle())
+  }
+}
+
+struct ScopeStrip: View {
+  let values: [(String, String)]
+  @Binding var selection: String
+  @Namespace private var highlight
+  @Environment(\.reducedMotion) private var reduce
+
+  var body: some View {
+    ScrollViewReader { reader in
+      ScrollView(.horizontal) {
+        HStack(spacing: Measure.gap) {
+          ForEach(values, id: \.0) { value, title in
+            Button {
+              guard selection != value else { return }
+              withAnimation(reduce ? nil : Rhythm.change(false)) {
+                selection = value
+                reader.scrollTo(value, anchor: .center)
+              }
+            } label: {
+              ScopeLabel(
+                title: title, selected: selection == value,
+                highlight: reduce ? nil : highlight)
+            }.id(value).buttonStyle(.plain)
+              .accessibilityLabel(title).accessibilityIdentifier("Scope " + title)
+              .accessibilityAddTraits(selection == value ? .isSelected : [])
+          }
+        }
+      }.scrollIndicators(.hidden).sensoryFeedback(Feedback.selection, trigger: selection)
+    }
   }
 }
