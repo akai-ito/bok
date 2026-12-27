@@ -248,3 +248,128 @@ def test_refuse_reply_to_truncated_email(client):
     r = client.post("/v1/chat", json={"question": "Draft reply", "draft_for": "short"})
     assert r.status_code == 422
     assert not client.get("/v1/search?kind=draft").json()
+
+
+def test_calendar_links_require_exact_participant(client):
+    from datetime import date, timedelta
+
+    when = (date.today() + timedelta(days=20)).isoformat()
+    db = client.app.state.store
+    db.put(
+        [
+            {
+                "id": "email",
+                "kind": "mail",
+                "body": "",
+                "source": "Mail",
+                "title": "Invite",
+                "date": when,
+                "meta": {"address": "print@example.org"},
+            },
+            *[
+                {
+                    "id": str(i),
+                    "kind": "event",
+                    "body": "",
+                    "source": "Calendar",
+                    "title": "Invite",
+                    "date": when,
+                    "meta": {"people": [person]},
+                }
+                for i, person in enumerate(
+                    ("Print@example.org", "other@example.org", "print@example.org.uk")
+                )
+            ],
+        ]
+    )
+    assert [r["id"] for r in client.get("/v1/related/email").json()] == ["0"]
+
+
+def test_receipt_permissions(client):
+    assert not client.get("/v1/receipts").json()["enabled"]
+    assert client.put("/v1/receipts?enabled=true").json()["enabled"]
+    assert not client.put("/v1/receipts?enabled=false").json()["enabled"]
+
+
+def test_home_and_real_attachment_window(client):
+    db = client.app.state.store
+    events(client, question="The train window")
+    rows = [
+        {
+            "id": str(i),
+            "kind": "event",
+            "date": "2099-05-12",
+            "title": "Trip",
+            "body": "Train",
+            "source": "Calendar",
+        }
+        for i in range(101)
+    ]
+    rows.extend(
+        [
+            {
+                "id": "x",
+                "kind": "message",
+                "date": "2025-05-10",
+                "title": "No",
+                "body": "chat",
+                "source": "Telegram",
+            },
+            {
+                "id": "y",
+                "kind": "saved",
+                "date": "2025-05-09",
+                "title": "No",
+                "body": "restricted",
+                "source": "Note",
+                "meta": {"restricted": True},
+            },
+            {
+                "id": "z",
+                "kind": "mail",
+                "date": "2025-05-08",
+                "title": "Yes",
+                "body": "open",
+                "source": "Mail",
+            },
+        ]
+    )
+    db.put(rows)
+    assert [i["id"] for i in client.get("/v1/search?kind=attach").json()] == ["z"]
+    assert client.get("/v1/search?kind=attach&q=Train").json()[0]["kind"] == "event"
+    assert client.get("/v1/search").json()[0]["kind"] != "event"
+    home = client.get("/v1/home").json()
+    assert home["recent"][0]["title"] == "The train window"
+    assert not home["recent"][0]["body"] and not home["shelf"]["items"]
+    e = events(client, attach=["z"])
+    assert e[-1]["attachmentTitle"] == "Yes"
+
+
+def test_thread_title_and_matching_panel(client):
+    first = events(client, question="A walk near the summit")
+    thread = first[0]["thread"]
+    events(client, thread=thread, question="Thanks")
+    home = client.get("/v1/home").json()
+    assert home["recent"][0]["title"] == "A walk near the summit"
+    assert not home["recent"][0]["body"] and home["recent"][0]["meta"] == {}
+    row = client.get("/v1/search", params={"kind": "chat", "q": "summit"}).json()[0]
+    assert row["id"] == thread
+    assert row["meta"]["match"] == client.get("/v1/threads/" + thread).json()[0]["id"]
+    assert "Mon" in client.get("/v1/search", params={"q": "Mon"}).json()[0]["body"]
+    assert not client.get("/v1/search", params={"q": "binding"}).json()
+    assert client.get("/v1/search", params={"kind": "chat"}).json()[0]["meta"] == {}
+
+
+def test_match_in_long_answer(client):
+    from uuid import uuid4
+
+    d = client.app.state.store
+    turn = str(uuid4())
+    thread = str(uuid4())
+    d.begin(turn, thread, "A story")
+    d.finish(
+        turn, "Moon " * 300 + "A rather unexpected sunflower in the rain", {"status": "complete"}
+    )
+    row = client.get("/v1/search", params={"kind": "chat", "q": "SUNFLOWER"}).json()[0]
+    assert "sunflower" in row["body"] and row["body"].startswith("…")
+    assert row["meta"]["match"] == turn

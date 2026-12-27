@@ -50,13 +50,14 @@ private struct ControlGlass: ViewModifier {
         .overlay(shape.stroke(Ink.border, lineWidth: 0.8).allowsHitTesting(false))
     } else {
       // Keep the field mounted while its size and tint change. Replacing it loses the first tap.
-      let edge = rest ? Color(0x161617).opacity(0.17) : Color.white.opacity(0.046)
-      let centre = rest ? Color(0x151516).opacity(0.50) : Color.white.opacity(0.046)
+      let edge = rest ? Color(0x161617).opacity(0.17) : Color.white.opacity(0.052)
+      let centre = rest ? Color(0x1f1f1f).opacity(0.55) : Color.white.opacity(0.052)
       content.background {
         shape.fill(
           LinearGradient(
             colors: [edge, centre, centre, edge], startPoint: .leading, endPoint: .trailing))
-      }.glassEffect(.clear.tint(.black.opacity(rest ? 0.29 : 0.22)), in: shape)
+      }.glassEffect(
+        (rest ? Glass.clear : Glass.regular).tint(.black.opacity(rest ? 0.22 : 0.32)), in: shape)
     }
   }
 }
@@ -72,10 +73,11 @@ struct EdgeMist: View {
         if dock {
           Rectangle().fill(.ultraThinMaterial)
           LinearGradient(
-            colors: [.black.opacity(0.35), .black.opacity(0.65), .black.opacity(0.93)],
+            colors: [.black.opacity(0.26), .black.opacity(0.53), .black.opacity(0.84)],
             startPoint: .top, endPoint: .bottom)
         } else {
           if top {
+            Rectangle().fill(.ultraThinMaterial)
             LinearGradient(
               colors: [.black.opacity(0.97), .black.opacity(0.77), .black.opacity(0.48)],
               startPoint: .top, endPoint: .bottom)
@@ -88,8 +90,8 @@ struct EdgeMist: View {
       LinearGradient(
         stops: [
           .init(color: .clear, location: 0),
-          .init(color: .black.opacity(dock ? 0.44 : 0.22), location: 0.22),
-          .init(color: .black, location: dock ? 0.51 : 0.57),
+          .init(color: .black.opacity(dock ? 0.42 : 0.27), location: 0.22),
+          .init(color: .black, location: dock ? 0.49 : 0.55),
           .init(color: .black.opacity(top || dock ? 1 : 0.04), location: 1),
         ], startPoint: top ? .bottom : .top, endPoint: top ? .top : .bottom))
   }

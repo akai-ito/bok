@@ -7,10 +7,11 @@ from pathlib import Path
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog="parallax")
-    parser.add_argument("action", choices=("init", "serve", "pair", "sync", "watch"))
+    parser.add_argument("action", choices=("init", "serve", "pair", "sync", "watch", "research"))
     parser.add_argument("source", nargs="?", choices=("icloud", "telegram", "whatsapp"))
     parser.add_argument("--port", type=int, default=18745)
     parser.add_argument("--seconds", type=int, default=30, help="WhatsApp delivery window")
+    parser.add_argument("--topic", help="Public topic to research")
     args = parser.parse_args()
     if not 1 <= args.seconds <= 86400:
         parser.error("Use a delivery window between 1 and 86400 seconds.")
@@ -21,6 +22,16 @@ def main():
         with key.open("x") as f:
             f.write(secrets.token_urlsafe(36))
         print(f"Access key created at {key}")
+    elif args.action == "research":
+        import asyncio
+
+        from .discoveries import Brief, research
+        from .store import Store
+
+        if not args.topic:
+            parser.error("Provide a public topic with --topic.")
+        row = asyncio.run(research(Store(home), Brief(topic=args.topic).topic))
+        print("Added one finding." if row else "No new finding.")
     elif args.action == "pair":
         from .pair import main as pair
 

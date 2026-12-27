@@ -10,6 +10,36 @@ from parallax.mail import envelope
 from parallax.store import Store
 
 
+def plans(today):
+    def time(hour, minute=0):
+        return (
+            today.astimezone()
+            .replace(hour=hour, minute=minute, second=0, microsecond=0)
+            .isoformat()
+        )
+
+    return [
+        {
+            "id": "workshop",
+            "kind": "event",
+            "date": time(10),
+            "title": "Printmaking",
+            "body": "10:00 – 12:30\nNorth studio\nTentative",
+            "source": "Calendar",
+            "meta": {"uid": "demo-calendar", "status": "tentative", "end": time(12, 30)},
+        },
+        {
+            "id": "screening",
+            "kind": "event",
+            "date": time(19, 30),
+            "title": "Short film screening",
+            "body": "19:30 – 21:00\nCinema 2\nConfirmed",
+            "source": "Calendar",
+            "meta": {"uid": "demo-screening", "status": "confirmed", "end": time(21)},
+        },
+    ]
+
+
 def seed(home):
     home.mkdir(mode=0o700, parents=True, exist_ok=False)
     (home / "access.token").write_text(secrets.token_urlsafe(36))
@@ -29,23 +59,10 @@ def seed(home):
         "meta": {**letter["meta"], "origin": letter["id"]},
         "body": "The morning session would be great. Should I bring my own paper?",
     }
-    d.put(
-        [
-            letter,
-            draft,
-            {
-                "id": "workshop",
-                "kind": "event",
-                "date": today.date().isoformat(),
-                "title": "Printmaking",
-                "body": "10:00 – 12:30\nTentative",
-                "source": "Calendar",
-                "meta": {"uid": "demo-calendar"},
-            },
-        ]
-    )
-    for name in ["Mail", "Calendar"]:
-        d.status(name, 1, "Example")
+    events = plans(today)
+    d.put([letter, draft, *events])
+    d.status("Mail", 1, "Example")
+    d.status("Calendar", len(events), "Example")
     for name, calls, latency, first, inp, out in [
         ("decider", 184, 0.16, None, 120, 0),
         ("studio", 52, 1.21, 0.36, 710, 64),

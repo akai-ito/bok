@@ -61,7 +61,7 @@ async def read_telegram(db, watch=False):
                     rows.append(
                         record("Telegram", dialog.id, m.id, m.date, dialog.name, m.message, m.out)
                     )
-            db.put(rows)
+            db.put(rows, history=True)
             count += len(rows)
         db.status("Telegram", count, "Receiving" if watch else "Recent text per chat")
         if watch:
@@ -139,7 +139,7 @@ async def read_whatsapp(home, db, seconds):
         nonlocal count
         rows = list(history_messages(event))
         if rows:
-            db.put(rows)
+            db.put(rows, history=True)
             count += len(rows)
 
     @client.event(MessageEv)

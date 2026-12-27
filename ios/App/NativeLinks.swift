@@ -20,7 +20,7 @@ struct EventViewer: UIViewControllerRepresentable {
 @MainActor struct CalendarLink<Content: View>: View {
   let item: Item
   @ViewBuilder var content: () -> Content
-  @State private var store = EKEventStore()
+  @State private var store: EKEventStore?
   @State private var chosen: EKEvent?
   @State private var problem = ""
   @State private var active = false
@@ -54,6 +54,8 @@ struct EventViewer: UIViewControllerRepresentable {
   func open() async {
     do {
       guard let uid = item.meta?.uid else { throw Failure("This item has no Calendar identifier.") }
+      let store = self.store ?? EKEventStore()
+      self.store = store
       guard try await store.requestFullAccessToEvents() else {
         throw Failure("Enable calendar access to view this event.")
       }

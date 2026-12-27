@@ -1,0 +1,233 @@
+import SwiftUI
+
+struct Composer: View {
+  @Environment(Session.self) private var m
+
+  var body: some View {
+    // Keep the editable field independent of the stream's updates to the turns array.
+    ComposerField(placeholder: m.turns.isEmpty ? "Ask anything" : "Send a message")
+      .disabled(m.opening || m.openFailure != nil)
+  }
+}
+
+private struct ComposerField: View {
+  let placeholder: String
+  @Environment(Session.self) private var m
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.dynamicTypeSize) private var type
+  @FocusState private var focus: Bool
+  @FocusState private var editorFocus: Bool
+  @State private var selection: TextSelection?
+  @State private var expandedEditor = false
+  @State private var inspecting = false
+
+  private var expanded: Bool { focus || !m.input.isEmpty || m.attachment != nil }
+  private var ready: Bool { m.input.contains { !$0.isWhitespace } }
+  private var long: Bool {
+    m.input.utf8.count > 144 || m.input.lazy.filter { $0.isNewline }.prefix(4).count == 4
+  }
+
+  var body: some View {
+    @Bindable var m = m
+    VStack(alignment: .leading, spacing: 0) {
+      if let item = m.attachment {
+        source(item).padding(.horizontal, 9).padding(.top, 8)
+      }
+      // One field stays mounted through focus, expansion, streaming and keyboard dismissal.
+      ZStack(alignment: .bottom) {
+        HStack(alignment: .top, spacing: 0) {
+          TextField("", text: $m.input, selection: $selection, axis: .vertical)
+            .focused($focus).font(.body).tint(.white)
+            .lineLimit(1...(type.isAccessibilitySize ? 3 : 6))
+            .autocorrectionDisabled(m.temporary)
+            .accessibilityLabel(placeholder).accessibilityIdentifier("Composer")
+            .overlay(alignment: .leading) {
+              if m.input.isEmpty {
+                Text(placeholder).font(expanded ? .body : .callout)
+                  .foregroundStyle(Color(0xa1a1a6)).lineLimit(1).minimumScaleFactor(0.8)
+                  .frame(maxWidth: .infinity, alignment: expanded ? .leading : .center)
+                  .allowsHitTesting(false).accessibilityHidden(true).transition(.identity)
+              }
+            }
+            .padding(.leading, expanded ? 17 : 47)
+            .padding(.trailing, (long || m.staged != nil) ? 2 : (expanded ? 17 : 47))
+            .padding(.top, expanded ? 12 : 0).padding(.bottom, expanded ? 7 : 0)
+            .frame(minHeight: 45).contentShape(Rectangle()).onTapGesture { focus = true }
+          if m.staged != nil {
+            Button {
+              focus = false
+              selection = nil
+              m.cancelSuggestion()
+            } label: {
+              Image(systemName: "xmark.circle.fill").glyph(20)
+                .foregroundStyle(Ink.secondary).frame(width: 44, height: 44)
+            }.accessibilityLabel("Discard suggestion")
+          } else if long {
+            Button {
+              focus = false
+              expandedEditor = true
+            } label: {
+              Image(systemName: "arrow.up.backward.and.arrow.down.forward")
+                .glyph(15).frame(width: 44, height: 44)
+            }.accessibilityLabel("Expand editor")
+          }
+        }.padding(.bottom, expanded ? 44 : 0)
+        HStack(spacing: 0) {
+          Button {
+            focus = false
+            m.sheet = .attach
+          } label: {
+            Image(systemName: "plus").glyph(21).frame(width: 44, height: 44)
+          }.accessibilityLabel("Attach")
+          if expanded { modelMenu }
+          Spacer(minLength: 0)
+          if focus {
+            Button {
+              focus = false
+            } label: {
+              Image(systemName: "keyboard.chevron.compact.down").glyph(17)
+                .frame(width: 44, height: 44)
+            }.accessibilityLabel("Hide keyboard")
+          }
+          submission
+        }.padding(.horizontal, 3).padding(.bottom, expanded ? 3 : 1)
+      }
+    }
+    .glass(expanded ? 22 : 23, rest: !expanded && m.turns.isEmpty)
+    .padding(.horizontal, expanded ? -4 : 4)
+    .animation(reduce ? nil : Rhythm.change(false), value: expanded)
+    .onChange(of: focus) { _, value in m.composerFocused = value }
+    .onChange(of: m.composerFocused, initial: true) { _, value in
+      if !expandedEditor && !inspecting { focus = value }
+    }
+    .onChange(of: m.editEpoch) { _, _ in
+      selection = m.input.isEmpty ? nil : TextSelection(insertionPoint: m.input.endIndex)
+    }
+    .onChange(of: m.input) { old, new in
+      if new.isEmpty {
+        selection = nil
+      } else if old.isEmpty && new.utf8.count > 1 {
+        selection = TextSelection(insertionPoint: new.endIndex)
+      }
+    }
+    .onDisappear { m.composerFocused = false }
+    .sheet(
+      isPresented: $expandedEditor,
+      onDismiss: {
+        if !m.input.isEmpty && m.sheet == nil { focus = true }
+      }
+    ) {
+      VStack(alignment: .leading, spacing: 0) {
+        HStack {
+          if let source = m.attachment {
+            Label(source.title, systemImage: "paperclip").font(.subheadline).lineLimit(1)
+          }
+          Spacer()
+          Button {
+            expandedEditor = false
+          } label: {
+            Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44)
+          }.accessibilityLabel("Collapse editor")
+        }
+        TextEditor(text: $m.input, selection: $selection)
+          .font(.body).scrollContentBackground(.hidden).focused($editorFocus)
+          .autocorrectionDisabled(m.temporary).tint(.white)
+          .accessibilityIdentifier("Large editor")
+        HStack {
+          modelMenu
+          Spacer()
+          submission
+        }
+      }.padding(16).onAppear { editorFocus = true }
+    }
+    .sheet(isPresented: $inspecting) {
+      if let item = m.attachment {
+        NavigationStack {
+          ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+              Text(item.title).font(.title2.bold())
+              Text(item.source + " · " + item.date.prefix(10)).foregroundStyle(Ink.secondary)
+              Text(verbatim: item.body).lineSpacing(4).textSelection(.enabled)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+          }.navigationTitle("Source").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+              ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { inspecting = false }
+              }
+            }
+        }
+      }
+    }
+  }
+
+  private func source(_ item: Item) -> some View {
+    HStack(spacing: 0) {
+      Button {
+        focus = false
+        inspecting = true
+      } label: {
+        Label(item.title, systemImage: m.draftFor == nil ? "paperclip" : "arrowshape.turn.up.left")
+          .font(.subheadline.weight(.medium)).lineLimit(1).padding(.leading, 14)
+          .frame(minHeight: 44)
+      }.accessibilityIdentifier("Inspect source")
+      Button {
+        m.attachment = nil
+        m.draftFor = nil
+      } label: {
+        Image(systemName: "xmark").glyph(12, weight: .semibold).foregroundStyle(Ink.secondary)
+          .frame(width: 44, height: 44)
+      }.accessibilityLabel("Remove source")
+    }.background(.white.opacity(0.08), in: Capsule())
+  }
+
+  private var modelMenu: some View {
+    @Bindable var m = m
+    let name =
+      switch m.mode {
+      case "auto": "Automatic"
+      case "web": "Codex + web"
+      case "studio": "Studio"
+      default: "Codex"
+      }
+    return Menu {
+      Picker("Answer with", selection: $m.mode) {
+        Text("Codex").tag("codex")
+        Text("Codex with web search").tag("web")
+        if m.hasStudio {
+          Text("Automatic").tag("auto")
+          Text("Studio").tag("studio")
+        }
+      }
+    } label: {
+      HStack(spacing: 6) {
+        Text(name).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
+        Image(systemName: "chevron.down").glyph(10).foregroundStyle(Ink.secondary)
+      }.frame(minHeight: 44).padding(.horizontal, 4)
+    }.accessibilityLabel("Answer with").accessibilityValue(name).accessibilityIdentifier("Model")
+  }
+
+  @ViewBuilder private var submission: some View {
+    if m.busy {
+      Button {
+        m.stop()
+      } label: {
+        Image(systemName: "stop.fill").glyph(14).foregroundStyle(.black)
+          .frame(width: 34, height: 34).background(.white, in: Circle())
+          .frame(width: 44, height: 44)
+      }.accessibilityLabel("Stop")
+    } else if ready {
+      Button {
+        focus = false
+        editorFocus = false
+        expandedEditor = false
+        m.send()
+      } label: {
+        Image(systemName: "arrow.up").glyph(19, weight: .semibold).foregroundStyle(.black)
+          .frame(width: 34, height: 34).background(Ink.primary, in: Circle())
+          .frame(width: 44, height: 44)
+      }.keyboardShortcut(.return, modifiers: .command)
+        .accessibilityLabel("Send").accessibilityIdentifier("Send")
+        .disabled(m.opening || m.openFailure != nil)
+    }
+  }
+}

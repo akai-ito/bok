@@ -59,6 +59,27 @@ def public_event(method, data):
     return None
 
 
+class VisibleMessages:
+    """Keep work updates out of user answers, mail drafts and structured output."""
+
+    def __init__(self):
+        self.commentary = set()
+
+    def read(self, method, params):
+        item = params.get("item", {})
+        if item.get("type") == "agentMessage" and item.get("phase") == "commentary":
+            ref = item["id"]
+            if method == "item/started":
+                self.commentary.add(ref)
+                return {"type": "tool", "label": "Working", "ref": ref, "state": "started"}
+            if method == "item/completed":
+                self.commentary.discard(ref)
+                return {"type": "tool", "label": "Progress", "ref": ref, "state": "finished"}
+        if method == "item/agentMessage/delta" and params.get("itemId") in self.commentary:
+            return None
+        return public_event(method, params)
+
+
 async def codex(question: str, model: str | None = None, *, search=False) -> AsyncIterator[dict]:
     """Ephemeral app-server call. Keep the subscription and all credentials on the host."""
     allowed = ("PATH", "HOME", "USER", "SHELL", "LANG", "TMPDIR", "CODEX_HOME", "SSL_CERT_FILE")
@@ -146,12 +167,13 @@ async def codex(question: str, model: str | None = None, *, search=False) -> Asy
                         },
                     }
                 )
+                output = VisibleMessages()
                 async for event in events():
                     method = event.get("method")
                     params = event.get("params") or {}
                     if params.get("threadId", tid) != tid:
                         continue
-                    visible = public_event(method, params)
+                    visible = output.read(method, params)
                     if visible:
                         yield visible
                     if method == "error" and not params.get("willRetry"):

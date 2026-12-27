@@ -16,8 +16,10 @@ struct Lines: TimelineProvider {
 struct Glance: Widget {
   var body: some WidgetConfiguration {
     StaticConfiguration(kind: "DailyLine", provider: Lines()) { entry in
-      Text(Daily.line(entry.date)).font(.system(.body, design: .serif))
-        .minimumScaleFactor(0.7).containerBackground(.black, for: .widget)
+      VStack(alignment: .leading, spacing: 7) {
+        Text(Daily.line(entry.date)).font(.body).minimumScaleFactor(0.7)
+        Text(Daily.passage(entry.date).author).font(.caption).foregroundStyle(.secondary)
+      }.containerBackground(.black, for: .widget)
         .widgetURL(URL(string: "parallaxpersonal://home"))
     }.configurationDisplayName("Today’s line").description("A short line for the day.")
       .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])

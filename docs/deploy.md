@@ -93,6 +93,19 @@ watch mode. WhatsApp receives the history delivered to the linked device and new
 connected. One-time sync listens for 30 seconds by default. Neither provides a complete archive.
 Revoke linked sessions in the original apps to disconnect them.
 
+## Optional research and drafts
+
+With Codex signed in, use **Tools → Discoveries → Explore a topic** or run
+`uv run parallax research --topic "A tabletop optical experiment"`. Research sends the topic and
+prior discovery titles and URLs to web-enabled Codex. Keep the topic public. No account messages
+are selected. Review the linked source yourself. Search completion and response validation do
+not establish the truth of a claim. Home features at most one new result per UTC day. Skipping a
+day is normal.
+
+Receipt drafts start disabled. In Settings, turn on **Prepare receipt acknowledgements** to
+consider new mail asking only for confirmation of receipt. Drafts wait for review. The mail
+composer requires an account configured on the iPhone.
+
 ## Linux user services
 
 For a checkout in `~/parallax` with the default data directory, put model environment variables
@@ -129,3 +142,12 @@ Use **Product → Test** on a dedicated simulator for the standard UI suite. The
 example database journeys are excluded by default. The example store can be created with
 `uv run python tests/example.py /path/to/a/new/directory` from `server`. Use that directory as
 `PARALLAX_HOME` on an isolated test service. Never use a personal account for public screenshots.
+
+To test the interactive flows, enable individual tests under the Parallax scheme in Xcode.
+`testExampleServerScreens` expects the example inbox. `testLeaveDuringReply` creates a fictional
+chat on that example server and uses a model. `testLiveReply`, `testReadingAndStop` and
+`testGroceryInteraction` require an authenticated service with a working model and use temporary
+questions. `testOrdinaryConversation` sends a fictional request, then finds it in history. It
+leaves a conversation titled with a Test prefix on the selected server. `testFindChat` searches
+for that example by title. The UI tests take over the display. Use a dedicated device or simulator
+with no active training session. Test attachments and screen recordings stay outside version control.

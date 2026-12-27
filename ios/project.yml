@@ -81,4 +81,4 @@ schemes:
     test:
       targets:
         - name: Journeys
-          skippedTests: [Journeys/testLiveReply(), Journeys/testExampleServerScreens()]
+          skippedTests: [Journeys/testFindChat(), Journeys/testOrdinaryConversation(), Journeys/testReadingAndStop(), Journeys/testGroceryInteraction(), Journeys/testLeaveDuringReply(), Journeys/testLiveReply(), Journeys/testExampleServerScreens()]

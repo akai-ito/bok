@@ -1,0 +1,182 @@
+"""Exercise the ASGI app and SQLite store with synthetic inputs and no network."""
+
+import asyncio
+import json
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import httpx
+import pytest
+from neonize.proto import Neonize_pb2 as wa
+
+from parallax import sources
+from parallax.api import make_app
+from parallax.store import Store
+
+
+def letter(key):
+    return {
+        "id": key,
+        "kind": "mail",
+        "source": "Mail",
+        "date": "2030-01-02",
+        "title": f"Workshop {key}",
+        "body": "Is there space?",
+        "meta": {"complete": True},
+    }
+
+
+@pytest.fixture()
+async def phone(tmp_path):
+    prompts = []
+    paused = asyncio.Event()
+
+    async def runner(mode, task, prompt):
+        prompts.append(prompt)
+        if task.endswith("Wait"):
+            yield {"type": "delta", "text": "Partial"}
+            paused.set()
+            await asyncio.Event().wait()
+        if task.endswith("Fail"):
+            yield {"type": "delta", "text": "Partial"}
+            raise RuntimeError("internal diagnostic")
+        yield {"type": "delta", "text": "Ready"}
+
+    key = "example" * 6
+    app = make_app(tmp_path, key, runner=runner)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer " + key},
+    ) as client:
+        yield client, app.state.store, prompts, paused
+
+
+async def test_cancel_releases_thread_without_polluting_next_prompt(phone):
+    client, db, prompts, paused = phone
+    thread, turn = str(uuid4()), str(uuid4())
+    request = {"thread": thread, "turn": turn, "question": "Wait"}
+    followup = {"thread": thread, "question": "Continue"}
+    pending = asyncio.create_task(client.post("/v1/chat", json=request))
+    try:
+        await asyncio.wait_for(paused.wait(), timeout=3)
+        assert db.existing(turn)["result"]["status"] == "pending"
+        assert (await client.post("/v1/chat", json=followup)).status_code == 409
+    finally:
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert db.existing(turn)["result"]["status"] == "interrupted"
+    assert db.totals()[0]["cancelled"] == 1
+    response = await client.post("/v1/chat", json=followup)
+    assert response.status_code == 200
+    assert json.loads(response.text.splitlines()[-1])["type"] == "done"
+    assert json.loads(prompts[-1].splitlines()[-1])["prior"] == []
+
+
+async def test_partial_draft_fails_without_saving_or_leaking_error(phone):
+    client, db, _, _ = phone
+    db.put([letter("one")])
+    turn = str(uuid4())
+    request = {"turn": turn, "question": "Fail", "draft_for": "one"}
+    response = await client.post("/v1/chat", json=request)
+    assert [json.loads(line)["type"] for line in response.text.splitlines()] == [
+        "start",
+        "delta",
+        "error",
+    ]
+    assert "internal diagnostic" not in response.text
+    assert db.existing(turn)["result"]["status"] == "interrupted"
+    assert db.existing(turn)["answer"] == ""
+    assert (await client.get("/v1/search?kind=draft")).json() == []
+    assert (await client.post("/v1/chat", json=request)).status_code == 409
+
+
+async def test_retry_with_different_reply_target_cannot_replay_first_draft(phone):
+    client, db, prompts, _ = phone
+    db.put([letter("one"), letter("two")])
+    request = {"turn": str(uuid4()), "question": "Reply", "draft_for": "one"}
+    first = await client.post("/v1/chat", json=request)
+    draft = json.loads(first.text.splitlines()[-1])["draft"]
+    assert db.get(draft)["meta"]["origin"] == "one"
+    retry = await client.post("/v1/chat", json={**request, "draft_for": "two"})
+    assert retry.status_code == 409
+    assert len(prompts) == 1
+
+
+async def test_edit_with_message_provenance_cannot_be_attached_to_chat(phone):
+    client, db, prompts, _ = phone
+    message = sources.record("Telegram", 1, 2, datetime.now(UTC), "Test", "Example", False)
+    db.put([message])
+    note = {"title": "Test", "body": "First draft"}
+    draft = (await client.post("/v1/notes/draft", json=note)).json()
+    edit = {**note, "origin": message["id"], "source": "Telegram", "body": message["body"]}
+    response = await client.put("/v1/drafts/" + draft["id"], json=edit)
+    if response.status_code in (403, 409, 422):
+        assert db.get(draft["id"])["body"] == note["body"]
+        return
+    assert response.status_code == 200
+    request = {"question": "Rewrite", "attach": [draft["id"]], "temporary": True}
+    assert (await client.post("/v1/chat", json=request)).status_code == 403
+    assert not prompts
+
+
+def test_failed_calendar_refresh_preserves_previous_snapshot(tmp_path, monkeypatch):
+    db = Store(tmp_path)
+    old = {**letter("old"), "kind": "event", "source": "Calendar"}
+    db.put([old])
+    (tmp_path / "icloud.json").write_text("{}")
+
+    def timeout(_):
+        raise TimeoutError("internal diagnostic")
+
+    monkeypatch.setattr(sources.logging, "disable", lambda _: None)
+    monkeypatch.setattr(sources, "inbox", lambda _: [letter("new")])
+    monkeypatch.setattr(sources, "agenda", timeout)
+    with pytest.raises(SystemExit) as stopped:
+        sources.watch(tmp_path, "icloud")
+    assert "internal diagnostic" not in str(stopped.value)
+    assert db.get("old") == old
+    status = next(s for s in db.statuses() if s["source"] == "Calendar")
+    assert status["count"] == 1 and "TimeoutError" in status["status"]
+
+
+async def test_late_history_cannot_replace_newer_live_message(tmp_path, monkeypatch):
+    from neonize.aioze import client
+    from neonize.aioze.events import ConnectedEv, HistorySyncEv, MessageEv
+
+    live = wa.Message()
+    live.Info.MessageSource.Chat.User = "sample"
+    live.Info.MessageSource.Chat.Server = "example.org"
+    live.Info.ID = "same"
+    live.Info.Timestamp = 1800000060000
+    live.Message.conversation = "Updated"
+    history = wa.HistorySync()
+    chat = history.Data.conversations.add()
+    chat.ID = "sample@example.org"
+    for key, text in [("same", "Stale"), ("older", "Earlier")]:
+        message = chat.messages.add().message
+        message.key.ID = key
+        message.messageTimestamp = 1800000000
+        message.message.conversation = text
+
+    callbacks = {}
+
+    class SyntheticClient:
+        def __init__(self, path):
+            self.event = lambda kind: lambda fn: callbacks.setdefault(kind, fn)
+            self.event.qr = lambda fn: fn
+
+        async def connect(self):
+            for kind, event in [(ConnectedEv, None), (MessageEv, live), (HistorySyncEv, history)]:
+                await callbacks[kind](self, event)
+            return asyncio.create_task(asyncio.Event().wait())
+
+        async def disconnect(self):
+            pass
+
+    monkeypatch.setattr(client, "NewAClient", SyntheticClient)
+    db = Store(tmp_path)
+    await sources.read_whatsapp(tmp_path, db, seconds=0)
+    rows = db.search("", "message", 10, 0)
+    assert [r["body"] for r in rows] == ["Updated", "Earlier"]

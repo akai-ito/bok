@@ -81,6 +81,21 @@ def envelope(raw, uid, now, *, complete=True):
         "source": "Mail",
         "meta": {
             "sender": sender,
+            "direct": not any(
+                letter.get(k)
+                for k in (
+                    "Cc",
+                    "List-Id",
+                    "List-Unsubscribe",
+                    "Auto-Submitted",
+                    "Precedence",
+                    "In-Reply-To",
+                    "References",
+                )
+            )
+            and len(getattr(letter["To"], "addresses", ())) == 1
+            and not letter.is_multipart()
+            and letter.get_content_type() == "text/plain",
             "name": name,
             "address": address,
             "recipient": reply,
@@ -173,12 +188,23 @@ def events(ics, calendar, start, end, zone):
             dt = dt.replace(tzinfo=zone)
         return dt.astimezone(zone).isoformat()
 
-    for ev in recurring_ical_events.of(Calendar.from_ical(ics)).between(start, end):
+    parsed = Calendar.from_ical(ics)
+    recurring = {
+        str(ev["uid"])
+        for ev in parsed.walk("VEVENT")
+        if any(k in ev for k in ("RRULE", "RDATE", "RECURRENCE-ID"))
+    }
+    for ev in recurring_ical_events.of(parsed).between(start, end):
         status = str(ev.get("status", "CONFIRMED")).lower()
         if status == "cancelled":
             continue
         at = local(ev.start)
         until = local(ev.end)
+        original = ev.get("recurrence-id")
+        slot = (
+            local(original.dt) if str(ev["uid"]) in recurring and original is not None else "single"
+        )
+        identity = identifier("occurrence", calendar, str(ev["uid"]), slot)
         title = str(ev.get("summary", "Event"))
         time = at[11:16] + " – " + until[11:16] if "T" in at else "All day"
         body = "\n".join(x for x in (time, str(ev.get("location", "")), status.capitalize()) if x)
@@ -194,7 +220,13 @@ def events(ics, calendar, start, end, zone):
                 "body": body,
                 "date": at,
                 "source": "Calendar",
-                "meta": {"uid": str(ev["uid"]), "people": contacts, "end": until, "status": status},
+                "meta": {
+                    "occurrence": identity,
+                    "uid": str(ev["uid"]),
+                    "people": contacts,
+                    "end": until,
+                    "status": status,
+                },
             }
         )
     return rows

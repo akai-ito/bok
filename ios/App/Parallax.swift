@@ -8,14 +8,17 @@ extension Color {
       blue: Double(hex & 255) / 255)
   }
 }
-let sea = Color(0x82e2cc)
+let sea = Color(0xe4e3df)
 enum Ink {
-  static let border = Color.white.opacity(0.1)
+  static let border = Color.white.opacity(0.085)
+  static let message = Color(0x242424)
+  static let surface = Color(0x1c1c1c)
+  static let primary = Color(0xf6f5f2)
   static let secondary = Color(0xa4a4aa)
 }
 extension View {
   func tile() -> some View {
-    background(Color(0x19191b), in: .rect(cornerRadius: 23))
+    background(Ink.surface, in: .rect(cornerRadius: 23))
       .overlay(
         RoundedRectangle(cornerRadius: 23).stroke(Ink.border, lineWidth: 0.7).allowsHitTesting(
           false))
@@ -45,6 +48,7 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
   @AppStorage("intentTarget") private var intentTarget = ""
   @AppStorage("pendingDraft") private var pendingDraft = ""
   @State private var model = Session()
+  @Environment(\.scenePhase) private var phase
   var body: some Scene {
     WindowGroup {
       Shell().environment(model).preferredColorScheme(.dark).tint(.white)
@@ -73,12 +77,15 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
           #endif
           await model.refresh()
         }
+        .onChange(of: phase) { _, value in
+          if value == .active, Date().timeIntervalSince(model.lastRefresh) > 60 {
+            Task { await model.refresh() }
+          }
+        }
         .onChange(of: pendingDraft, initial: true) { _, id in
           if !id.isEmpty {
             Task {
-              await model.refresh()
-              model.editing = model.drafts.first { $0.id == id }
-              model.sheet = .draft
+              await model.review(id)
               pendingDraft = ""
             }
           }
@@ -95,7 +102,7 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
           model.menu = false
           model.composerFocused = false
           switch url.host {
-          case "home": model.area = .home
+          case "home": model.fresh()
           case "training":
             model.trainingDate = .now
             model.sheet = .workout
@@ -113,61 +120,104 @@ struct Shell: View {
   @Environment(Session.self) var m
   @Environment(\.accessibilityReduceMotion) var reduce
   @Namespace private var hero
-  @State private var running = false
+  @State private var activeSheetSource = false
   var body: some View {
     @Bindable var m = m
     ZStack {
       Color.black.ignoresSafeArea()
       ZStack {
-        Group {
-          switch m.area {
-          case .home:
-            if m.turns.isEmpty { Welcome(hero: hero) } else { Conversation() }
-          case .plans: CalendarPage(health: false)
-          case .health: CalendarPage(health: true)
-          case .tools: Tools()
+        ZStack {
+          ForEach(Area.allCases) { area in
+            if m.visited.contains(area) {
+              page(area)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .opacity(area == m.area ? 1 : 0)
+                .allowsHitTesting(area == m.area)
+                .accessibilityHidden(area != m.area)
+                .zIndex(area == m.area ? 1 : 0)
+            }
           }
-        }.id(m.area).frame(maxWidth: .infinity, maxHeight: .infinity).transition(.opacity)
-        VStack(spacing: 0) {
-          header.controlBackdrop(top: true)
-          Spacer(minLength: 0)
-          VStack(spacing: 10) {
-            if let message = m.warning {
-              Button {
-                m.warning = nil
-              } label: {
-                Text(message).font(.footnote).foregroundStyle(.orange).padding(10).glass()
+        }.id(m.account)
+          .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 9) {
+              if let message = m.warning {
+                Button {
+                  m.warning = nil
+                } label: {
+                  Label(message, systemImage: "xmark.circle").font(.footnote).foregroundStyle(
+                    .orange
+                  )
+                  .padding(12).glass()
+                }
+              }
+              if m.area == .home {
+                Composer().padding(.horizontal, 16).transition(.opacity)
+                  .onGeometryChange(for: CGFloat.self) {
+                    $0.frame(in: .global).minY.rounded()
+                  } action: {
+                    m.composerBoundary = $0
+                  }
+              }
+              if !m.composerFocused {
+                Dock().padding(.top, m.area == .home ? -13 : 0).transition(.opacity)
               }
             }
-            if m.area == .home { Composer().padding(.horizontal, 17) }
-            if !m.composerFocused { Dock() }
-          }.background {
-            EdgeMist(dock: true).padding(.top, -26).ignoresSafeArea(edges: .bottom)
-              .allowsHitTesting(false)
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, m.composerFocused ? 12 : 0)
+            .background {
+              EdgeMist(dock: true)
+                .padding(.top, -30).ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+            }
           }
-        }
-      }
-      .blur(radius: m.menu ? 18 : 0).allowsHitTesting(!m.menu).accessibilityHidden(m.menu)
-      if m.menu { Sidebar().transition(Rhythm.slide(reduce)) }
+          .overlay(alignment: .top) { header.controlBackdrop(top: true) }
+      }.blur(radius: m.menu ? (reduce ? 0 : 14) : 0)
+        .allowsHitTesting(!m.menu).accessibilityHidden(m.menu)
+      if m.menu { Sidebar().transition(Rhythm.slide(reduce)).zIndex(1) }
     }
     .animation(Rhythm.layer(reduce), value: m.menu)
     .animation(Rhythm.change(reduce), value: m.area)
-    .animation(Rhythm.change(reduce), value: m.turns.isEmpty)
-    .animation(Rhythm.change(reduce), value: m.composerFocused)
+
     .simultaneousGesture(
-      DragGesture(minimumDistance: 25).onEnded { v in
-        if v.startLocation.x < 26 && v.translation.width > 60 {
+      DragGesture(minimumDistance: 20, coordinateSpace: .global).onEnded { v in
+        if !m.menu && v.startLocation.x < 34 && v.translation.width > 48
+          && v.translation.width > abs(v.translation.height) * 1.7
+        {
           m.composerFocused = false
           m.menu = true
         }
       }
     )
-    .sheet(item: $m.sheet) { page in
-      Destination(page: page).navigationTransition(.zoom(sourceID: page, in: hero))
+    .sheet(
+      item: $m.sheet,
+      onDismiss: {
+        if activeSheetSource {
+          activeSheetSource = false
+          Task { await m.refresh() }
+        }
+        m.editing = nil
+      }
+    ) { page in
+      if page == .finding && !reduce {
+        Destination(page: page).navigationTransition(.zoom(sourceID: Sheet.finding, in: hero))
+          .onAppear { activeSheetSource = true }
+      } else {
+        Destination(page: page)
+      }
     }
     .sensoryFeedback(.selection, trigger: m.area)
+    .sensoryFeedback(.impact(weight: .light, intensity: 0.48), trigger: m.busy) { _, active in
+      active && m.area == .home
+    }
   }
-
+  @ViewBuilder private func page(_ area: Area) -> some View {
+    switch area {
+    case .home: HomePage(hero: hero)
+    case .plans: CalendarPage(health: false)
+    case .health: CalendarPage(health: true)
+    case .tools: Tools()
+    }
+  }
   private var header: some View {
     HStack {
       Button {
@@ -184,7 +234,7 @@ struct Shell: View {
         Text(m.area.rawValue).font(.headline)
       } else if m.temporary {
         Label("Temporary", systemImage: "clock.badge.xmark").font(.subheadline)
-      } else if !m.drafts.isEmpty && m.turns.isEmpty {
+      } else if !m.drafts.isEmpty && m.turns.isEmpty && !m.composerFocused {
         Button {
           m.sheet = .draft
         } label: {
@@ -193,27 +243,36 @@ struct Shell: View {
             Text("\(m.drafts.count) to review")
             Image(systemName: "chevron.right").glyph(11)
           }
-        }.font(.subheadline)
+        }.font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
       }
       Spacer()
-      if m.area == .home && m.turns.isEmpty {
-        Button {
-          m.temporary.toggle()
-          m.draftFor = nil
-        } label: {
-          Image(systemName: m.temporary ? "checkmark.circle" : "circle.dashed").glyph(20)
-            .roundGlass()
-        }.accessibilityLabel("Temporary chat")
+      if m.area == .home && m.turns.isEmpty && m.thread == nil {
+        if (m.composerFocused || !m.input.isEmpty || m.temporary) && m.draftFor == nil {
+          Button {
+            m.switchPrivacy()
+          } label: {
+            Image(systemName: m.temporary ? "eyeglasses" : "circle.dashed").glyph(20).roundGlass()
+          }.accessibilityLabel("Temporary chat")
+            .accessibilityValue(m.temporary ? "On" : "Off")
+            .transition(.opacity)
+        } else {
+          Color.clear.frame(width: 44, height: 44).allowsHitTesting(false)
+        }
       } else if m.area == .health {
         Button {
-          m.trainingDate = .now
           m.sheet = .workout
         } label: {
           Image(systemName: "plus").roundGlass()
         }.accessibilityLabel("Log training")
+      } else if m.area == .tools || m.area == .plans {
+        Button {
+          m.sheet = .search
+        } label: {
+          Image(systemName: "magnifyingglass").glyph(18).roundGlass()
+        }.accessibilityLabel("Search")
       } else {
         Button {
-          m.clear()
+          m.fresh()
         } label: {
           Image(systemName: "square.and.pencil").roundGlass()
         }.accessibilityLabel("New chat")
@@ -221,104 +280,73 @@ struct Shell: View {
     }.padding(.horizontal, 17).padding(.top, 4)
   }
 }
-struct Dock: View {
-  static let height: CGFloat = 64
+
+struct HomePage: View {
+  let hero: Namespace.ID
   @Environment(Session.self) var m
+  var body: some View {
+    if m.opening {
+      WorkingLabel(title: "Opening conversation")
+    } else if let message = m.openFailure {
+      ContentUnavailableView {
+        Label("Couldn’t open this chat", systemImage: "bubble")
+      } description: {
+        Text(message)
+      } actions: {
+        Button("Try again") { m.retryOpening() }.buttonStyle(.glass)
+      }
+    } else if m.turns.isEmpty {
+      Welcome(hero: hero)
+    } else {
+      Conversation().id(m.thread ?? "temporary")
+    }
+  }
+}
+struct Dock: View {
+  static let height: CGFloat = 58
+  @Environment(Session.self) private var m
+  @Environment(\.accessibilityReduceMotion) private var reduce
   @Namespace private var group
   var body: some View {
-    HStack(spacing: 7) {
+    HStack(spacing: 10) {
       ForEach(Area.allCases) { area in
+        let here = m.area == area
         Button {
-          if area == .home && m.area == .home && !m.busy && !m.turns.isEmpty {
-            m.clear()
-          } else {
-            m.area = area
-          }
+          m.area = area
         } label: {
           Group {
             if area == .home {
-              HomeGlyph().frame(width: 19, height: 19)
-            } else {
-              Image(systemName: area.symbol).glyph(19, weight: .semibold)
-            }
-          }.frame(width: 63, height: 40).foregroundStyle(m.area == area ? .white : Ink.secondary)
-            .background {
-              if m.area == area {
-                Capsule().fill(.white.opacity(0.28)).matchedGeometryEffect(id: "tab", in: group)
+              if here {
+                HomeGlyph().fill()
+              } else {
+                HomeGlyph().stroke(
+                  style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
               }
+            } else if area == .tools {
+              VStack(spacing: 3.6) {
+                ForEach(0..<2, id: \.self) { _ in
+                  HStack(spacing: 3.6) {
+                    ForEach(0..<2, id: \.self) { _ in
+                      Circle().fill(here ? .white : .clear).overlay(Circle().stroke(lineWidth: 1.9))
+                        .frame(width: 7.2, height: 7.2)
+                    }
+                  }
+                }
+              }
+            } else {
+              Image(systemName: area.symbol).symbolVariant(here && area == .health ? .fill : .none)
+                .glyph(19, weight: here ? .bold : .medium)
             }
-        }.accessibilityLabel(area.rawValue).accessibilityAddTraits(
-          m.area == area ? .isSelected : [])
+          }.frame(width: 20, height: 20).frame(width: 62, height: 44)
+            .foregroundStyle(here ? .white : Color(0x939397))
+            .background {
+              if here {
+                Capsule().fill(.white.opacity(0.29)).padding(.vertical, 1)
+                  .matchedGeometryEffect(id: "tab", in: group)
+              }
+            }.contentShape(Capsule())
+        }.accessibilityLabel(area.rawValue).accessibilityAddTraits(here ? .isSelected : [])
       }
-    }.padding(.top, 5).padding(.bottom, 3)
-  }
-}
-struct Welcome: View {
-  let hero: Namespace.ID
-  @Environment(Session.self) var m
-  @Environment(\.accessibilityReduceMotion) var reduce
-  @State private var expanded = false
-  var body: some View {
-    VStack(spacing: 18) {
-      Spacer()
-      if !expanded {
-        Text(m.temporary ? "Just this conversation." : Daily.line(.now))
-          .multilineTextAlignment(.center).lineSpacing(4).tracking(-0.48)
-          .font(.system(size: 21, weight: .regular)).padding(.horizontal, 26)
-        Text(m.temporary ? "Kept here until you leave this chat." : "Today’s line")
-          .font(.subheadline).foregroundStyle(Ink.secondary)
-      }
-      VStack(spacing: 10) {
-        Button {
-          m.sheet = .train
-        } label: {
-          HStack(spacing: 14) {
-            Image(systemName: "tram.fill").font(.title3).foregroundStyle(sea).frame(
-              width: 48, height: 48
-            )
-            .background(Color(0x193834), in: .rect(cornerRadius: 13))
-            VStack(alignment: .leading, spacing: 4) {
-              Text("The last train home").font(.body.weight(.medium))
-              Text("Try a different point of view").font(.subheadline).foregroundStyle(
-                Ink.secondary)
-            }
-            Spacer(minLength: 0)
-          }.padding(11).tile()
-        }.matchedTransitionSource(id: Sheet.train, in: hero)
-        if expanded {
-          ForEach(
-            [
-              "Show a chart of 3, 5 and 8 km across three runs.",
-              "Make a shopping list for a lemon tart.",
-            ], id: \.self
-          ) { prompt in
-            Button {
-              m.input = prompt
-              m.composerFocused = true
-              expanded = false
-            } label: {
-              HStack {
-                Text(prompt)
-                Spacer()
-                Image(systemName: "arrow.up.left")
-              }.padding(17).tile()
-            }
-          }
-        }
-      }.multilineTextAlignment(.leading).padding(.top, 12).padding(.horizontal, 20)
-        .simultaneousGesture(
-          DragGesture(minimumDistance: 20).onEnded { v in
-            withAnimation(Rhythm.unfold(reduce)) { expanded = v.translation.height < 0 }
-          })
-      Button {
-        withAnimation(Rhythm.unfold(reduce)) { expanded.toggle() }
-      } label: {
-        Image(systemName: "chevron.down").rotationEffect(.degrees(expanded ? 180 : 0)).glyph(14)
-          .frame(width: 54, height: 40)
-      }.foregroundStyle(Ink.secondary).accessibilityLabel(
-        expanded ? "Collapse" : "More suggestions")
-      Spacer()
-    }.padding(.bottom, 35)
-      .opacity(m.composerFocused ? 0 : 1).allowsHitTesting(!m.composerFocused)
+    }.frame(height: Self.height).animation(reduce ? nil : Rhythm.change(reduce), value: m.area)
   }
 }

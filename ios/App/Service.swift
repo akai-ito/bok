@@ -4,6 +4,7 @@ import Security
 struct Panel: Decodable, Sendable {
   struct Point: Decodable, Sendable {
     let label: String
+    let quantity, group: String?
     let value: Double?
   }
   let kind: String
@@ -12,8 +13,9 @@ struct Panel: Decodable, Sendable {
   let items: [Point]
 }
 struct Event: Decodable, Sendable {
-  let type, status: String?
-  let thread, text, label, ref, state, model, draft: String?
+  let type, status, attachmentTitle: String?
+  let thread, label, ref, state, model, draft: String?
+  var text: String?
   let panel: Panel?
   let input, output, cached: Int?
   let elapsed, cost, confidence: Double?
@@ -25,6 +27,8 @@ struct StoredTurn: Decodable, Sendable {
 struct Item: Decodable, Identifiable, Sendable {
   struct Meta: Decodable, Sendable {
     var end, origin, linked, address, name, recipient, messageID, uid: String?
+    var change, reason, changed: String?
+    var hook, link, why, state, topic, publisher, match: String?
     var people: [String]?
     var restricted, complete: Bool?
   }
@@ -93,7 +97,7 @@ struct Connection: Codable, Sendable {
     guard let endpoint = url.url, token.count >= 32 else {
       throw Failure("Check the address and access key.")
     }
-    var request = URLRequest(url: endpoint, timeoutInterval: 245)
+    var request = URLRequest(url: endpoint, timeoutInterval: method == "GET" ? 12 : 245)
     request.httpMethod = method
     request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -106,7 +110,10 @@ struct Connection: Codable, Sendable {
     case 200...299: return
     case 401: throw Failure("The server didn’t accept that access key.")
     case 403: throw Failure("This source is for reading only.")
-    case 409: throw Failure("A reply is already in progress.")
+    case 404: throw Failure("This item is no longer available.")
+    case 409: throw Failure("Another request is still in progress.")
+    case 422: throw Failure("Check the selection and the length of your entry.")
+    case 502: throw Failure("Research couldn’t finish. Try again in a moment.")
     default: throw Failure("Request failed (\(r.statusCode)).")
     }
   }
@@ -122,16 +129,61 @@ struct Connection: Codable, Sendable {
     let (_, response) = try await Self.session.data(for: request("notes/" + item.id, "DELETE"))
     try check(response)
   }
-  func stream(_ data: Data, receive: @MainActor @Sendable (Event) -> Void) async throws {
+  func stream(_ data: Data, receive: @escaping @MainActor @Sendable (Event) -> Void) async throws {
     let (bytes, response) = try await Self.session.bytes(for: request("chat", "POST", data))
     try check(response)
+    let pump = await ReplyPump(receive: receive)
     for try await line in bytes.lines {
       try Task.checkCancellation()
       let event = try JSONDecoder().decode(Event.self, from: Data(line.utf8))
+      if event.type == "delta" {
+        await pump.add(event)
+        continue
+      }
+      await pump.flush()
       if event.type == "error" { throw Failure(event.label ?? "Reply interrupted.") }
       await receive(event)
       if event.type == "done" { return }
     }
     throw Failure("The connection closed early. Your question is still here.")
+  }
+}
+
+// Paint the first fragment now. Coalesce fast bursts without ever holding the last
+// word hostage until another network packet arrives.
+@MainActor private final class ReplyPump {
+  private var queued: Event?
+  private var timer: Task<Void, Never>?
+  private var last: ContinuousClock.Instant?
+  private let receive: @MainActor @Sendable (Event) -> Void
+
+  init(receive: @escaping @MainActor @Sendable (Event) -> Void) {
+    self.receive = receive
+  }
+  func add(_ event: Event) {
+    if queued == nil { queued = event } else { queued?.text?.append(event.text ?? "") }
+    guard let last else {
+      flush()
+      return
+    }
+    let delay = Duration.milliseconds(32) - last.duration(to: .now)
+    if delay <= .zero {
+      flush()
+      return
+    }
+    guard timer == nil else { return }
+    timer = Task { [weak self] in
+      try? await Task.sleep(for: delay)
+      if !Task.isCancelled { self?.flush() }
+    }
+  }
+  func flush() {
+    timer?.cancel()
+    timer = nil
+    if let event = queued {
+      queued = nil
+      last = .now
+      receive(event)
+    }
   }
 }

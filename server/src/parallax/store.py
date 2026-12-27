@@ -30,6 +30,8 @@ class Store:
                     inputs INTEGER, outputs INTEGER, cached INTEGER, estimated REAL, priced INTEGER,
                     PRIMARY KEY(day,engine,outcome)
                 );
+                CREATE TABLE IF NOT EXISTS handled(id TEXT PRIMARY KEY, date TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY,value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS sync(
                     source TEXT PRIMARY KEY, last TEXT, count INTEGER, status TEXT
                 );
@@ -112,27 +114,100 @@ class Store:
             row = self.get(origin)
         return True
 
-    def search(self, q, kind, limit, offset):
+    def recent_chats(self, limit):
+        """Keep the original conversation title even when the latest turn is 'thanks'."""
+        with self.db() as db:
+            rows = db.execute(
+                """
+                SELECT thread AS id, 'chat' AS kind,
+                       (SELECT substr(question, 1, 160) FROM turns AS first
+                        WHERE first.thread=latest.thread ORDER BY date,rowid LIMIT 1) AS title,
+                       '' AS body, latest.date, 'Chat' AS source, '{}' AS meta
+                FROM (SELECT thread, max(date) AS date FROM turns
+                      GROUP BY thread ORDER BY date DESC, thread LIMIT ?) AS latest
+                ORDER BY latest.date DESC, thread
+                """,
+                (limit,),
+            )
+            return [self.unpack(r) for r in rows]
+
+    @staticmethod
+    def matching_chats(db, q, limit):
+        # Search the visible content of panels too. Never search operational metadata.
+        rows = db.execute(
+            """
+            WITH content AS (
+              SELECT rowid AS seq, id, thread, question, date, answer ||
+                CASE WHEN ? <> '' AND json_type(result,'$.panel')='object'
+                THEN ' ' || coalesce(json_extract(result,'$.panel.title'),'') || ' ' ||
+                    coalesce((SELECT group_concat(trim(
+                      coalesce(json_extract(value,'$.group'),'') || ' ' ||
+                      coalesce(json_extract(value,'$.label'),'') || ' ' ||
+                      coalesce(json_extract(value,'$.quantity'),'') || ' ' ||
+                      coalesce(json_extract(value,'$.value'),'')
+                    ),' ') FROM json_each(result,'$.panel.items')), '')
+                ELSE '' END AS content
+              FROM turns
+            ), matched AS (
+              SELECT *, row_number() OVER (PARTITION BY thread ORDER BY date DESC, seq DESC) AS rank
+              FROM content
+              WHERE ? = '' OR instr(lower(question||' '||content),lower(?))>0
+            )
+            SELECT thread AS id,'chat' AS kind, question AS title,content AS body,date,
+              'Chat' AS source, json_object('match',id) AS meta
+            FROM matched WHERE rank=1 ORDER BY date DESC,thread LIMIT ?
+            """,
+            (q, q, q, limit),
+        )
+        for row in rows:
+            item = dict(row)
+            if not q:
+                item["meta"] = "{}"
+            for field in ("title", "body"):
+                text = item[field]
+                offset = max(0, text.lower().find(q.lower()) - 34) if q else 0
+                item[field] = ("…" if offset else "") + text[
+                    offset : offset + max(190, len(q) + 68)
+                ]
+            yield item
+
+    def search(self, q, kind, limit, offset, *, include_hidden=False):
         items = []
         with self.db() as db:
             if not kind or kind == "chat":
-                rows = db.execute(
-                    """
-                    SELECT thread AS id,'chat' AS kind, question AS title,answer AS body,
-                           date, 'Chat' AS source, '{}' AS meta
-                    FROM (SELECT *,row_number() OVER(PARTITION BY thread ORDER BY date DESC) AS seq
-                    FROM turns WHERE instr(lower(question||' '||answer),lower(?))>0)
-                    WHERE seq=1 ORDER BY date DESC LIMIT ?""",
-                    (q, limit + offset),
-                )
-                items.extend(dict(r) for r in rows)
+                items.extend(self.matching_chats(db, q, limit + offset))
             if kind != "chat":
+                # Filter before pagination. A year of upcoming events or a busy message
+                # thread used to fill pages with records that couldn't be attached.
+                filters, values = [], []
+                if kind == "attach":
+                    filters.extend(
+                        [
+                            "kind IN ('saved','discovery','mail','event','workout')",
+                            "coalesce(json_extract(meta,'$.restricted'),0) = 0",
+                            "source NOT IN ('Telegram','WhatsApp')",
+                        ]
+                    )
+                elif kind:
+                    filters.append("kind=?")
+                    values.append(kind)
+                if not include_hidden:
+                    filters.append(
+                        "(kind!='discovery' OR coalesce(json_extract(meta,'$.state'),'new')!='dismissed')"
+                    )
+                if kind in ("", "attach"):
+                    filters.append(
+                        "(kind!='discovery' OR coalesce(json_extract(meta,'$.state'),'new')!='saved')"
+                    )
+                    if not q:
+                        filters.append("(kind!='event' OR substr(date,1,10)<=date('now'))")
+                if q:
+                    filters.append("instr(lower(title||' '||body||' '||source),lower(?))>0")
+                    values.append(q)
+                where = " AND ".join(filters) or "1"
                 rows = db.execute(
-                    """
-                    SELECT * FROM records WHERE (?='' OR kind=?)
-                    AND instr(lower(title||' '||body||' '||source),lower(?))>0
-                    ORDER BY date DESC,id LIMIT ?""",
-                    (kind, kind, q, limit + offset),
+                    f"SELECT * FROM records WHERE {where} ORDER BY date DESC,id LIMIT ?",
+                    (*values, limit + offset),
                 )
                 items.extend(dict(r) for r in rows)
         items.sort(key=lambda x: x["date"], reverse=True)
@@ -147,12 +222,37 @@ class Store:
             row = db.execute("SELECT * FROM records WHERE id=?", (key,)).fetchone()
             return self.unpack(row) if row else None
 
-    def put(self, rows, *, replace_source=None):
+    def receipts(self, value=None):
+        with self.db() as db:
+            if value is True:
+                db.execute("INSERT OR IGNORE INTO preferences VALUES('receipts',?)", (stamp(),))
+            elif value is False:
+                db.execute("DELETE FROM preferences WHERE key='receipts'")
+            return (
+                db.execute("SELECT 1 FROM preferences WHERE key='receipts'").fetchone() is not None
+            )
+
+    def put(self, rows, *, replace_source=None, history=False):
         with self.db() as db:
             if replace_source:
+                from .review import changes, prepare
+
+                db.execute("BEGIN IMMEDIATE")
+                existing = [
+                    self.unpack(r)
+                    for r in db.execute(
+                        "SELECT * FROM records WHERE source=? AND kind='event'", (replace_source,)
+                    )
+                ]
+                changes(existing, [r for r in rows if r["kind"] == "event"])
+                prepare(db, [r for r in rows if r["kind"] == "mail"])
                 db.execute("DELETE FROM records WHERE source=? AND kind='event'", (replace_source,))
             db.executemany(
-                "INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,?,?)",
+                (
+                    "INSERT OR IGNORE INTO records VALUES(?,?,?,?,?,?,?)"
+                    if history
+                    else "INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,?,?)"
+                ),
                 [
                     (
                         r["id"],
@@ -169,6 +269,13 @@ class Store:
 
     def delete(self, key):
         with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                """UPDATE records SET meta=json_set(meta,'$.state','new')
+                         WHERE id=(SELECT json_extract(meta,'$.origin') FROM records WHERE id=? AND kind='saved')
+                         AND kind='discovery' AND json_extract(meta,'$.state')='saved'""",
+                (key,),
+            )
             return db.execute(
                 "DELETE FROM records WHERE id=? AND kind IN ('draft','saved','workout')", (key,)
             ).rowcount

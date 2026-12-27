@@ -1,6 +1,7 @@
 """Authenticated, single-owner HTTP API. No connectors run at startup."""
 
 import asyncio
+import hashlib
 import json
 import secrets
 import time
@@ -13,8 +14,8 @@ from fastapi.responses import Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from . import routing
-from .answers import RULES, Output
+from . import discoveries, routing
+from .answers import LIST_RULES, RULES, ChecklistOutput, Output, checklist_request
 from .engine import ModelError
 from .store import Store, stamp
 
@@ -88,6 +89,14 @@ def make_app(home, key, *, runner=routing.run):
     def status():
         return {"version": 1, "studio": bool(routing.STUDIO), "sources": db.statuses()}
 
+    @app.get("/v1/receipts")
+    def preferences():
+        return {"enabled": db.receipts()}
+
+    @app.put("/v1/receipts")
+    def change_receipts(enabled: bool):
+        return {"enabled": db.receipts(enabled)}
+
     @app.get("/v1/usage")
     def usage(days: int = Query(7, ge=1, le=365)):
         return db.totals(days)
@@ -107,6 +116,64 @@ def make_app(home, key, *, runner=routing.run):
     ):
         return db.search(q, kind, limit, offset)
 
+    research_lock = asyncio.Lock()
+
+    @app.get("/v1/home")
+    def home_screen():
+        # One round trip. The sidebar only needs titles, never full chat transcripts.
+        chats = db.recent_chats(25)
+        return {
+            "recent": chats,
+            "drafts": db.search("", "draft", 200, 0),
+            "shelf": discoveries.shelf(db),
+            "studio": bool(routing.STUDIO),
+        }
+
+    @app.get("/v1/discoveries")
+    def discoveries_page():
+        return discoveries.shelf(db)
+
+    @app.post("/v1/discoveries")
+    async def explore(brief: discoveries.Brief):
+        if research_lock.locked():
+            raise HTTPException(409, "Research in progress.")
+        async with research_lock:
+            try:
+                found = await discoveries.research(db, brief.topic, runner)
+            except (TimeoutError, ModelError, OSError) as exc:
+                raise HTTPException(502, "Research could not finish.") from exc
+            return {"found": found is not None}
+
+    @app.post("/v1/discoveries/{key}/{action}")
+    def discovery_action(key: str, action: Literal["saved", "dismissed"]):
+        if not discoveries.respond(db, key, action):
+            raise HTTPException(404)
+        return {"state": action}
+
+    @app.get("/v1/records/{key}")
+    def record(key: str):
+        row = db.get(key)
+        if not row:
+            raise HTTPException(404)
+        return row
+
+    @app.get("/v1/related/{key}")
+    def related(key: str):
+        source = db.get(key)
+        if not source or source["kind"] not in ("draft", "mail"):
+            raise HTTPException(404)
+        address = (source["meta"].get("address") or "").strip().casefold()
+        if not address or db.restricted(source):
+            return []
+        today = date.today()
+        events = db.dates(today.isoformat(), (today + timedelta(days=93)).isoformat())
+        return [
+            r
+            for r in events
+            if r["kind"] == "event"
+            and address in {p.casefold() for p in r["meta"].get("people", [])}
+        ][:4]
+
     @app.get("/v1/calendar")
     def calendar(start: date, end: date):
         if not start < end <= start + timedelta(days=370):
@@ -115,7 +182,10 @@ def make_app(home, key, *, runner=routing.run):
 
     @app.get("/v1/threads/{thread}")
     def history(thread: UUID):
-        return db.history(str(thread))
+        turns = db.history(str(thread))
+        for turn in turns:
+            turn["result"].pop("binding", None)
+        return turns
 
     def note_row(kind, note):
         origin = db.get(note.origin) if note.origin else None
@@ -155,6 +225,10 @@ def make_app(home, key, *, runner=routing.run):
         item = db.get(key)
         if not item or item["kind"] != "draft":
             raise HTTPException(404)
+        if ("origin" in note.model_fields_set and item["meta"].get("origin") != note.origin) or (
+            "source" in note.model_fields_set and item["meta"].get("from") != note.source
+        ):
+            raise HTTPException(409, "A draft cannot change its source.")
         item.update(title=note.title, body=note.body, date=stamp())
         db.put([item])
         return item
@@ -203,10 +277,15 @@ def make_app(home, key, *, runner=routing.run):
         if chat.temporary and (chat.thread or chat.draft_for):
             raise HTTPException(422)
         turn = str(chat.turn)
+        binding = hashlib.sha256(
+            chat.model_dump_json(exclude={"turn", "thread"}).encode()
+        ).hexdigest()
         old = None if chat.temporary else db.existing(turn)
         if old:
-            if old["question"] != chat.question or (
-                chat.thread and old["thread"] != str(chat.thread)
+            if (
+                old["result"].get("binding") != binding
+                or old["question"] != chat.question
+                or (chat.thread and old["thread"] != str(chat.thread))
             ):
                 raise HTTPException(409, "Turn identifier already used.")
             if old["result"].get("status") != "complete":
@@ -217,6 +296,7 @@ def make_app(home, key, *, runner=routing.run):
             ]
             if "panel" in old["result"]:
                 replay.append({"type": "panel", "panel": old["result"]["panel"]})
+            old["result"].pop("binding", None)
             replay.append({"type": "done", **old["result"]})
             return Response(
                 "".join(json.dumps(e) + "\n" for e in replay), media_type="application/x-ndjson"
@@ -228,7 +308,11 @@ def make_app(home, key, *, runner=routing.run):
             [p.model_dump() for p in chat.previous]
             if chat.temporary
             else [
-                {"question": t["question"], "answer": t["answer"]}
+                {
+                    "question": t["question"],
+                    "answer": t["answer"],
+                    "interactive": t["result"].get("panel"),
+                }
                 for t in db.history(thread, 6)
                 if t["result"].get("status", "complete") == "complete"
             ]
@@ -250,21 +334,22 @@ def make_app(home, key, *, runner=routing.run):
         task = chat.question
         if chat.draft_for:
             task = "Write only the requested draft reply to the last email. Never send it. " + task
+        checklist = not chat.draft_for and checklist_request(task)
         prompt = (
-            RULES
+            (LIST_RULES if checklist else RULES)
             + "\n"
             + json.dumps({"prior": previous, "sources": docs, "request": task}, ensure_ascii=False)
         )
 
         async def events():
-            result = {}
+            result = {"attachmentTitle": docs[0]["title"]} if docs else {}
             start = time.monotonic()
             engine = chat.mode
             outcome = "cancelled"
             first = None
             consumed = {}
             decided = False
-            out = Output()
+            out = ChecklistOutput() if checklist else Output()
             try:
                 yield {"type": "start", "thread": thread, "turn": turn}
                 async with slots, asyncio.timeout(230):
@@ -285,12 +370,16 @@ def make_app(home, key, *, runner=routing.run):
                             decided = True
                             engine = "studio" if event["label"].endswith("Studio") else "codex"
                         if kind == "delta":
-                            if first is None:
-                                first = time.monotonic() - start
                             visible = out.feed(event["text"])
-                            if not visible:
-                                continue
-                            event = {"type": "delta", "text": visible}
+                            update = out.update() if checklist else None
+                            if first is None and (visible or update):
+                                first = time.monotonic() - start
+                            if visible:
+                                yield {"type": "delta", "text": visible}
+                            if update:
+                                result["panel"] = update["panel"]
+                                yield update
+                            continue
                         if kind == "usage":
                             for metric in ("input", "output", "cached"):
                                 consumed[metric] = consumed.get(metric, 0) + event.get(metric, 0)
@@ -322,7 +411,7 @@ def make_app(home, key, *, runner=routing.run):
                             ),
                         )
                         result["draft"] = draft["id"]
-                    db.finish(turn, out.text, result, draft)
+                    db.finish(turn, out.text, result | {"binding": binding}, draft)
                 outcome = "success"
                 yield {"type": "done", **result}
             except Exception as e:  # noqa: BLE001 - redact provider errors at the transport boundary

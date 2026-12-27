@@ -5,9 +5,10 @@ or open a plan in its original context. The SwiftUI client handles the interacti
 service keeps the history, connects to accounts, and routes model requests.
 
 <p align="center">
-  <img src="docs/images/home.png" width="28%" alt="A single line and an interactive discovery on a black screen">
-  <img src="docs/images/chart.png" width="28%" alt="A live answer comparing three fictional runs">
-  <img src="docs/images/plans.png" width="28%" alt="Month view with a tentative printmaking class">
+  <img src="docs/images/home.png" width="23%" alt="A quotation and a suggested experiment on an OLED black screen">
+  <img src="docs/images/chart.png" width="23%" alt="An interactive elevation chart for a fictional walk">
+  <img src="docs/images/shopping.png" width="23%" alt="A single interactive shopping list for a lemon tart">
+  <img src="docs/images/plans.png" width="23%" alt="Month view with a tentative printmaking class">
 </p>
 
 ## Try it
@@ -39,11 +40,16 @@ connectors start only through separate commands.
 ## What you can do
 
 - **Chat.** Keep separate threads or use a temporary conversation. See public tool progress while an
-  answer streams. Scrub a chart, switch it to a table, or check off items in a list.
+  answer streams. Scrub a chart, switch it to a table, or tick off groceries as the items arrive.
+  Preview a suggestion and tap × to recover your draft. Switch chats without cancelling an
+  ordinary reply or losing an unsent follow-up.
 - **Find.** Search across conversations, saved answers, mail, events and recent messages. Attach
-  an email or event to a question. WhatsApp and Telegram records are for browsing only.
+  an email or event to a question. Choose **Chats** to search inside replies and interactive
+  answers. WhatsApp and Telegram records are for browsing only.
+- **Discover.** Explore a public topic and see the original source. A single finding can appear on
+  Home. Save it for later or dismiss it. The train illustration lives in Discoveries.
 - **Review.** Ask for a draft, change the wording and review the recipient in Apple’s mail
-  composer. You control sending. Optionally set a reminder for a specific deadline.
+  composer. See upcoming appointments involving the sender. You control sending. Optionally set a reminder for a specific deadline.
 - **Plans and Health.** Compare calendar days with workouts and sleep read from HealthKit.
   Record sets or rounds and resume an unfinished session. The Live Activity shows elapsed time
   and the last set. Watch workouts stay separate.
