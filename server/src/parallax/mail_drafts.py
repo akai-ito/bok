@@ -23,10 +23,14 @@ def original(client, cfg, item):
     return read(client, uid, item["meta"].get("messageID"))
 
 
+class Oversized(MailError):
+    pass
+
+
 def raw_message(client, uid):
     size = client.fetch([uid], ["RFC822.SIZE"])[uid][b"RFC822.SIZE"]
     if size > 30 * 1024 * 1024:
-        raise MailError("This message exceeds the 30 MB download limit.")
+        raise Oversized("This message exceeds the 30 MB download limit.")
     data = client.fetch([uid], ["BODY.PEEK[]"])[uid][b"BODY[]"]
     if len(data) != size:
         raise MailError("The mail server returned an incomplete message.")

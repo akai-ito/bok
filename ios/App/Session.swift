@@ -135,6 +135,7 @@ struct Exchange: Identifiable {
     guard let id = editor.suggestionID else { return nil }
     return Suggestion.ideas.first { $0.id == id }
   }
+  var shellOnce = false
   var thread: String?
   var searchTurn: UUID?
   var turns: [Exchange] = []
@@ -222,6 +223,8 @@ struct Exchange: Identifiable {
   var localEdits: [String: String] = [:]
   var checks: [UUID: Set<Int>] = [:]
   func resetAccount() {
+    UserDefaults.standard.removeObject(forKey:"pendingUpdates")
+    UserDefaults.standard.removeObject(forKey:"updatesError")
     for task in tasks.values { task.cancel() }
     tasks.removeAll()
     sending.removeAll()
@@ -318,7 +321,19 @@ struct Exchange: Identifiable {
     clear()
     editor.resume()
   }
+  func openUpdates() async {
+    guard let c=connection else{return}
+    do {
+      let item: Item=try await c.fetch("updates")
+      guard c==connection else{return}
+      if thread==item.id && busy { warning="Finish your current answer to reload updates."; return }
+      if thread==item.id {clear()}
+      cached.removeValue(forKey:item.id)
+      await open(item)
+    } catch {warning=error.localizedDescription}
+  }
   func clear() {
+    shellOnce=false
     showingSuggestions = false
     if temporary {
       stop()
@@ -527,6 +542,15 @@ struct Exchange: Identifiable {
         payload["model"] = selectedModel.id
         payload["effort"] = pickedEffort
       }
+    }
+    if shellOnce {
+      guard mode == .codex, thread == nil, !temporary, attachment == nil, draftFor == nil else {
+        shellOnce=false
+        warning="Shell turned off. It requires a fresh Codex chat without attachments."
+        return
+      }
+      payload["shell"]=true
+      shellOnce=false
     }
     if let attachment { payload["attach"] = [attachment.id] }
     if let draftFor, !temporary { payload["draft_for"] = draftFor.id }

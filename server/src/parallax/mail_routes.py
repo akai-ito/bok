@@ -1,5 +1,7 @@
 """Owner-only mailbox operations. Reading a message cannot write to a provider."""
 
+import base64
+import mimetypes
 from contextlib import contextmanager
 from datetime import datetime
 from threading import Lock
@@ -37,7 +39,13 @@ class Action(BaseModel):
     destination: str | None = None
 
 
+class Upload(BaseModel):
+    name: str = Field(min_length=1, max_length=180, pattern=r"^[^/\\\x00-\x1f]+$")
+    data: str = Field(min_length=1, max_length=14000000)
+
+
 class Reply(BaseModel):
+    uploads: list[Upload] = Field(default_factory=list, max_length=10)
     reply_all: bool
     files: list[int] = Field(default_factory=list, max_length=30)
     confirmation: str | None = None
@@ -140,6 +148,12 @@ def install(app, home, db):
     def action(key: str, request: Action):
         with changes:
             row = message(key, allow_moved=request.action == "unblock")
+            if request.action in {"move", "trash", "archive", "block"} and mail.pending_reply(
+                db, row
+            ):
+                raise HTTPException(
+                    409, "Save or dismiss the pending reply before moving this email."
+                )
             with connect(home, row["meta"]["provider"]) as (client, cfg):
                 if request.action in {"block", "unblock", "unsubscribe"}:
                     result = subscriptions.apply(db, client, cfg, row, request.action)
@@ -160,6 +174,22 @@ def install(app, home, db):
             with connect(home, row["meta"]["provider"]) as (client, cfg):
                 letter = drafts.original(client, cfg, row)
                 msg = drafts.compose(cfg, letter, draft, request.reply_all, request.files)
+                if sum(len(f.data) for f in request.uploads) > 14000000:
+                    raise HTTPException(413, "Files exceed 10 MiB.")
+                for upload in request.uploads:
+                    try:
+                        data = base64.b64decode(upload.data, validate=True)
+                    except ValueError:
+                        raise HTTPException(422, "Invalid file data.") from None
+                    mime = mimetypes.guess_type(upload.name)[0] or "application/octet-stream"
+                    msg.add_attachment(
+                        data,
+                        maintype=mime.split("/")[0],
+                        subtype=mime.split("/")[1],
+                        filename=upload.name,
+                    )
+                if len(msg.as_bytes()) > 30 * 1024 * 1024:
+                    raise HTTPException(413, "The complete reply exceeds 30 MiB.")
                 digest = identifier(key, str(drafts.fingerprint(msg)))
                 if request.confirmation is None:
                     return {
@@ -192,3 +222,32 @@ def install(app, home, db):
                         409, "Saved to Mail, but Bok changed during the save. Review both copies."
                     )
                 return result
+
+
+def draft_context(home, row):
+    meta = row["meta"]
+    if not meta.get("messageID"):
+        return []
+    with connect(home, meta["provider"]) as (client, cfg):
+        chain = mail.conversation(client, cfg, row, for_model=True)
+        result = []
+        for r in chain:
+            if r["meta"]["messageID"] == meta["messageID"]:
+                continue
+            if r["meta"]["truncated"] or not r["meta"].get("complete"):
+                raw = drafts.raw_message(client, mail.check_origin(client, cfg, r))
+                r["body"] = envelope(raw, 0, datetime.fromisoformat(r["date"]), body_limit=120001)[
+                    "body"
+                ]
+            result.append(
+                {
+                    "from": r["meta"]["sender"],
+                    "sent_by_me": r["meta"]["outgoing"],
+                    "date": r["date"],
+                    "subject": r["title"],
+                    "body": r["body"],
+                }
+            )
+            if sum(len(x["body"]) for x in result) > 120000:
+                raise mail.MailError("This thread exceeds the draft context limit.")
+        return result

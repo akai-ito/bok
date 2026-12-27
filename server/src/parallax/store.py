@@ -283,6 +283,11 @@ class Store:
                         "SELECT * FROM records WHERE source=? AND kind='event'", (replace_source,)
                     )
                 ]
+                from .organize import local_invitation
+
+                for row in rows:
+                    if row["kind"] == "event" and row["meta"].get("invitation"):
+                        local_invitation(db, row)
                 changes(existing, [r for r in rows if r["kind"] == "event"])
                 prepare(db, [r for r in rows if r["kind"] == "mail"])
                 db.execute("DELETE FROM records WHERE source=? AND kind='event'", (replace_source,))

@@ -5,7 +5,7 @@ description = "A single-user personal assistant with an independent, native clie
 requires-python = ">=3.12,<3.15"
 dependencies = [
     "fastapi>=0.115",
-    "httpx>=0.28",
+    "httpx[http2]>=0.28",
     "uvicorn>=0.34",
     "pydantic>=2.11",
     "icalendar>=6",
@@ -19,6 +19,8 @@ dependencies = [
     "pypdf>=6,<8",
     "pillow>=12,<14",
     "dkimpy>=1.1.8,<2",
+    "pyjwt[crypto]>=2.10,<3",
+    "pypdfium2>=4.30,<6",
 ]
 
 [dependency-groups]

@@ -378,3 +378,146 @@ def test_named_recipients_and_thread_survive_edits(account):
         assert str(msg["Cc"]) == "Leo <leo@example.org>"
         assert str(msg["References"]).endswith("<second@example.org> <parent@example.org>")
     assert drafts.save_verified(box, cfg, msg)["saved"]
+
+
+def test_restart_in_snapshot_never_enqueues_history(tmp_path, account, monkeypatch):
+    cfg, box = account
+    db = Store(tmp_path)
+    with db.db() as conn:
+        conn.execute("INSERT INTO preferences VALUES('attention.start','now')")
+    box.folders["INBOX"] = {i: letter().as_bytes() for i in range(1, 61)}
+    fetch = box.fetch
+
+    def cut(ids, fields):
+        if ids[0] > 20:
+            raise ConnectionError
+        return fetch(ids, fields)
+
+    monkeypatch.setattr(box, "fetch", cut)
+    with pytest.raises(ConnectionError):
+        mail.import_folder(db, box, cfg, "INBOX", False)
+    monkeypatch.setattr(box, "fetch", fetch)
+    assert mail.import_folder(db, box, cfg, "INBOX", False) == 60
+    with db.db() as conn:
+        assert conn.execute("SELECT count(*) FROM attention").fetchone()[0] == 0
+
+
+def test_draft_context_finds_children_ignores_unsent_and_preserves_pending(tmp_path, account):
+    import base64
+
+    from parallax import mail_routes
+
+    cfg, box = account
+    parent = letter()
+    del parent["References"]
+    box.folders["INBOX"][1] = parent.as_bytes()
+    child = letter()
+    child.replace_header("Message-ID", "<child@example.org>")
+    child.replace_header("References", "<parent@example.org>")
+    box.folders["Sent"][1] = child.as_bytes()
+    child.replace_header("Message-ID", "<draft@example.org>")
+    box.folders["Drafts"][2] = child.as_bytes()
+    row = mail.matches(box, cfg, "INBOX", ["ALL"], 30)[0]
+    history = mail_routes.draft_context(tmp_path, row)
+    assert len(history) == 1 and history[0]["sent_by_me"]
+    token = "w" * 40
+    app = make_app(tmp_path, token)
+    app.state.store.put([row])
+    with TestClient(app, headers={"Authorization": "Bearer " + token}) as c:
+        draft = c.post(
+            "/v1/notes/draft", json={"origin": row["id"], "title": "Reply", "body": "Example"}
+        ).json()
+        assert (
+            c.post("/v1/mail/" + row["id"] + "/action", json={"action": "archive"}).status_code
+            == 409
+        )
+        path = "/v1/mail/" + draft["id"] + "/reply"
+        req = {
+            "reply_all": True,
+            "uploads": [{"name": "extra.txt", "data": base64.b64encode(b"one").decode()}],
+        }
+        req["confirmation"] = c.post(path, json=req).json()["confirmation"]
+        req["uploads"][0]["data"] = base64.b64encode(b"two").decode()
+        assert c.post(path, json=req).status_code == 409
+        del req["confirmation"]
+        req["confirmation"] = c.post(path, json=req).json()["confirmation"]
+        assert c.post(path, json=req).json()["saved"]
+        assert b"extra.txt" in box.folders["Drafts"][1]
+
+
+async def test_bad_pdf_isolated_and_auditable(tmp_path, account):
+    from zoneinfo import ZoneInfo
+
+    from parallax import attention, audit
+
+    cfg, box = account
+    db = Store(tmp_path)
+    attention.recover(db)
+    msg = letter()
+    del msg["References"]
+    msg.add_attachment(b"bad", maintype="application", subtype="pdf", filename="scan.pdf")
+    box.folders["INBOX"][1] = msg.as_bytes()
+    db.put(mail.matches(box, cfg, "INBOX", ["ALL"], 30), live=True)
+    assert await attention.step(tmp_path, db, ZoneInfo("UTC"))
+    assert next(audit.batches(db, 7))[0]["error"] == "UnreadableAttachment"
+    assert not box.writes
+
+
+def test_uidplus_never_expunge_unverified_or_other_messages(account, monkeypatch):
+    from unittest.mock import Mock
+
+    cfg, box = account
+    item = mail.matches(box, cfg, "INBOX", ["ALL"], 30)[0]
+    box._imap = Mock()
+    box.has_capability = lambda cap: cap == "UIDPLUS"
+    box.copy = Mock(return_value=None)
+    box.delete_messages = Mock()
+    box.uid_expunge = Mock(side_effect=lambda ids: box.folders["INBOX"].pop(ids[0]))
+    box._imap.response.side_effect = [
+        ("COPYUID", [b"21 1 8"]),
+        ("COPYUID", [None]),
+        ("COPYUID", [None]),
+        ("COPYUID", [b"21 1 9"]),
+    ]
+    with pytest.raises(mail.MailError, match="unverified"):
+        mail.apply_action(box, cfg, item, "archive")
+    box.delete_messages.assert_not_called()
+    box.folders["Archive"][9] = box.folders["INBOX"][1]
+    mail.apply_action(box, cfg, item, "archive")
+    box.uid_expunge.assert_called_once_with([1])
+
+
+async def test_removed_mail_does_not_stop_the_queue(tmp_path, account):
+    from zoneinfo import ZoneInfo
+
+    from parallax import attention
+
+    cfg, box = account
+    db = Store(tmp_path)
+    with db.db() as conn:
+        conn.execute("INSERT INTO preferences VALUES('attention.start','now')")
+    box.select_folder("INBOX", True)
+    row = mail.fetch_rows(box, cfg, "INBOX", box.validity, [1])[0]
+    db.put([row], live=True)
+    box.folders["INBOX"].clear()
+    assert await attention.step(tmp_path, db, ZoneInfo("UTC"))
+    with db.db() as conn:
+        assert (
+            json.loads(conn.execute("SELECT summary FROM attention").fetchone()[0])["error"]
+            == "MissingMessage"
+        )
+    assert not box.writes
+
+
+def test_draft_flag_in_watched_folder_is_never_queued(tmp_path, account):
+    cfg, box = account
+    db = Store(tmp_path)
+    with db.db() as conn:
+        conn.execute("INSERT INTO preferences VALUES('attention.start','now')")
+    mail.import_folder(db, box, cfg, "Sent", True)
+    box.flags.add(b"\\Draft")
+    box.folders["Sent"][1] = letter().as_bytes()
+    mail.import_folder(db, box, cfg, "Sent", True)
+    assert not db.search("", "mail", 100, 0)
+    with db.db() as conn:
+        assert conn.execute("SELECT count(*) FROM attention").fetchone()[0] == 0

@@ -158,11 +158,11 @@ struct PlansSheet: View {
     }
   }
   private func overlap(_ entry: CalendarEntry, in list: [CalendarEntry], on date: Date) -> Int {
-    guard let day = cal.dateInterval(of: .day, for: date), let end = entry.end, end > entry.start,
+    guard !entry.cancelled, let day = cal.dateInterval(of: .day, for: date), let end = entry.end, end > entry.start,
       entry.item.date.count != 10
     else { return 0 }
     return list.compactMap { other -> Int? in
-      guard entry.id != other.id, other.item.date.count != 10, let stop = other.end,
+      guard !other.cancelled, entry.id != other.id, other.item.date.count != 10, let stop = other.end,
         stop > other.start
       else { return nil }
       return overlapMinutes(

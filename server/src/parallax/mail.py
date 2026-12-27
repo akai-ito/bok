@@ -53,7 +53,7 @@ def refs(value):
     return list(dict.fromkeys(re.findall(r"<([^<>\s]{1,995})>", str(value or ""))))
 
 
-def envelope(raw, uid, now, *, complete=True):
+def envelope(raw, uid, now, *, complete=True, body_limit=16000):
     letter = email.message_from_bytes(raw, policy=email.policy.default)
     part = letter.get_body(preferencelist=("plain", "html"))
     try:
@@ -82,7 +82,7 @@ def envelope(raw, uid, now, *, complete=True):
         "id": identifier("mail", uid),
         "kind": "mail",
         "title": str(letter.get("Subject") or "No subject")[:300],
-        "body": sender + "\n\n" + body.strip()[:16000],
+        "body": sender + "\n\n" + body.strip()[:body_limit],
         "date": when.astimezone(UTC).isoformat(),
         "source": "Mail",
         "meta": {
@@ -205,6 +205,10 @@ def events(ics, calendar, start, end, zone):
         )
         identity = identifier("occurrence", calendar, str(ev["uid"]), slot)
         title = str(ev.get("summary", "Event"))
+        if str(ev.get("X-BOK-CANCELLED", "")) == "TRUE" or (
+            title.startswith("Cancelled · ") and str(ev.get("TRANSP", "")) == "TRANSPARENT"
+        ):
+            status = "cancelled"
         time = at[11:16] + " – " + until[11:16] if "T" in at else "All day"
         body = "\n".join(x for x in (time, str(ev.get("location", "")), status.capitalize()) if x)
         people = ev.get("attendee", [])
@@ -223,6 +227,7 @@ def events(ics, calendar, start, end, zone):
                     "occurrence": identity,
                     "uid": str(ev["uid"]),
                     "people": contacts,
+                    "invitation": "ATTENDEE" in ev or "ORGANIZER" in ev,
                     "end": until,
                     "status": status,
                 },
@@ -263,13 +268,19 @@ def agenda(config):
             seen = True
             address = url(home, res.findtext(DAV + "href"))
             report = f"""<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
-            <d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR">
+            <d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR">
             <c:comp-filter name="VEVENT"><c:time-range start="{start:%Y%m%d}T000000Z" end="{end:%Y%m%d}T000000Z"/>
             </c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"""
             _, data = dav(c, "REPORT", address, report, 1)
             for resource in checked_responses(data, CAL + "calendar-data"):
                 content = resource.findtext(".//" + CAL + "calendar-data")
-                rows.extend(events(content, address, start, end, zone))
+                items = events(content, address, start, end, zone)
+                href = resource.findtext(DAV + "href")
+                etag = resource.findtext(".//" + DAV + "getetag")
+                if href and etag:
+                    for item in items:
+                        item["meta"].update(resource=url(address, href), etag=etag)
+                rows.extend(items)
         if not seen:
             raise ValueError("No readable calendars returned.")
         return rows

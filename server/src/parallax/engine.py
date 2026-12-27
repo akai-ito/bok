@@ -102,14 +102,34 @@ def codex_error(error):
 
 
 @asynccontextmanager
-async def app_server():
+async def app_server(*, isolated=False):
     """One ephemeral Codex session. No account details leave the host."""
     allowed = ("PATH", "HOME", "USER", "SHELL", "LANG", "TMPDIR", "CODEX_HOME", "SSL_CERT_FILE")
     env = {k: os.environ[k] for k in allowed if k in os.environ}
     with tempfile.TemporaryDirectory(prefix="px-chat-") as root:
         binary = os.environ.get("PARALLAX_CODEX", "codex")
+        command = [binary]
+        if isolated:
+            import pwd
+
+            from .personal import shell_enabled
+
+            if not shell_enabled():
+                raise ModelError("Shell requires a dedicated server account.")
+            user = os.environ["PARALLAX_SHELL_USER"]
+            root = pwd.getpwnam(user).pw_dir
+            command = [
+                "/usr/bin/sudo",
+                "-n",
+                "-H",
+                "-u",
+                user,
+                "--",
+                os.environ.get("PARALLAX_SHELL_CODEX", "/usr/local/bin/codex"),
+            ]
+            env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
         proc = await asyncio.create_subprocess_exec(
-            binary,
+            *command,
             "app-server",
             "--listen",
             "stdio://",
@@ -117,7 +137,7 @@ async def app_server():
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             env=env,
-            cwd=root,
+            cwd="/" if isolated else root,
             limit=4 * 1024 * 1024,
         )
 
@@ -205,23 +225,35 @@ async def available_models():
         return await catalogue(rpc)
 
 
-async def codex(question: str, model: str, *, search=False, effort=None) -> AsyncIterator[dict]:
-    async with app_server() as (root, rpc, send, events):
+async def codex(
+    question: str, model: str, *, search=False, effort=None, shell=False
+) -> AsyncIterator[dict]:
+    async with app_server(isolated=True) if shell else app_server() as (root, rpc, send, events):
         choices = await catalogue(rpc)
         choice = next((item for item in choices if item["id"] == model), None)
         if choice is None:
             raise ModelError("The selected model is unavailable on this account. Check Models.")
         if effort is not None and effort not in choice["efforts"]:
             raise ModelError("That reasoning effort is unavailable for this model.")
+        instructions = INSTRUCTIONS
+        if shell:
+            from .personal import shell_enabled
+
+            if not shell_enabled() or search:
+                raise ModelError("Shell not authorized.")
+            instructions = INSTRUCTIONS.replace(
+                "Don't run commands or read local files.",
+                "Use the read-only shell only for the requested task. Never access credentials, unrelated data or account files. No network.",
+            )
         options = {
             "ephemeral": True,
             "approvalPolicy": "never",
             "sandbox": "read-only",
             "cwd": root,
-            "developerInstructions": INSTRUCTIONS,
+            "developerInstructions": instructions,
             "config": {
                 "web_search": "live" if search else "disabled",
-                "features.shell_tool": False,
+                "features.shell_tool": shell,
                 "features.apps": False,
                 "features.multi_agent": False,
                 "mcp_servers": {},
@@ -239,6 +271,11 @@ async def codex(question: str, model: str, *, search=False, effort=None) -> Asyn
                 "method": "turn/start",
                 "params": {
                     "threadId": tid,
+                    **(
+                        {"sandboxPolicy": {"type": "readOnly", "networkAccess": False}}
+                        if shell
+                        else {}
+                    ),
                     "effort": effort or choice["standard"],
                     "input": [{"type": "text", "text": question, "text_elements": []}],
                 },

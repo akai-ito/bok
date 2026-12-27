@@ -7,22 +7,46 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     UNUserNotificationCenter.current().delegate = self
+    if UserDefaults.standard.bool(forKey:"updatesEnabled") {
+      application.registerForRemoteNotifications()
+    }
     return true
+  }
+  func application(_ application:UIApplication,didRegisterForRemoteNotificationsWithDeviceToken data:Data){
+    guard UserDefaults.standard.bool(forKey:"updatesEnabled") else{return}
+    PushRegistration.submit {
+      do {
+        guard let c=try Connection.current() else {throw Failure("Connect to Bok to receive alerts.")}
+        guard let environment = Bundle.main.object(forInfoDictionaryKey:"BokPushEnvironment") as? String,
+          ["production","development"].contains(environment) else {throw Failure("Check push signing configuration.")}
+        let sandbox=environment == "development"
+        let body=try JSONSerialization.data(withJSONObject:["token": data.map {String(format:"%02x",$0)}.joined(),"sandbox":sandbox])
+        let _:PushState=try await c.fetch("push",method:"POST",json:body)
+        UserDefaults.standard.removeObject(forKey:"updatesError")
+      } catch { UserDefaults.standard.set("Server alert registration failed. Check your server and notification settings.",forKey:"updatesError") }
+    }
+  }
+  func application(_ application:UIApplication,didFailToRegisterForRemoteNotificationsWithError error:Error) {
+    UserDefaults.standard.set("Apple could not register this device for alerts.",forKey:"updatesError")
   }
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-    withCompletionHandler completionHandler: @escaping () -> Void
+    withCompletionHandler completionHandler: @escaping @Sendable () -> Void
   ) {
     if let draft = response.notification.request.content.userInfo["draft"] as? String {
       UserDefaults.standard.set(draft, forKey: "pendingDraft")
     }
-    completionHandler()
+    if UserDefaults.standard.bool(forKey:"updatesEnabled"), response.notification.request.content.userInfo["bok_updates"] as? Bool == true {
+      UserDefaults.standard.set(true,forKey:"pendingUpdates")
+    }
+    DispatchQueue.main.async {completionHandler()}
   }
 }
 @main struct Parallax: App {
   @UIApplicationDelegateAdaptor(LocalAlerts.self) var alerts
   @AppStorage("intentTarget") private var intentTarget = ""
   @AppStorage("pendingDraft") private var pendingDraft = ""
+  @AppStorage("pendingUpdates") private var pendingUpdates = false
   @State private var model = Session()
   @Environment(\.scenePhase) private var phase
   var body: some Scene {
@@ -57,6 +81,12 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
         .onChange(of: phase) { _, value in
           if value == .active, Date().timeIntervalSince(model.lastRefresh) > 60 {
             Task { await model.refresh() }
+          }
+        }
+        .task(id:pendingUpdates && model.connection != nil) {
+          if pendingUpdates,model.connection != nil {
+            await model.openUpdates()
+            pendingUpdates=false
           }
         }
         .task(id: pendingDraft + (model.connection == nil ? "-disconnected" : "-connected")) {

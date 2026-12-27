@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 private struct Provider: Decodable, Identifiable {
   let id, title: String
@@ -287,8 +288,11 @@ struct MailControls: View {
 
 struct MailboxReply: View {
   let item: Item
+  let edited: String
   let finished: () -> Void
   @Environment(Session.self) private var session
+  @State private var adding = false
+  @State private var files: [String: Data] = [:]
   @State private var all = true
   @State private var picked: Set<Int> = []
   @State private var review: ReplyReview?
@@ -323,6 +327,41 @@ struct MailboxReply: View {
                 }))
           }
         }
+        ForEach(files.keys.sorted(), id: \.self) { name in
+          Button("Remove " + name, systemImage: "minus.circle", role: .destructive) {
+            files.removeValue(forKey: name)
+            review = nil
+          }
+        }
+        Button("Attach from Files", systemImage: "paperclip") { adding = true }
+          .fileImporter(isPresented: $adding, allowedContentTypes: [.data]) { selection in
+            do {
+              let url = try selection.get()
+              let room = 10 * 1024 * 1024 - files.values.reduce(0) { $0 + $1.count }
+              guard files[url.lastPathComponent] == nil else {
+                throw Failure("Remove the file with this name before replacing it.")
+              }
+              busy = true
+              Task {
+                defer { busy = false }
+                do {
+                  let data = try await Task.detached {
+                    let granted = url.startAccessingSecurityScopedResource()
+                    defer { if granted { url.stopAccessingSecurityScopedResource() } }
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    guard let data = try handle.read(upToCount: room + 1), !data.isEmpty,
+                      data.count <= room
+                    else { throw Failure("Choose a nonempty file. Total limit is 10 MiB.") }
+                    return data
+                  }.value
+                  files[url.lastPathComponent] = data
+                  review = nil
+                  problem = nil
+                } catch { problem = error.localizedDescription }
+              }
+            } catch { problem = error.localizedDescription }
+          }
         if !picked.isEmpty { Text("\(picked.count) attachment(s) selected") }
         Button(review == nil ? "Review threaded reply" : "Save to account Drafts") {
           Task { await submit() }
@@ -333,6 +372,7 @@ struct MailboxReply: View {
           .foregroundStyle(Ink.secondary)
       }
     }.font(TypeStyle.detail).disabled(busy)
+      .onChange(of: edited) { review = nil }
   }
 
   private func submit() async {
@@ -341,6 +381,10 @@ struct MailboxReply: View {
     defer { busy = false }
     problem = nil
     var body: [String: Any] = ["reply_all": all, "files": picked.sorted()]
+    let snapshot = files
+    body["uploads"] = await Task.detached {
+      snapshot.keys.sorted().map { ["name": $0, "data": snapshot[$0]!.base64EncodedString()] }
+    }.value
     do {
       if let review {
         body["confirmation"] = review.confirmation

@@ -13,6 +13,7 @@ struct CalendarEntry: Identifiable, Sendable {
   var id: String { item.id }
   let item: Item
   let start: Date
+  var cancelled = false
   var tentative = false
   var end: Date?
   var duration: Double?
@@ -90,6 +91,7 @@ struct CalendarIndex: Sendable {
         let stop = end.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(1)
         guard first < window.end, stop > window.start else { continue }
         entry.end = end
+        entry.cancelled = record.extra?.status?.lowercased() == "cancelled"
         entry.tentative = record.extra?.status?.lowercased() == "tentative"
         if allDay {
           entry.time = "All day"

@@ -14,7 +14,7 @@ from fastapi.responses import Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from . import discoveries, mail_routes, routing
+from . import discoveries, mail_routes, personal, routing
 from .answers import LIST_RULES, RULES, ChecklistOutput, Output, checklist_request
 from .engine import ModelError, available_models
 from .store import Store, stamp
@@ -36,6 +36,7 @@ class Chat(BaseModel):
     previous: list[Previous] = Field(default_factory=list, max_length=6)
     attach: list[str] = Field(default_factory=list, max_length=6)
     draft_for: str | None = None
+    shell: bool = False
 
 
 class ModelChoice(BaseModel):
@@ -73,6 +74,7 @@ def make_app(home, key, *, runner=routing.run):
     db.recover()
     app.state.store = db
     mail_routes.install(app, home, db)
+    personal.install(app, home, db)
     active = set()
     slots = asyncio.Semaphore(3)
 
@@ -87,7 +89,12 @@ def make_app(home, key, *, runner=routing.run):
             and req.headers.get("content-type", "").split(";")[0] != "application/json"
         ):
             return Response(status_code=415)
-        if int(req.headers.get("content-length", "0")) > 2_000_000:
+        limit = (
+            14_100_000
+            if req.url.path.startswith("/v1/mail/") and req.url.path.endswith("/reply")
+            else 2_000_000
+        )
+        if int(req.headers.get("content-length", "0")) > limit:
             return Response(status_code=413)
         r = await call_next(req)
         r.headers["Cache-Control"] = "no-store"
@@ -199,6 +206,7 @@ def make_app(home, key, *, runner=routing.run):
             r
             for r in events
             if r["kind"] == "event"
+            and r["meta"].get("status") != "cancelled"
             and address in {p.casefold() for p in r["meta"].get("people", [])}
         ][:4]
 
@@ -360,6 +368,18 @@ def make_app(home, key, *, runner=routing.run):
                 if t["result"].get("status", "complete") == "complete"
             ]
         )
+        if chat.shell and (
+            not personal.shell_enabled()
+            or chat.mode != "codex"
+            or chat.draft_for
+            or chat.attach
+            or previous
+            or chat.previous
+            or chat.temporary
+        ):
+            raise HTTPException(
+                409, "Shell requires an enabled server and a fresh, unattached Codex chat."
+            )
         if chat.draft_for and any(ref != chat.draft_for for ref in chat.attach):
             raise HTTPException(422, "Reply target must match the selected email.")
         docs = []
@@ -379,10 +399,18 @@ def make_app(home, key, *, runner=routing.run):
             task = "Write only the requested draft reply to the last email. Never send it. " + task
         selected = chat.model or routing.defaults(db)["mail" if chat.draft_for else "chat"]
         checklist = not chat.draft_for and checklist_request(task)
+        payload = {"prior": previous, "sources": docs}
+        if not chat.temporary and not chat.shell:
+            memory = personal.notes(db)
+            if chat.draft_for and memory.voice:
+                payload["owner_writing_preferences"] = memory.voice
+            if not chat.draft_for and memory.profile:
+                payload["owner_profile"] = memory.profile
+        if chat.draft_for and item["meta"].get("provider"):
+            payload["mail_thread"] = await asyncio.to_thread(mail_routes.draft_context, home, item)
+        payload["request"] = task
         prompt = (
-            (LIST_RULES if checklist else RULES)
-            + "\n"
-            + json.dumps({"prior": previous, "sources": docs, "request": task}, ensure_ascii=False)
+            (LIST_RULES if checklist else RULES) + "\n" + json.dumps(payload, ensure_ascii=False)
         )
 
         async def events():
@@ -403,7 +431,8 @@ def make_app(home, key, *, runner=routing.run):
                         prompt,
                         model=selected,
                         effort=chat.effort,
-                        search=not chat.draft_for,
+                        search=not chat.draft_for and not chat.shell,
+                        **({"shell": True} if chat.shell else {}),
                     ):
                         kind = event["type"]
                         if (

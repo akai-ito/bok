@@ -66,18 +66,24 @@ The phone can preview PDF text, pictures, plain text and invitation details. The
 256 KiB of each message is imported, with 16,000 body characters retained. Complete messages
 with up to 12,000 sender and body characters can be used for assisted drafts. Use Download full
 message when an attachment pushes a short email over the preview limit. This and file
-previews retrieve the exact original up to 30 MiB. There is no OCR or image understanding in the worker.
+previews retrieve the exact original up to 30 MiB. In the worker, local Qwen reads pictures
+and scanned pages (up to eight scans in a PDF of up to 80 pages). The original image stays
+on the Studio or server. Extracted text can be included in hosted escalations and manual audits.
+Unreadable attachments go to review. Visual or clipped evidence requires review except for a
+single explicitly attributed contact photo.
 Provider search and previews do not themselves enqueue automation.
 
 Write access defaults off. Set `allow_changes` to true per account to enable explicit
 read/unread, flag/unflag, move, archive, bin, sender blocking, signed one-click unsubscribe and
-saving drafts. Move requires IMAP MOVE. Blocking stores an account-specific rule for future
+saving drafts. Moves need IMAP MOVE or UIDPLUS with a verified copy and targeted expunge. Blocking stores an account-specific rule for future
 incoming mail handled by the worker. Unblock from the original blocked item.
 Only allow trusted exact HTTPS hosts in `unsubscribe_hosts`. The server verifies signed list
 headers, refuses redirects and never sends mail to unsubscribe.
 
 Prepare a reply, edit it, choose Reply or Reply All, and review the account, To, Cc, signature,
-quoted plain text and selected original attachments. The app requests a second confirmation
+quoted text, original attachments and new files. Manual replies include linked received and
+sent bodies, excluding unsent drafts. The thread limit is 100 identifiers and 120,000 extra
+body characters. If exceeded, the request stops. The app requests a second confirmation
 after changes. Saving appends to Drafts and reads the result back. Send from your mail app.
 If verification fails, inspect Drafts before retrying. A changed mailbox copy is not overwritten.
 
@@ -91,19 +97,25 @@ Stopping the process pauses processing. New inputs can queue during downtime. St
 manual browsing and the initial mailbox snapshot do not trigger old commitments.
 
 - The Studio classifier receives the current message, direction, timestamps and earlier
-  messages. Messaging context uses up to 16 prior messages from the same conversation plus
+  messages. The quoted parent is marked by index when found. Messaging context uses up to 16 prior messages from the same conversation plus
   an available older reply target. Mail follows reply headers. Available attached PDF text
-  and calendar invitations can enter the decision. Inputs are bounded excerpts.
+  and calendar invitations can enter the decision. The new body has a 6,000-character budget,
+  prior bodies share 10,000 characters (minimum 350 each), and file extracts share 8,000.
+  The classifier answers separate calendar, contact, importance and complexity questions.
+  Only incoming mail gets the additional triage question.
 - Simple decisions go to local Qwen. A confident no-action classification ends there.
-  High stakes, complexity or any classification below 0.80 routes to hosted Codex.
+  For messaging and sent mail, two negative calendar and contact answers at 0.95 or higher
+  end processing even if the exchange was complex. Otherwise high stakes, complexity or any
+  classification below 0.80 routes to hosted Codex.
   Background requests disable web search. The worker never sends a message.
 - WhatsApp and Telegram text may go to either model for calendar and contact evaluation.
   Normal chat attachments still exclude these sources. Live message edits can be reconsidered.
   Removed messages can leave earlier decision excerpts in the private database.
 - Proposed changes require supporting text. Review items and prepared drafts appear in the
   **Assistant Updates** chat. A review entry describes a proposal. It is not an approval button.
-  There is no APNs delivery from this worker.
-- The first version keeps decision records in the server database. Errors stop the worker.
+  Optional push alerts open the same thread.
+- The first version keeps decision records in the server database. Moved messages, unreadable
+  documents and overlong threads affect one item. Service failures stop the worker.
   On restart, unfinished classification resumes. If an action may have started, Assistant Updates
   flags the interruption for review. Check the account before taking further action.
 
@@ -115,12 +127,38 @@ engineering choices, not calibrated probabilities. Validate with review-only ope
   filing. `auto_lists` additionally allows blocking and verified one-click unsubscribe.
 - Calendar needs `auto_calendar` and a private writable iCloud CalDAV `calendar_url` ending
   in a slash. Only confirmed proposals with high classifier confidence can write. Changes and
-  cancellations require an exact previous time, the same source conversation and an unchanged
-  Bok-created event. Invitations and recurring series remain for review.
+  cancellations require a matching title, exact prior time and unchanged resource version.
+  Set `auto_external` to allow a unique imported event in that calendar even if another source
+  created it. A move needs explicit old and new times with the new date. A short confirmation
+  can support a new booking only when it points to the quoted proposal. Recurrences need review.
+  Cancellations keep a visible, free, silent entry. Changes to invitations with organizers or
+  attendees apply only inside Bok, until the provider version changes. Apple Calendar and other
+  participants do not receive those edits.
 - Contacts need `auto_contacts` and a private iCloud CardDAV `addressbook_url` ending in a slash.
   The worker can fill an empty birthday, phone, email, company, job, nickname or website on a
-  single exact full-name match. Existing values and pictures are preserved. Unknown birthday
-  years are omitted. Use the native iPhone contact editor for other changes.
+  single exact full-name match. Address, department and notes are supported too. A birthday
+  needs an explicit date. Unknown years are omitted. Optional `auto_create_contacts` permits
+  a new name with a phone or email, `auto_photos` fills a missing photo from an explicitly
+  named mail image and `auto_corrections` permits an explicit old-to-new change of one value.
+  Use the native iPhone contact editor for other changes, including photo replacement.
+
+## Assistant settings
+
+- GET /v1/personal returns memory and shell availability. PUT /v1/personal saves profile
+  (6,000 characters) and voice (3,000). The owner edits these fields. Ordinary chat receives
+  the profile and drafted mail receives voice. Temporary and shell turns omit both.
+- POST /v1/push registers one iPhone with a hex token and sandbox boolean. DELETE /v1/push
+  removes it. Supply an owner-only apns.json with team, topic, key_id and private_key.
+  Set BOK_PUSH_ENVIRONMENT to match signing and enable Push Notifications for that app ID.
+  The APNs alert contains only generic text and a routing flag. GET /v1/updates returns
+  the latest Assistant Updates thread reference, or 404 before the first update.
+- For one read-only Codex turn, enable the switch in a fresh chat. POST /v1/chat accepts
+  shell=true only without history, sources, temporary mode or drafting. Shell commands are
+  sandboxed without network access, and can read anything accessible to the tool account.
+  Server opt-in requires PARALLAX_ALLOW_SHELL=1 and PARALLAX_SHELL_USER for a separate
+  non-root user with its own Codex session, no access to personal data or service credentials,
+  and permission to launch only its configured Codex app-server via noninteractive sudo.
+  PARALLAX_SHELL_CODEX defaults to /usr/local/bin/codex. Background work has no shell.
 
 ## Mail API
 
@@ -137,7 +175,7 @@ an empty object. Provider operations can take longer than local browsing.
 | POST /v1/mail/{id}/files | Empty body. Attachment part numbers, names and MIME types |
 | POST /v1/mail/{id}/files/{part} | Empty body. Text or base64 JPEG preview when supported |
 | POST /v1/mail/{id}/action | action and optional destination. Returns the updated record |
-| POST /v1/mail/{draft}/reply | reply_all and files. Repeat with confirmation to save to Drafts |
+| POST /v1/mail/{draft}/reply | reply_all, files and optional uploads (name, base64 data). Repeat with confirmation to save to Drafts |
 
 Actions are read, unread, flag, unflag, move, archive, trash, block, unblock and unsubscribe.
 Provider IDs are icloud, gmail and outlook. A saved reply changes from draft to mailbox.

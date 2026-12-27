@@ -530,9 +530,9 @@ struct ItemPage: View {
             DraftReminder(item: item)
             if changed {
               Text("Save your edits to review the threaded reply.").foregroundStyle(Ink.secondary)
-            } else {
-              MailboxReply(item: item, finished: finishRemoval).id(edited)
             }
+            MailboxReply(item: item, edited: edited, finished: finishRemoval)
+              .disabled(changed || saving || removing)
           }
         } else {
           reading
@@ -832,6 +832,9 @@ struct SettingsView: View {
 
   var body: some View {
     Form {
+      if m.connection != nil {
+        Section { NavigationLink("Assistant, memory & contacts") { PersonalSettings() } }
+      }
       Section("Health") {
         NavigationLink {
           HealthSettings()
@@ -906,6 +909,9 @@ struct SettingsView: View {
           ) {
             Button("Disconnect", role: .destructive) {
               do {
+                if UserDefaults.standard.bool(forKey: "updatesEnabled") {
+                  throw Failure("Turn off server alerts under Assistant before disconnecting.")
+                }
                 try Connection.forget()
                 status = nil
                 m.connection = nil
@@ -936,6 +942,9 @@ struct SettingsView: View {
       let result: Status = try await c.fetch("status")
       try Task.checkCancellation()
       if save {
+        if let previous=m.connection, previous != c, UserDefaults.standard.bool(forKey:"updatesEnabled") {
+          throw Failure("Turn off server alerts before changing servers.")
+        }
         try c.save()
         if let previous = m.connection, previous.token != c.token || previous.address != c.address {
           m.resetAccount()

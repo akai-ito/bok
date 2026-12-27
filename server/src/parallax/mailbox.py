@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import ssl
 import tempfile
 import time
@@ -27,6 +28,14 @@ PREVIEW = 262144
 
 class MailError(Exception):
     """Safe to display. Never include source data or provider diagnostics."""
+
+
+class MissingMessage(MailError):
+    pass
+
+
+class ThreadLimit(MailError):
+    pass
 
 
 def account(home, provider):
@@ -133,7 +142,7 @@ def fetch_rows(client, cfg, folder, validity, uids, *, sent=False):
     rows = []
     for uid in uids:
         if uid not in results:
-            raise MailError("A message changed during retrieval. Refresh the mailbox.")
+            raise MissingMessage("A message changed during retrieval. Refresh the mailbox.")
         fields = results[uid]
         raw = fields[b"BODY[]<0>"]
         row = envelope(
@@ -152,6 +161,7 @@ def fetch_rows(client, cfg, folder, validity, uids, *, sent=False):
             validity=int(validity),
             mailUID=uid,
             outgoing=sent,
+            isDraft=b"\\draft" in {x.lower() for x in fields[b"FLAGS"]},
             **flags_of(fields[b"FLAGS"]),
         )
         rows.append(row)
@@ -175,15 +185,23 @@ def import_folder(db, client, cfg, folder, sent):
     else:
         count = selected[b"EXISTS"]
         ids = sorted(client.search([f"{max(1, count - 59)}:{count}"])) if count else []
+    # Finish the first snapshot and its watermark in a single transaction.
+    initial = []
     for offset in range(0, max(1, len(ids)), 20):
         batch = ids[offset : offset + 20]
         rows = fetch_rows(client, cfg, folder, validity, batch, sent=sent)
+        rows = [r for r in rows if not r["meta"].get("isDraft")]
         if batch:
             last = batch[-1]
+        if saved is None:
+            initial.extend(rows)
+            if offset + 20 < len(ids):
+                continue
+            rows = initial
         db.put(
             rows,
             mail_cursor=(cursor, json.dumps([validity, last])),
-            incoming=not sent,
+            incoming=not sent and saved is not None,
             live=saved is not None,
         )
     db.status(NAMES[cfg["provider"]] + (" Sent" if sent else " Inbox"), len(ids), "Synced")
@@ -235,7 +253,7 @@ def check_origin(client, cfg, item, *, write=False):
         raise MailError("The folder was replaced. Search again.")
     uid = meta["mailUID"]
     if uid not in client.fetch([uid], ["FLAGS"]):
-        raise MailError("This message is no longer in that folder.")
+        raise MissingMessage("This message is no longer in that folder.")
     return uid
 
 
@@ -260,11 +278,14 @@ def matches(client, cfg, folder, criteria, limit, anchor=None):
     return fetch_rows(client, cfg, folder, selected[b"UIDVALIDITY"], ids[:limit], sent=sent)
 
 
-def conversation(client, cfg, item):
+def conversation(client, cfg, item, *, for_model=False):
     """Follow the actual References graph, excluding subject-only and substring matches."""
     check_origin(client, cfg, item)
     listing = folders(client)
     sent = special(cfg, listing, "sent")
+    if for_model:
+        drafts = special(cfg, listing, "drafts")
+        listing = [name for name in listing if name != drafts and b"\\drafts" not in listing[name]]
     messages = {}
     pending = set(item["meta"]["references"])
     if mid := item["meta"].get("messageID"):
@@ -272,7 +293,7 @@ def conversation(client, cfg, item):
     checked = set()
     while pending:
         if len(checked) + len(pending) > 100:
-            raise MailError("This thread exceeds the 100-message review limit.")
+            raise ThreadLimit("This thread exceeds the 100-message review limit.")
         batch = sorted(pending)[:8]
         pending.difference_update(batch)
         checked.update(batch)
@@ -286,22 +307,34 @@ def conversation(client, cfg, item):
             selected = client.select_folder(folder, readonly=True)
             ids = client.search(criteria)
             if len(ids) > 100:
-                raise MailError("This thread exceeds the 100-message review limit.")
+                raise ThreadLimit("This thread exceeds the 100-message review limit.")
             rows = fetch_rows(
                 client, cfg, folder, selected[b"UIDVALIDITY"], ids, sent=folder == sent
             )
             for row in rows:
                 meta = row["meta"]
                 mid = meta.get("messageID")
-                if not mid:
+                if not mid or (for_model and meta.get("isDraft")):
                     continue
                 links = set(meta["references"] + [mid])
                 if links.intersection(batch):
-                    messages.setdefault(mid, row)
+                    if mid not in messages or meta["outgoing"]:
+                        messages[mid] = row
                     pending.update(links - checked)
     if item["meta"]["messageID"] not in messages:
         raise MailError("The server could not locate the exact thread.")
     return sorted(messages.values(), key=lambda row: row["date"])
+
+
+def pending_reply(db, row):
+    with db.db() as conn:
+        return (
+            conn.execute(
+                "SELECT 1 FROM records WHERE kind='draft' AND json_extract(meta,'$.origin')=?",
+                (row["id"],),
+            ).fetchone()
+            is not None
+        )
 
 
 def apply_action(client, cfg, item, action, destination=None):
@@ -328,8 +361,33 @@ def apply_action(client, cfg, item, action, destination=None):
         or destination == meta["folder"]
     ):
         raise MailError("Choose a different existing folder.")
-    if not client.has_capability("MOVE"):
-        raise MailError("The server does not support IMAP MOVE.")
-    client.move([uid], destination)
+    if client.has_capability("MOVE"):
+        client.move([uid], destination)
+    elif client.has_capability("UIDPLUS"):
+        # A provider without MOVE must prove the exact copy before retiring the source UID.
+        # imaplib stores the tagged success code separately from IMAPClient.copy's result.
+        client._imap.response("COPYUID")
+        client.copy([uid], destination)
+        _, codes = client._imap.response("COPYUID")
+        proof = (
+            re.fullmatch(rb"(\d+) (\d+) (\d+)", codes[0] or b"")
+            if codes and len(codes) == 1
+            else None
+        )
+        if not proof or int(proof[2]) != uid:
+            raise MailError("Copy unverified. Check both folders before retrying.")
+        dest = client.select_folder(destination, readonly=True)
+        copy_uid = int(proof[3])
+        if dest[b"UIDVALIDITY"] != int(proof[1]) or copy_uid not in client.fetch(
+            [copy_uid], ["FLAGS"]
+        ):
+            raise MailError("Copy not found. Check both folders before retrying.")
+        check_origin(client, cfg, item, write=True)
+        client.delete_messages([uid])
+        client.uid_expunge([uid])
+    else:
+        raise MailError("The mailbox needs MOVE or UIDPLUS.")
+    if uid in client.fetch([uid], ["FLAGS"]):
+        raise MailError("Move not verified. Check both folders before retrying.")
     meta.update(movedTo=destination)
     return item

@@ -21,17 +21,20 @@ targets:
       base:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
+        BOK_PUSH_ENVIRONMENT: development
     configFiles:
       Debug: Config/App.xcconfig
       Release: Config/App.xcconfig
     entitlements:
       path: Config/Parallax.entitlements
       properties:
+        aps-environment: $(BOK_PUSH_ENVIRONMENT)
         com.apple.developer.healthkit: true
         com.apple.developer.usernotifications.time-sensitive: true
     info:
       path: Config/App.generated.plist
       properties:
+        BokPushEnvironment: $(BOK_PUSH_ENVIRONMENT)
         CFBundleDisplayName: Parallax
         UIUserInterfaceStyle: Dark
         UILaunchScreen: {}

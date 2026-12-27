@@ -120,7 +120,7 @@ def defaults(db):
     return {task: saved.get(task, DEFAULT_MODEL) for task in PURPOSES}
 
 
-async def run(mode, query, prompt, *, model, search, effort=None):
+async def run(mode, query, prompt, *, model, search, effort=None, shell=False):
     if mode in ("auto", "studio") and not STUDIO:
         raise ModelError("Configure the Studio endpoint first.")
     if mode == "auto":
@@ -149,7 +149,11 @@ async def run(mode, query, prompt, *, model, search, effort=None):
         }
     label = mode
     generator = (
-        local(prompt) if label == "studio" else codex(prompt, model, search=search, effort=effort)
+        local(prompt)
+        if label == "studio"
+        else codex(
+            prompt, model, search=search, effort=effort, **({"shell": True} if shell else {})
+        )
     )
     start = monotonic()
     waiting = True
