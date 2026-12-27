@@ -20,8 +20,14 @@ uv run parallax serve
 
 Initialization creates a random access key in `~/.local/share/parallax/access.token`, once.
 To use a different data directory, set `PARALLAX_HOME` on every command. Protect this directory
-with mode 0700. Back it up securely with the service stopped, or use SQLite's backup API for
-the databases. It contains personal conversations, login sessions and credentials in readable form.
+with mode 0700. It contains personal conversations, login sessions and credentials in readable
+form. Protect backup copies as carefully as the originals.
+
+For a consistent offline copy, pause **all** writers, including the API, source watchers and
+one-off imports. SQLite’s online backup API can capture an open database. That snapshot covers
+one database. Account sessions, credentials, settings and device-only records have separate
+recovery needs. Rehearse restoration in isolation with account connections disabled. Verify
+integrity and open representative conversations, drafts and workouts before relying on a backup.
 
 For the iOS simulator on the same Mac, use `http://127.0.0.1:18745`. On a Linux host joined to
 a tailnet, one possible private endpoint is `tailscale serve --bg --https=9444 http://127.0.0.1:18745`.
@@ -125,6 +131,11 @@ For each configured account, explicitly enable the corresponding service, for ex
 `telegram` and `whatsapp`. An account failure stops its watcher. Check its status before
 restarting. User services depend on the host's login and lingering policy.
 
+The main service reads `service.env`. The source template does not. If you choose a custom
+`PARALLAX_HOME`, configure the same absolute directory for the main service, each source service
+and any manual imports. Otherwise they can silently use different stores. Keep model secrets
+out of the source services.
+
 ## Verification
 
 ```sh
@@ -133,12 +144,14 @@ uv run --frozen ruff check src tests
 uv run --frozen ruff format --check src tests
 uv run --frozen pytest -q
 cd ../ios
+swift test --package-path Logic
 xcodegen generate
 xcodebuild -project Parallax.xcodeproj -scheme Parallax \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
-Use **Product → Test** on a dedicated simulator for the standard UI suite. The live model and
+On a dedicated iPhone simulator use **Product → Test** on the **DesignLab** scheme to inspect
+the shared components and on the **Parallax** scheme to run the standard UI suite. The live model and
 example database journeys are excluded by default. The example store can be created with
 `uv run python tests/example.py /path/to/a/new/directory` from `server`. Use that directory as
 `PARALLAX_HOME` on an isolated test service. Never use a personal account for public screenshots.

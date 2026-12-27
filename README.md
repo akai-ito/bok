@@ -77,6 +77,14 @@ There is no automatic delivery, unattended discovery engine, voice conversation,
 writer. Account linking is optional. Review provider terms and the unofficial WhatsApp client risk
 before pairing. The server is a single-user application and has no public signup flow.
 
+## Explore the design system
+
+The [engineering guide](docs/engineering.md) explains how to review a feature, from design
+tokens and interaction states to safe retries and data recovery. Run the **DesignLab** scheme
+on an iPhone simulator to try the shared controls, inspect colour pairings and replay a list as
+it streams. Use the appearance menu to test large text, reduced motion and solid surfaces.
+No service or account is needed for the catalogue.
+
 ## Contribute
 
 The [HTTP contract](docs/contract.md) describes streaming, retries and storage.
