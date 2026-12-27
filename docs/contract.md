@@ -9,6 +9,8 @@ by default. The separate enrollment process never serves chat requests.
 | GET /v1/home | Recent chat titles, the draft queue, the discovery shelf and Studio availability |
 | GET /v1/records/{id} | One record, for a specific draft or source |
 | GET /v1/related/{id} | Upcoming calendar occurrences with the same participant address as a mail item or draft |
+| GET /v1/models | Available Codex text models, supported reasoning efforts, standard efforts and saved task defaults |
+| PUT /v1/models/{purpose} | Save a valid model ID for chat, mail or discovery |
 | GET /v1/receipts | Whether routine receipt acknowledgements are enabled |
 | PUT /v1/receipts?enabled=true | Opt in for future complete requests, or pass false to disable |
 | GET /v1/discoveries | Available findings and at most one featured ID per UTC day |
@@ -34,6 +36,17 @@ A searchable item has `id`, `kind`, `source`, `title`, `body`, `date` and `meta`
 are device-only. The server stores manually entered sets. The date is a local calendar day for
 all-day entries and an ISO timestamp for timed entries. Event metadata includes the provider UID.
 
+The status of each source includes `last`, the time of its last completed sync. It is null
+until the first success. A stopped source keeps its previous successful time and count.
+
+When Mail confirms a message is queued, the client remembers the pending archive locally.
+Acknowledging it again is safe. This endpoint never sends mail. An edit arriving after a
+draft is archived or deleted returns 404.
+
+A workout takes one to 1,000 sets. Supply a stable UUID in `id` to retry a save.
+Identical requests with that ID return the original record. Conflicting content returns 409.
+Omitting the ID creates a new record per request.
+
 Home uses the first question as a stable conversation title, sorted by the latest turn.
 Search with `kind=chat` to restrict results to conversations. A text query searches questions,
 answers and visible panel content. Each result represents the latest match in one conversation,
@@ -54,8 +67,18 @@ boundary independently checks every selected record and its provenance.
 }
 ```
 
-`mode` accepts `codex`, `studio`, `auto` or `web`. The last two enable routing and explicit web
-search respectively. Auto can select web search. A model sees the request, up to six preceding
+`mode` accepts `codex`, `studio` or `auto`. Ordinary Codex turns have live web search available
+even with attachments. A turn with `draft_for` uses the mail workflow and disables search.
+Studio answers locally. Automatic uses the decision model to pick Codex or Studio.
+
+The optional `model` and `effort` fields on a Codex request apply to that answer only.
+Use the IDs and effort strings in `GET /v1/models`. The server checks the model and effort
+against the signed-in account before asking the question. An unavailable choice stops the request.
+The standard effort comes from the chosen model. The body of `PUT /v1/models/chat`, for
+example, is `{"model":"gpt-6.1-terra"}`. The other purposes are `mail` and `discovery`.
+Model defaults apply when Codex answers, including after an automatic routing decision.
+
+A model sees the request, up to six preceding
 completed turns, and up to six explicitly attached source records. The server refuses messaging
 records and derivatives. To generate an editable draft, send `draft_for` with the source mail ID.
 The server checks that the reply and attachment refer to the same email.
@@ -65,8 +88,12 @@ stream in a reverse proxy. The first `start` supplies the thread and turn UUIDs.
 can include `model`, `tool`, `delta`, `usage`, `notice` and `panel`. Only `done` marks success.
 Treat a stream ending without it as interrupted. A terminal `error` contains a safe label.
 
+The completed routing tool event in automatic mode carries a machine-readable `engine`.
+The first visible output can be text or a panel. An invalid panel or a requested draft with
+no text ends in an error. The server leaves an interrupted turn out of future context.
+
 A non-temporary client can provide its own `turn` UUID. Retry with the same request, including
-the question, mode, attachments and draft target, to receive a completed answer without creating
+the question, mode, model and effort overrides, attachments and draft target, to receive a completed answer without creating
 a second draft. If present, `thread` must match the original conversation. A changed request or
 a concurrent or interrupted turn returns 409. Send `thread` to continue. An interrupted entry stays in history and is excluded from subsequent
 context. A temporary turn stays out of the conversation database. Pass `previous` as question and

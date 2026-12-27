@@ -40,7 +40,7 @@ The phone keeps it in Keychain. Never put a key in a URL, screenshot or issue.
 | Variable | Purpose |
 | --- | --- |
 | `PARALLAX_CODEX` | Absolute path to the signed-in Codex executable. Defaults to `codex` on PATH |
-| `PARALLAX_MODEL` | Optional explicit model name supported by this account |
+| `PARALLAX_MODEL` | Initial Codex model ID for each task. Defaults to `gpt-6.1-terra` |
 | `PARALLAX_STUDIO` | Private Ollama base address with access to `/api/chat` and `/v1/systemone` |
 | `PARALLAX_LOCAL` | Installed chat model, default `qwen4:35b-a3b-nvfp4` |
 | `PARALLAX_DECIDER` | Installed decision model, default `pplx-decider-flash:4b` |
@@ -50,6 +50,11 @@ loopback on the service host. Set `PARALLAX_STUDIO=http://127.0.0.1:18747` when 
 port to the model host's local port 11434. Automatic mode asks the decision model to select the
 route. Codex web search requires access from the service host. The app does not require an
 OpenAI API key.
+
+**Settings → Model defaults** sets the Codex model for chat, mail drafts and discovery independently.
+The composer offers model and reasoning effort for a single answer. Chat can search the web as
+needed. Usage since this change separates turns that start a search from other Codex calls.
+Earlier Codex totals include both. Discovery has its own research counter.
 
 Use **Tools → Server activity** for daily aggregates. A Prometheus scraper can read `/metrics`
 with the same bearer key. The optional environment variables `PARALLAX_CODEX_USD_PER_MILLION`,
@@ -131,10 +136,10 @@ For each configured account, explicitly enable the corresponding service, for ex
 `telegram` and `whatsapp`. An account failure stops its watcher. Check its status before
 restarting. User services depend on the host's login and lingering policy.
 
-The main service reads `service.env`. The source template does not. If you choose a custom
-`PARALLAX_HOME`, configure the same absolute directory for the main service, each source service
-and any manual imports. Otherwise they can silently use different stores. Keep model secrets
-out of the source services.
+Only the main service reads `service.env`. Both units read the optional
+`~/.local/share/parallax/storage.env`. For a custom store put a single
+`PARALLAX_HOME=/absolute/path/to/data` line in that file, set its mode to 0600 and export the
+same value for manual imports. Keep model secrets in `service.env`.
 
 ## Verification
 
@@ -157,6 +162,9 @@ example database journeys are excluded by default. The example store can be crea
 `PARALLAX_HOME` on an isolated test service. Never use a personal account for public screenshots.
 
 To test the interactive flows, enable individual tests under the Parallax scheme in Xcode.
+`testModelPicker` exercises menus without sending a question. Its example account needs Terra
+and GPT-6 Luna. Run `testPendingMailArchive` last on a fresh example store. It simulates a pending acknowledgement
+and removes the example draft from review without opening Mail.
 `testExampleServerScreens` expects the example inbox. `testLeaveDuringReply` creates a fictional
 chat on that example server and uses a model. `testLiveReply`, `testReadingAndStop` and
 `testGroceryInteraction` require an authenticated service with a working model and use temporary

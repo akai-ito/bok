@@ -77,13 +77,22 @@ There is no automatic delivery, unattended discovery engine, voice conversation,
 writer. Account linking is optional. Review provider terms and the unofficial WhatsApp client risk
 before pairing. The server is a single-user application and has no public signup flow.
 
+## Choose how to answer
+
+Codex starts with GPT-6.1 Terra and can search the web when a question calls for it.
+Tap the model under a draft question to choose a different model or reasoning effort for one
+answer. **Settings → Model defaults** keeps separate choices for chat, mail drafts and discovery.
+The picker reads the signed-in account’s available text models. A dedicated mail draft uses
+the email without web search and always waits for review. With a configured local model host,
+**Mac Studio** answers locally and **Automatic** picks between local and hosted models.
+
 ## Explore the design system
 
-The [engineering guide](docs/engineering.md) explains how to review a feature, from design
-tokens and interaction states to safe retries and data recovery. Run the **DesignLab** scheme
-on an iPhone simulator to try the shared controls, inspect colour pairings and replay a list as
-it streams. Use the appearance menu to test large text, reduced motion and solid surfaces.
-No service or account is needed for the catalogue.
+Open **Tools → Design Lab** in a Debug build or run the **DesignLab** simulator scheme.
+Try the same checklist and search filters as the app, inspect colour pairings, or drag through
+the effort preview on the Motion tab. Samples work offline and leave your model and workout
+settings alone. An iPhone is needed to feel the feedback.
+The [engineering guide](docs/engineering.md) explains how to review a feature and its failure cases.
 
 ## Contribute
 
