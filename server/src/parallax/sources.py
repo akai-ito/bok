@@ -2,9 +2,13 @@
 
 import asyncio
 import errno
+import hashlib
+import io
 import json
 import logging
 import socket
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from time import monotonic, sleep
 
@@ -47,6 +51,22 @@ def media(name, mime, size):
     }
 
 
+def image_signature(data):
+    """A short brightness pattern for finding possible resizes, never proof of identity."""
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > 32_000_000:
+                return None
+            small = ImageOps.exif_transpose(image).convert("L").resize((9, 8))
+            pixels = small.tobytes()
+    except (ValueError, OSError, Image.DecompressionBombError):
+        return None
+    bits = sum((pixels[i] > pixels[i + 1]) << i for i in range(71) if i % 9 != 8)
+    return f"{bits:x}" if bits.bit_count() >= 8 else None
+
+
 async def download(home, row, fetch):
     item = row["meta"].get("media")
     if not item:
@@ -62,6 +82,12 @@ async def download(home, row, fetch):
             row["meta"]["media"] = await asyncio.to_thread(
                 tools_files.export, home, data, item["name"], item["mime"]
             )
+        downloaded = row["meta"]["media"]
+        downloaded["sha256"] = hashlib.sha256(data).hexdigest()
+        if item["mime"].startswith("image/") and (
+            signature := await asyncio.to_thread(image_signature, data)
+        ):
+            downloaded["visual"] = signature
         if item["mime"].split(";")[0].lower() == "text/calendar" or item["name"].lower().endswith(
             ".ics"
         ):
@@ -203,6 +229,23 @@ async def telegram_live(db, msg, row, *, catchup=False):
     store_message(db, row, catchup=catchup)
 
 
+async def monitor_connection(db, service, tasks, connected, seconds=None):
+    # Quiet conversations need the same liveness signal as busy ones.
+    deadline = monotonic() + seconds if seconds is not None else None
+    while True:
+        delay = min(240, max(0, deadline - monotonic())) if deadline is not None else 240
+        done, _ = await asyncio.wait(tasks, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+        if done or (deadline is not None and monotonic() >= deadline):
+            return
+        if not connected():
+            raise ConnectionError(f"{service} disconnected.")
+        with db.db() as conn:
+            conn.execute(
+                "UPDATE sync SET last=? WHERE source=? AND status='Receiving'",
+                (datetime.now(UTC).isoformat(), service),
+            )
+
+
 async def read_telegram(db, watch=False):
     from telethon import errors, events, utils
 
@@ -266,7 +309,13 @@ async def read_telegram(db, watch=False):
         ready = True
         db.status("Telegram", count, "Receiving" if watch else "History imported")
         if watch:
-            await client.run_until_disconnected()
+            listener = asyncio.ensure_future(client.run_until_disconnected())
+            try:
+                await monitor_connection(db, "Telegram", [listener], lambda: client.is_connected())
+                await listener
+            finally:
+                listener.cancel()
+                await asyncio.gather(listener, return_exceptions=True)
             raise ConnectionError("Telegram disconnected.")
     except (errors.ServerError, errors.TimedOutError) as error:
         raise ConnectionError("Telegram unavailable.") from error
@@ -312,6 +361,14 @@ def wa_details(message):
             )
             context = item.contextInfo
             meta["media"] = media(name, item.mimetype, item.fileLength)
+            if len(item.fileSHA256) == 32:
+                meta["media"]["sha256"] = item.fileSHA256.hex()
+            if (
+                field == "imageMessage"
+                and item.JPEGThumbnail
+                and (pattern := image_signature(item.JPEGThumbnail))
+            ):
+                meta["media"]["visual"] = pattern
             text = (item.caption + "\n[" + name + "]").strip()
             break
     for field in ("eventMessage", "eventInviteMessage"):
@@ -354,6 +411,7 @@ def wa_item(channel, mid, ts, name, message, mine, speaker=None):
         "WhatsApp", channel, mid, instant(ts), name or channel.partition("@")[0], text, mine
     )
     row["meta"].update(meta)
+    row["meta"]["group"] = channel.endswith("@g.us")
     if mine or speaker:
         row["meta"]["speaker"] = "me" if mine else speaker
     if context.stanzaID:
@@ -373,7 +431,10 @@ def history_messages(event):
             m = wrapper.message
             if m.ephemeralDuration or m.ephemeralExpirationTimestamp:
                 continue
-            speaker = m.pushName or names.get(m.key.participant or m.participant or chat.ID)
+            participant = m.key.participant or m.participant
+            if not participant and not chat.ID.endswith("@g.us"):
+                participant = chat.ID
+            speaker = m.pushName or names.get(participant)
             row = wa_item(
                 chat.ID,
                 m.key.ID,
@@ -386,7 +447,96 @@ def history_messages(event):
                 speaker,
             )
             if row:
+                if participant and not m.key.fromMe:
+                    row["meta"]["participant"] = identifier("WhatsApp", participant)
                 yield row
+
+
+def wa_directory(home):
+    """Read only display and routing fields from the linked device's local address book."""
+    path = home / "whatsapp.db"
+    names, own = {}, set()
+    if path.is_file():
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            for number, lid in conn.execute("SELECT jid,lid FROM whatsmeow_device"):
+                for address in (number, lid):
+                    if address:
+                        user, _, server = address.partition("@")
+                        own.add(identifier("WhatsApp", user.partition(":")[0] + "@" + server))
+            for jid, saved, profile, business in conn.execute(
+                "SELECT their_jid,full_name,push_name,business_name FROM whatsmeow_contacts"
+            ):
+                names[identifier("WhatsApp", jid)] = (saved, profile or business)
+            for lid, phone in conn.execute("SELECT lid,pn FROM whatsmeow_lid_map"):
+                key = identifier("WhatsApp", lid + "@lid")
+                number = identifier("WhatsApp", phone + "@s.whatsapp.net")
+                saved, profile = names.get(number, (None, None))
+                alias, display = names.get(key, (None, None))
+                names[key] = (saved or alias, display or profile)
+                names[number] = (saved or alias, profile or display)
+    return names, own
+
+
+def identify_whatsapp(row, directory):
+    names, own = directory
+    meta = row["meta"]
+    chat = meta["chat"]
+    saved, display = names.get(chat, (None, None))
+    if chat in own:
+        meta["self_chat"] = True
+        row["title"] = "Message yourself"
+    elif chat in names and not meta.get("group"):
+        row["title"] = saved or display or row["title"]
+        meta["group"] = False
+    if meta["outgoing"]:
+        meta["speaker"] = "me"
+        return
+    sender = meta.get("participant") or (chat if chat in names and not meta.get("group") else None)
+    saved, display = names.get(sender, (None, None))
+    name = meta.get("speaker") or display or saved
+    if name:
+        meta["speaker"] = name
+    if saved and name != saved:
+        meta["contact_name"] = saved
+    else:
+        meta.pop("contact_name", None)
+
+
+def refresh_whatsapp(db):
+    """Repair names on older imports without replaying history or replacing a newer message."""
+    home = db.path.parent
+    directory = wa_directory(home)
+    if not directory[0]:
+        return directory
+    # Older imports lost the sender. Match the exact chat and message ID on the paired
+    # device. Only the routing columns are needed, no message content or key material.
+    with closing(
+        sqlite3.connect((home / "whatsapp.db").resolve().as_uri() + "?mode=ro", uri=True)
+    ) as device:
+        senders = {
+            identifier("WhatsApp", chat, mid): identifier("WhatsApp", sender)
+            for chat, mid, sender in device.execute(
+                "SELECT chat_jid,message_id,sender_jid FROM whatsmeow_message_secrets WHERE chat_jid LIKE '%@g.us'"
+            )
+        }
+    with db.db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute("""SELECT * FROM records WHERE source='WhatsApp' AND kind='message'
+            AND id NOT IN (SELECT record FROM attention WHERE status IN ('pending','working'))""")
+        for current in rows:
+            row = db.unpack(current)
+            meta = row["meta"]
+            if sender := senders.get(row["id"]):
+                meta["group"] = True
+                if not meta["outgoing"]:
+                    meta["participant"] = sender
+            identify_whatsapp(row, directory)
+            if row["title"] != current["title"] or meta != json.loads(current["meta"]):
+                conn.execute(
+                    "UPDATE records SET title=?,meta=? WHERE id=?",
+                    (row["title"], json.dumps(meta), row["id"]),
+                )
+    return directory
 
 
 def live_message(event, db=None):
@@ -407,9 +557,14 @@ def live_message(event, db=None):
             title = known[0]
     if not title and not (source.IsGroup or source.IsFromMe or source.Chat.Server == "g.us"):
         title = info.Pushname
-    return wa_item(
+    row = wa_item(
         jid, info.ID, info.Timestamp, title, event.Message, source.IsFromMe, info.Pushname
     )
+    if row and not source.IsFromMe and source.Sender.User:
+        row["meta"]["participant"] = identifier(
+            "WhatsApp", source.Sender.User + "@" + source.Sender.Server
+        )
+    return row
 
 
 async def read_whatsapp(home, db, seconds):
@@ -431,6 +586,7 @@ async def read_whatsapp(home, db, seconds):
     signed_out = False
     count = 0
     linked = linked_at(db, "whatsapp")
+    directory = ({}, set())
 
     @client.event.qr
     async def needs_login(*_):
@@ -465,10 +621,13 @@ async def read_whatsapp(home, db, seconds):
 
     @client.event(HistorySyncEv)
     async def history(_, event):
-        nonlocal count
+        nonlocal count, directory
         cutoff = history_cutoff(setup.load(home)["history"]).isoformat()
         rows = [r for r in history_messages(event) if r["date"] >= cutoff]
         if rows:
+            directory = wa_directory(home)
+            for row in rows:
+                identify_whatsapp(row, directory)
             db.put(rows, insert_only=True)
             count += len(rows)
 
@@ -477,6 +636,7 @@ async def read_whatsapp(home, db, seconds):
         nonlocal count
         row = live_message(event, db)
         if row:
+            identify_whatsapp(row, directory)
             if linked and row["date"] < linked.isoformat():
                 if row["date"] >= history_cutoff(setup.load(home)["history"]).isoformat():
                     db.put([row], insert_only=True)
@@ -499,11 +659,12 @@ async def read_whatsapp(home, db, seconds):
     try:
         await asyncio.wait_for(ready.wait(), timeout=45)
         check_connection()
+        directory = await asyncio.to_thread(refresh_whatsapp, db)
         db.status("WhatsApp", count, "Receiving")
         monitor = asyncio.create_task(lost.wait())
         try:
-            await asyncio.wait(
-                [monitor, task], timeout=seconds, return_when=asyncio.FIRST_COMPLETED
+            await monitor_connection(
+                db, "WhatsApp", [monitor, task], lambda: client.is_connected, seconds
             )
         finally:
             monitor.cancel()
