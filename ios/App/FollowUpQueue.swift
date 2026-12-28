@@ -60,6 +60,10 @@ private struct QueueManager: View {
                 Label(attachment.title, systemImage: "paperclip")
                   .font(TypeStyle.detail).foregroundStyle(Ink.secondary).lineLimit(1)
               }
+              ForEach(item.draft.uploads) { file in
+                Label(file.name, systemImage: "doc")
+                  .font(TypeStyle.detail).foregroundStyle(Ink.secondary).lineLimit(1)
+              }
               HStack(spacing: Measure.content) {
                 Button("Edit") { editing = item }
                 Button("Remove", role: .destructive) {
@@ -67,7 +71,7 @@ private struct QueueManager: View {
                   session.followUps.remove(item.id)
                 }
                 Spacer(minLength: 0)
-                if session.canSteer && item.draft.attachment == nil {
+                if session.canSteer && item.draft.attachment == nil && item.draft.uploads.isEmpty {
                   Button("Steer now") {
                     session.steer(item.id)
                     dismiss()

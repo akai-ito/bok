@@ -48,7 +48,7 @@ public struct FollowUps<Source: Sendable>: Sendable {
   public mutating func beginSteer(_ id: UUID) -> SteerMessage? {
     guard !paused, steering == nil, submitting == nil,
       let draft = items.first(where: { $0.id == id })?.draft,
-      draft.attachment == nil, !draft.isReply, draft.canSend
+      draft.attachment == nil, draft.uploads.isEmpty, !draft.isReply, draft.canSend
     else { return nil }
     steering = id
     return SteerMessage(id: id, text: draft.question)
@@ -89,11 +89,12 @@ public struct FollowUps<Source: Sendable>: Sendable {
     return true
   }
 
-  // Only the attachment reference travels with a question. Never copy the original document.
+  // Library sources stay references. A queued device file needs its bytes until accepted.
   private struct Saved: Codable {
     let id: UUID
     let text: String
     let provider, model, effort, attachmentID, attachmentTitle: String?
+    let uploads: [DraftFile]
     let isReply: Bool
   }
 
@@ -105,7 +106,7 @@ public struct FollowUps<Source: Sendable>: Sendable {
       return Saved(
         id: entry.id, text: draft.text, provider: draft.provider, model: draft.model,
         effort: draft.effort, attachmentID: file?.id, attachmentTitle: file?.title,
-        isReply: draft.isReply)
+        uploads: draft.uploads, isReply: draft.isReply)
     }
     return saved.isEmpty ? nil : try JSONEncoder().encode(saved)
   }
@@ -115,7 +116,7 @@ public struct FollowUps<Source: Sendable>: Sendable {
     for entry in saved where !seen.contains(entry.id) {
       let file = entry.attachmentID.map { attachment($0, entry.attachmentTitle ?? "") }
       let draft = MessageDraft<Source>(
-        text: entry.text, attachment: file, isReply: entry.isReply, temporary: false,
+        text: entry.text, attachment: file, uploads: entry.uploads, isReply: entry.isReply, temporary: false,
         provider: entry.provider, model: entry.model, effort: entry.effort)
       items.append(Entry(id: entry.id, draft: draft))
     }

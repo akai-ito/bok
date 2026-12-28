@@ -43,6 +43,7 @@ targets:
         CFBundleDisplayName: Parallax
         UIUserInterfaceStyle: Dark
         UILaunchScreen: {}
+        NSCameraUsageDescription: Take a photo to review and attach to your question in Bok.
         NSContactsUsageDescription: Match people you choose to look up with their contact cards on this device.
         NSCalendarsFullAccessUsageDescription: Find the exact occurrence you tapped and display its Calendar details.
         NSSupportsLiveActivities: true

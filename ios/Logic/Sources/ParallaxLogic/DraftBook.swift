@@ -1,16 +1,31 @@
 import Foundation
 
+public struct DraftFile: Identifiable, Codable, Sendable, Equatable {
+  public static let maxCount = 6
+  public static let maxBytes = 12 * 1024 * 1024
+  public let id: UUID
+  public fileprivate(set) var name: String
+  public let data: Data
+
+  public init(name: String, data: Data) {
+    self.id = UUID()
+    self.name = name
+    self.data = data
+  }
+}
+
 /// A source is either context for a question or the mail being answered. The
 /// latter must be the displayed attachment and can never be temporary.
 public struct MessageDraft<Source: Sendable>: Sendable {
   public var text = ""
   public fileprivate(set) var attachment: Source?
+  public internal(set) var uploads: [DraftFile] = []
   public fileprivate(set) var isReply = false
   public fileprivate(set) var temporary = false
   public fileprivate(set) var model: String?
   public fileprivate(set) var effort: String?
   public var replyTo: Source? { isReply ? attachment : nil }
-  public var isEmpty: Bool { text.isEmpty && attachment == nil }
+  public var isEmpty: Bool { text.isEmpty && attachment == nil && uploads.isEmpty }
   public var question: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
   public var isTooLong: Bool { question.unicodeScalars.count > 12_000 }
   public var canSend: Bool { !question.isEmpty && !isTooLong }
@@ -54,6 +69,29 @@ public struct DraftBook<Source: Sendable>: Sendable {
     guard !forReply || (!page.draft.temporary && source != nil) else { return }
     page.draft.attachment = source
     page.draft.isReply = forReply
+  }
+
+  public mutating func addFiles(_ files: [DraftFile]) -> Bool {
+    let all = current.uploads + files
+    guard all.count <= DraftFile.maxCount, all.allSatisfy({ !$0.data.isEmpty }),
+      all.reduce(0, { $0 + $1.data.count }) <= DraftFile.maxBytes
+    else { return false }
+    var names = Set(current.uploads.map { $0.name.lowercased() })
+    for var file in files {
+      let original = file.name as NSString
+      var index = 1
+      while !names.insert(file.name.lowercased()).inserted {
+        index += 1
+        file.name = original.deletingPathExtension + " \(index)"
+        if !original.pathExtension.isEmpty { file.name += "." + original.pathExtension }
+      }
+      page.draft.uploads.append(file)
+    }
+    return true
+  }
+
+  public mutating func removeFile(_ id: UUID) {
+    page.draft.uploads.removeAll { $0.id == id }
   }
 
   public mutating func togglePrivacy() {

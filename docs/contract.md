@@ -28,6 +28,7 @@ attachment previews, mailbox actions and saving a verified reply to Drafts.
 | GET /v1/search?q=paper&kind=mail | Literal substring search. Omit kind for all sources. Use limit and offset |
 | GET /v1/calendar?start=2030-05-01&end=2030-06-01 | Start inclusive, end exclusive. Up to 370 days, including events spanning the start |
 | GET /v1/threads/{id} | Last 100 turns in chronological order, with status and answer data |
+| GET /v1/files/{id} | Download the original snapshot of a regular chat upload or a file published by the assistant |
 | POST /v1/chat | One streamed turn |
 | POST /v1/notes/saved | Store a title and body, with an optional origin record ID |
 | POST /v1/notes/draft | Store an unsent draft. A mail origin supplies the recipient |
@@ -119,6 +120,27 @@ Model defaults apply when Codex answers, including after an automatic routing de
 A model sees the request, up to six preceding
 completed turns, and up to six explicitly attached source records. After [setup](setup.md), regular chats can use [personal tools](tools.md), including messaging, memory and files. See [the worker and file contract](mail-and-attention.md#memory-history-and-files). To generate an editable draft, send `draft_for` with the source mail ID.
 The server checks that the reply and attachment refer to the same email.
+
+### Chat files
+
+Send files only on submission, in the optional `uploads` array on `POST /v1/chat`.
+This is separate from the `attach` list of existing source IDs. Each upload contains a
+plain `name` with an extension and `data` in standard padded base64 without a data URL prefix.
+For example, `{"name":"note.txt","data":"SGVsbG8="}` submits a five-byte text file.
+Each turn accepts up to six nonempty files totaling at most 12 MiB of decoded data.
+Use JPEG or PNG up to 50 megapixels, PDF, or UTF-8 text with a TXT, MD, CSV or JSON extension.
+Names can include spaces, quotes and commas. Keep them within 240 UTF-8 bytes and omit
+path separators, leading dots and control characters. Oversize data returns 413.
+Malformed uploads, unreadable formats and excess file counts return 422 before a turn starts.
+
+On completion, the `done` event, reconnect snapshot and stored turn result include
+user files in `uploads` and assistant publications in `files`. Both contain
+`id`, `name`, `bytes` and a workspace-relative `path`. Use the authenticated file endpoint
+with the ID for previews. A retry with the same turn ID reuses the snapshot. Changing
+the upload on that retry returns 409. Deleting a thread removes its upload snapshots
+and their workspace files. The assistant can inspect text sections, images and PDF pages.
+In temporary chat the inspector reads only the current uploads from memory. The server
+creates no upload files, download IDs, tool audit entries or turn history for them.
 
 Responses are newline-delimited JSON. Read one event per complete line. Do not buffer the entire
 stream in a reverse proxy. The first `start` supplies the thread and turn UUIDs. Subsequent events

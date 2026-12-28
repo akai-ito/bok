@@ -187,6 +187,12 @@ private struct ExchangeView: View {
         }.font(TypeStyle.caption).foregroundStyle(Ink.secondary)
       } else {
       VStack(alignment: .trailing, spacing: 7) {
+        ForEach(turn.localFiles) { file in
+          InputDocument(file: .local(file))
+        }
+        ForEach(turn.uploads) { file in
+          InputDocument(file: .remote(file))
+        }
         if let title = turn.attachmentTitle {
           Label(title, systemImage: "paperclip").font(TypeStyle.caption).lineLimit(2)
             .foregroundStyle(Ink.secondary).padding(.horizontal, 6)
@@ -259,6 +265,7 @@ private struct ExchangeView: View {
         Button("Edit question", systemImage: "pencil") {
           if (!m.input.isEmpty && m.input != turn.fullQuestion)
             || (m.attachment != nil && m.attachment?.title != turn.attachmentTitle)
+            || !m.localFiles.isEmpty
           {
             replace = true
           } else {
@@ -292,7 +299,8 @@ private struct ExchangeView: View {
 
   private func edit() {
     m.input = turn.fullQuestion
-    if turn.attachmentTitle != nil && m.attachment == nil {
+    if m.localFiles.isEmpty && !turn.localFiles.isEmpty { m.addFiles(turn.localFiles) }
+    if !turn.uploads.isEmpty || (turn.attachmentTitle != nil && m.attachment == nil) {
       m.warning = "Attach the original source again before sending."
     }
     m.composerFocused = true

@@ -23,7 +23,9 @@ private struct ComposerField: View {
   @State private var inspecting = false
   @State private var choiceCount = 0
 
-  private var expanded: Bool { focus || !m.input.isEmpty || m.attachment != nil }
+  private var expanded: Bool {
+    focus || !m.input.isEmpty || m.attachment != nil || !m.localFiles.isEmpty
+  }
   private var ready: Bool { m.input.contains { !$0.isWhitespace } }
   private var long: Bool {
     m.input.utf8.count > 144 || m.input.lazy.filter { $0.isNewline }.prefix(4).count == 4
@@ -32,6 +34,7 @@ private struct ComposerField: View {
   var body: some View {
     @Bindable var m = m
     VStack(alignment: .leading, spacing: 0) {
+      DraftFileStrip()
       if let item = m.attachment {
         source(item).padding(.horizontal, 9).padding(.top, 8)
       }
@@ -134,6 +137,7 @@ private struct ComposerField: View {
               width: Measure.hit, height: Measure.hit)
           }.accessibilityLabel("Collapse editor")
         }
+        DraftFileStrip()
         TextEditor(text: $m.input, selection: $selection)
           .font(TypeStyle.body).scrollContentBackground(.hidden).focused($editorFocus)
           .autocorrectionDisabled(m.temporary).tint(.white)

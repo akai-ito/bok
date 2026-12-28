@@ -83,6 +83,8 @@ struct Exchange: Identifiable {
   var elapsed: Double?
   var attachmentTitle: String?
   var attachmentID: String?
+  var localFiles: [DraftFile] = []
+  var uploads: [ReplyFile] = []
   var interrupted = false
   var disconnected = false
   var steerable = false
@@ -140,6 +142,10 @@ struct Exchange: Identifiable {
       }
       if let notice = e.notice { self.notice = notice }
       files = e.files ?? []
+      if let uploaded = e.uploads, !uploaded.isEmpty {
+        uploads = uploaded
+        localFiles = []
+      }
       tools = e.tools ?? tools.filter { $0.label != "Progress" && $0.label != "Working" }
       citations = e.citations ?? []
       format = e.format
@@ -182,6 +188,16 @@ struct Exchange: Identifiable {
   var searchTurn: UUID?
   var turns: [Exchange] = []
   var attachment: Item? { editor.current.attachment }
+  var localFiles: [DraftFile] { editor.current.uploads }
+  func removeFile(_ file: DraftFile) { editor.removeFile(file.id) }
+  func addFiles(_ files: [DraftFile]) {
+    guard editor.addFiles(files) else {
+      warning = "Choose up to six nonempty files, 12 MB in total."
+      return
+    }
+    sheet = nil
+    composerFocused = true
+  }
   var draftFor: Item? { editor.current.replyTo }
   func attach(_ source: Item?) { editor.attach(source) }
   var catalogue: ModelCatalogue?
@@ -566,6 +582,7 @@ struct Exchange: Identifiable {
       let visible = previous.enumerated().compactMap { index, value -> StoredTurn? in
         guard index + 1 < previous.count, value.answer.isEmpty,
           value.result.status == "interrupted", value.result.panel == nil,
+          value.result.uploads?.isEmpty != false, previous[index + 1].result.uploads?.isEmpty != false,
           value.question == previous[index + 1].question,
           value.result.attachmentTitle == previous[index + 1].result.attachmentTitle
         else { return value }
@@ -578,6 +595,7 @@ struct Exchange: Identifiable {
           panel: $0.result.panel, files: $0.result.files ?? [], model: $0.result.model, draft: $0.result.draft,
           notice: stopped ? "Interrupted" : nil, elapsed: $0.result.elapsed,
           attachmentTitle: $0.result.attachmentTitle,
+          uploads: $0.result.uploads ?? [],
           interrupted: stopped)
       }
     } catch { if request == selection { openFailure = error.localizedDescription } }
@@ -724,7 +742,7 @@ struct Exchange: Identifiable {
   }
   func ask(about item: Item, draft: Bool = false) {
     if !draft
-      && (temporary || (thread == nil && turns.isEmpty && attachment == nil && staged == nil))
+      && (temporary || (thread == nil && turns.isEmpty && attachment == nil && localFiles.isEmpty && staged == nil))
     {
       area = .home
       sheet = nil

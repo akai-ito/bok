@@ -253,7 +253,15 @@ struct IndexPage: View {
   private var hits: some View {
     ScrollView {
       if page == .attach && term.isEmpty {
-        AreaAttachment().padding(.horizontal, Measure.gutter)
+        VStack(alignment: .leading, spacing: Measure.content) {
+          DevicePicker(
+            remaining: DraftFile.maxCount - m.localFiles.count,
+            bytesLeft: DraftFile.maxBytes - m.localFiles.reduce(0) { $0 + $1.data.count }
+          ) { files in
+            m.addFiles(files.map { DraftFile(name: $0.name, data: $0.data) })
+          }
+          AreaAttachment()
+        }.padding(.horizontal, Measure.gutter)
       }
       if page == .search && m.connection != nil {
         ScopeStrip(values: sources, selection: $scope)
@@ -261,7 +269,7 @@ struct IndexPage: View {
       }
       LazyVStack(alignment: .leading, spacing: 0) {
         if m.connection == nil {
-          Text("Connect a server to see \(page == .attach ? "attachments" : page.title.lowercased()).")
+          Text("Connect a server to see \(page == .attach ? "your Bok sources" : page.title.lowercased()).")
             .foregroundStyle(Ink.secondary)
           NavigationLink("Settings") { SettingsView().navigationTitle("Settings") }
         } else {
@@ -289,7 +297,7 @@ struct IndexPage: View {
                 .padding(.vertical, Measure.gap)
             }
             if page == .attach && !rows.isEmpty {
-              Text("Choose an item to add to your question.")
+              Text("From Bok")
                 .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
                 .padding(.vertical, Measure.gap)
             }
@@ -329,7 +337,7 @@ struct IndexPage: View {
     switch page {
     case .draft: "No drafts to review"
     case .saved: "Nothing saved yet"
-    case .attach: "Nothing to attach yet"
+    case .attach: "No recent items in Bok"
     default: "Nothing here yet"
     }
   }

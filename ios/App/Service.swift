@@ -18,6 +18,7 @@ struct Event: Decodable, Sendable {
   let tools: [Event]?
   let steers: [SteerMessage]?
   let files: [ReplyFile]?
+  let uploads: [ReplyFile]?
   let usage: UsageRecord?
   struct UsageRecord: Decodable, Sendable {
     let input, output, cached: Int?
@@ -157,7 +158,8 @@ struct Connection: Codable, Sendable, Equatable {
       throw Failure(
         "This session was already saved with different details. Check Health before trying again.")
     case 409: throw Failure("The request conflicts with an existing or unfinished change.")
-    case 422: throw Failure("Check the selection and the length of your entry.")
+    case 413: throw Failure("Choose smaller files. The limit is 12 MB per message.")
+    case 422: throw Failure("Check the selected files, source and length of your message.")
     case 502 where r.url?.lastPathComponent == "studio": throw Failure("Studio is unavailable.")
     case 502 where r.url?.pathComponents.contains("models") == true:
       throw Failure("The server couldn’t read the Codex account.")

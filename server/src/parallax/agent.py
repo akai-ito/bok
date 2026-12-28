@@ -36,14 +36,52 @@ def install(app, home):
     def download(id: UUID):
         root = home / "exports" / str(id)
         matches = list(root.glob("*"))
-        if len(matches) != 1 or not matches[0].is_file() or matches[0].is_symlink():
+        if (
+            root.parent.is_symlink()
+            or root.is_symlink()
+            or len(matches) != 1
+            or not matches[0].is_file()
+            or matches[0].is_symlink()
+        ):
             raise HTTPException(404)
         return FileResponse(matches[0], filename=matches[0].name)
 
 
+def snapshot(home, path, data, filename):
+    item = {"id": str(uuid4()), "name": filename, "bytes": len(data), "path": path}
+    folder = home / "exports" / item["id"]
+    if folder.parent.is_symlink():
+        raise ValueError("The file export directory must be local.")
+    folder.mkdir(parents=True, mode=0o700)
+    file = folder / filename
+    try:
+        with file.open("xb") as out:
+            file.chmod(0o600)
+            out.write(data)
+    except OSError:
+        file.unlink(missing_ok=True)
+        folder.rmdir()
+        raise
+    return item
+
+
+INSPECT_FILE = function(
+    "inspect_file",
+    "Read a workspace image, PDF page (1-based), or text in 18k character pages.",
+    ["path"],
+    path="string",
+    page="integer",
+)
+
+
 def inspect(home, path, page=1):
-    data = tools_files.load(home, path, 50 * 1024**2)
-    if data.startswith(b"%PDF"):
+    return inspect_bytes(path, tools_files.load(home, path, 50 * 1024**2), page)
+
+
+def inspect_bytes(path, data, page=1):
+    if type(page) is not int or page < 1:
+        raise ValueError("Choose a valid page number starting at 1.")
+    if data.startswith(b"%PDF") and not path.lower().endswith((".txt", ".csv", ".json", ".md")):
         with vision._pdf_lock, vision.pdfium.PdfDocument(data) as doc:
             if not 1 <= page <= len(doc):
                 raise ValueError("Choose a valid page number starting at 1.")
@@ -55,7 +93,11 @@ def inspect(home, path, page=1):
             }
             img = sheet.render(scale=min(3, 2200 / max(sheet.get_size()))).to_pil().copy()
     elif path.lower().endswith((".ics", ".txt", ".csv", ".json", ".md", ".vcf")):
-        return {"text": data.decode(errors="replace")[(page - 1) * 18000 : page * 18000]}, None
+        text = data.decode(errors="replace")
+        pages = max(1, (len(text) + 17999) // 18000)
+        if page > pages:
+            raise ValueError("Choose a valid page number.")
+        return {"text": text[(page - 1) * 18000 : page * 18000], "page": page, "pages": pages}, None
     else:
         img = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
         img.thumbnail((2200, 2200))
@@ -140,15 +182,7 @@ end times. Keep cancelled entries visible and free. Avoid notifying participants
             items = [
                 t for t in items if t["name"] in ("search_sources", "open_item", "mailbox_info")
             ]
-        items += [
-            function(
-                "inspect_file",
-                "Read a workspace image, PDF page (1-based), or text in 18k character pages.",
-                ["path"],
-                path="string",
-                page="integer",
-            ),
-        ]
+        items.append(INSPECT_FILE)
         if not self.draft:
             items.extend(
                 [
@@ -219,10 +253,7 @@ end times. Keep cancelled entries visible and free. Avoid notifying participants
             filename = Path(args.get("name") or path).name
             if not filename.strip(". ") or any(ord(c) < 32 for c in filename):
                 raise ValueError("Choose a file name.")
-            item = {"id": str(uuid4()), "name": filename, "bytes": len(data), "path": path}
-            folder = self.home / "exports" / item["id"]
-            folder.mkdir(parents=True, mode=0o700)
-            (folder / filename).write_bytes(data)
+            item = snapshot(self.home, path, data, filename)
             self.files.append(item)
             return item
         if name == "shell":
