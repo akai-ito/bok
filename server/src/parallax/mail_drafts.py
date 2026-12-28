@@ -7,14 +7,13 @@ import logging
 import re
 from email import policy
 from email.message import EmailMessage
-from email.parser import BytesParser
 from email.utils import formatdate, getaddresses
 
 from icalendar import Calendar
 from PIL import Image, ImageOps
 from pypdf import PdfReader
 
-from .mail import addresses, identifier, message_id, refs
+from .mail import addresses, identifier, message_id, parse_message, refs
 from .mailbox import MailError, check_origin, folders, special
 
 
@@ -41,7 +40,7 @@ def raw_message(client, uid):
 
 
 def read(client, uid, mid):
-    letter = BytesParser(policy=policy.default).parsebytes(raw_message(client, uid))
+    letter, _ = parse_message(raw_message(client, uid))
     if mid and message_id(letter) != mid:
         raise MailError("The exact message could not be verified.")
     return letter

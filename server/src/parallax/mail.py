@@ -64,8 +64,22 @@ def message_id(letter):
     return value if re.fullmatch(r"[^<>\s@]+@[^<>\s@]+", value) else None
 
 
-def envelope(raw, uid, now, *, complete=True, body_limit=16000, reading=False):
+def parse_message(raw):
     letter = email.message_from_bytes(raw, policy=email.policy.default)
+    # A preview can end before the first nested boundary. get_body then
+    # mistakes the first character of the related preamble for a MIME part.
+    # Keep the container and its position, but never use the preamble as text.
+    broken = False
+    for part in letter.walk():
+        if not part.is_multipart() and part.get_content_type() == "multipart/related":
+            part.set_payload([])
+            broken = True
+    return letter, broken
+
+
+def envelope(raw, uid, now, *, complete=True, body_limit=16000, reading=False):
+    letter, broken = parse_message(raw)
+    complete = complete and not broken
     part = letter.get_body(preferencelist=("plain", "html"))
     try:
         body = part.get_content(errors="replace") if part else ""

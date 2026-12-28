@@ -24,6 +24,29 @@ def test_invalid_message_id_preserves_distinct_mail_without_threading(header):
         mail_drafts.compose({}, letter, {}, False, [])
 
 
+@pytest.mark.parametrize("complete", [False, True])
+def test_broken_related_part_keeps_readable_siblings(complete):
+    raw = (
+        b"From: Sender <reader@example.org>\r\n"
+        b"Content-Type: multipart/alternative; boundary=outer\r\n\r\n"
+        b"--outer\r\nContent-Type: text/plain\r\n\r\nAn intact preview\r\n"
+        b"--outer\r\nContent-Type: multipart/related; boundary=inner\r\n\r\n"
+        b"unparsed data"
+    )
+    if complete:
+        raw += (
+            b"\r\n--outer\r\nContent-Type: text/html\r\n\r\n"
+            b"<p>Readable HTML</p>\r\n--outer--\r\n"
+        )
+    row = mail.envelope(raw, 7, datetime.now(UTC), complete=complete, reading=True)
+    assert row["body"].endswith("An intact preview")
+    assert row["meta"]["hasHTML"] is complete
+    assert row["meta"]["truncated"]
+    assert not row["meta"]["complete"]
+    if complete:
+        assert "Readable HTML" in str(row["meta"]["mailBlocks"])
+
+
 async def test_mail_preview_is_replaced_with_fully_ranked_live_hits(tmp_path, monkeypatch):
     from threading import Event
 
