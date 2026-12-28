@@ -278,6 +278,15 @@ def contact_edit(home, client, cfg, action, ref=None, changes=()):
     content = ("\r\n".join(folded(line) for line in lines) + "\r\n").encode()
     saved = organize.write(client, target, guard, content, "text/vcard")
     check = parse(saved.content)
+    if any(c["field"] == "photo" for c in changes):
+
+        def photos(card):
+            return [line.partition(":")[2] for line in card if key(line) == "PHOTO"]
+
+        if photos(check) != photos(lines):
+            raise MailError(
+                "The provider returned a different photo. Inspect the saved contact before retrying."
+            )
     for k in {"UID", *(FIELDS.get(c["field"], c["field"].upper()) for c in changes)}:
         if sorted(value(x) for x in check if key(x) == k) != sorted(
             value(x) for x in lines if key(x) == k

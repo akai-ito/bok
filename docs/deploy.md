@@ -82,30 +82,12 @@ a functional strength workout in Apple Health. Turn this off if the Watch is rec
 
 ## Opt-in connections
 
-The server never starts an account import during initialization. Each source uses its own process.
-Use `parallax sync SOURCE` for a single refresh or `parallax watch SOURCE` for an ongoing connection.
-Run only one process per source. Stop the corresponding watcher before pairing again.
-
-**Mail and Calendar.** Read the [mail and automation guide](mail-and-attention.md)
-before upgrading. Mail now has separate Inbox and Sent watchers for iCloud, Gmail and
-Outlook. Calendar has its own watcher. Each automation and mailbox write requires opt-in.
-
-**Telegram and WhatsApp.** Read the providers' terms before connecting. WhatsApp uses an unofficial
-linked-device client with account risk. Telegram requires your own registered application. These
-sessions are powerful account credentials even though the reader has no outbound message operation.
-Ordinary chats exclude imported messages. The optional attention worker and manual audit
-can send conversation excerpts to local models and hosted Codex.
-
-1. On the server, run `uv run parallax pair` in an interactive terminal.
-2. For a remote server, forward port 18746 over SSH with `ssh -N -L 127.0.0.1:18746:127.0.0.1:18746 HOST`.
-3. Visit `http://127.0.0.1:18746` locally. Enter the single-use terminal code. Enter the Telegram
-   app credentials and scan each service's QR code on your phone.
-4. Close the page, stop pairing and close the tunnel. Start the source commands separately.
-
-Telegram imports up to 25 recent text messages per available dialog, followed by new events in
-watch mode. WhatsApp receives the history delivered to the linked device and new messages while
-connected. One-time sync listens for 30 seconds by default. Neither provides a complete archive.
-Revoke linked sessions in the original apps to disconnect them.
+Follow the [first-run guide](setup.md) to configure the API, provider registrations and systemd
+user bus. Set up the phone with the server endpoint and private key. The owner connects accounts
+and activates the chosen features on the phone. Leave all source and attention units disabled
+until then. Install a fresh private setup file with `{"complete":false}` and mode 0600 to gate
+the server before onboarding. Read the [mail and automation guide](mail-and-attention.md)
+for provider behavior and the [tool reference](tools.md) for actual grants.
 
 ## Optional research and drafts
 
@@ -113,12 +95,11 @@ With Codex signed in, use **Library → Discoveries → Explore a topic** or run
 `uv run parallax research --topic "A tabletop optical experiment"`. Research sends the topic and
 prior discovery titles and URLs to web-enabled Codex. Keep the topic public. No account messages
 are selected. Review the linked source yourself. Search completion and response validation do
-not establish the truth of a claim. Home features at most one new result per UTC day. Skipping a
-day is normal.
+not establish the truth of a claim. The Home stack is hidden.
 
-Receipt drafts start disabled. In Settings, turn on **Prepare receipt acknowledgements** to
-consider new mail asking only for confirmation of receipt. Drafts wait for review. The mail
-composer requires an account configured on the iPhone.
+With mailbox changes enabled, a background turn can save a threaded reply directly to
+provider Drafts. The owner reviews and sends it. The separate Apple Mail composer requires
+an account configured on the iPhone.
 
 ## Linux user services
 
@@ -134,10 +115,11 @@ systemctl --user enable --now parallax.service
 systemctl --user status parallax.service
 ```
 
-For each configured account, explicitly enable the corresponding service, for example
-`systemctl --user enable --now parallax-source@icloud.service`. Other instances include
-`icloud-sent`, `calendar`, `telegram` and `whatsapp`. An account failure stops its watcher. Check its status before
-restarting. User services depend on the host's login and lingering policy.
+Bok manages source and attention units from the phone. User services depend on the host's
+login and lingering policy. For optional notebook backup, set `PARALLAX_MEMORY_REPO` to the
+dedicated private owner/repository in service.env. Configure the service user's GitHub CLI
+and SSH access, then install and enable the supplied `parallax-memory.timer`. The timer
+checks every five minutes and only pushes new notebook revisions after activation.
 
 The API and attention worker read `service.env`. All services read the optional
 `~/.local/share/parallax/storage.env`. For a custom store put a single

@@ -34,25 +34,24 @@ open Parallax.xcodeproj
 
 Run the **Parallax** scheme in an iOS 26 simulator. Open **Menu → Settings**, enter
 `http://127.0.0.1:18745` and the key from `~/.local/share/parallax/access.token` on the same Mac.
-For real conversations, sign in to Codex on the server or configure an Ollama host. Private
-connectors start only through separate commands.
+For real conversations, sign in to Codex on the server or configure an Ollama host. Use the
+[first-run guide](docs/setup.md) to connect accounts and activate their watchers on the phone.
 
 ## What you can do
 
 - **Chat.** Keep separate threads or use a temporary conversation. See public tool progress while an
   answer streams. Scrub a chart, switch it to a table, or tick off groceries as the items arrive.
-  Preview a suggestion and tap × to recover your draft. Switch chats without cancelling an
+  Open or share a file returned by the assistant. Switch chats without cancelling an
   ordinary reply or losing an unsent follow-up.
 - **Find.** Search across conversations, saved answers, mail, events and recent messages. Attach
   an email or event to a question. Choose **Chats** to search inside replies and interactive
-  answers. WhatsApp and Telegram records stay out of ordinary chats.
+  answers. Connected chats can look up messages, live mail and calendar items.
 - **Library.** Open a recent bookmark or choose **All saved**. Switch to **Discoveries** to
   explore a topic. Practise a word, open Mail or Messages, or tap the draft count to review replies.
-- **Discover.** Explore a public topic and see the original source. A single finding can appear on
-  Home. Save it for later or dismiss it. The train illustration lives in Discoveries.
+- **Discover.** Explore a public topic and see the original source. Save a finding for later or dismiss it. The train illustration lives in Discoveries.
 - **Mail.** Browse Inbox and Sent or search account folders. Review Reply All with the
   original thread and selected files. Save it to account Drafts and send it yourself.
-- **Automation.** The [optional worker and manual audit](docs/mail-and-attention.md)
+- **Automation.** Choose accounts, access and history on the [setup screens](docs/setup.md). The [optional worker and manual audit](docs/mail-and-attention.md)
   can process mail and messaging context on the Mac Studio and hosted Codex.
 - **Plans.** Open the calendar in any chat to see upcoming events, tentative commitments and
   overlaps. Scroll for later days or choose Earlier plans to look back.
@@ -74,8 +73,8 @@ came from a live request. The illustrated train discovery ships with the app.
 
 This is an early test build. Live Activities, lock-screen alerts, HealthKit and the Mail, Calendar
 and Contacts handoffs still need validation on signed hardware. An original email link depends on
-Mail recognizing its Message-ID. The native composer creates a new message and does not guarantee
-threading. Drafts remain local to Parallax until you open the composer.
+Mail recognizing its Message-ID. The native composer creates a new message. Connected
+IMAP replies have a separate preview and verified save to the provider’s Drafts folder.
 
 Imports cover a window of recent text. Source deletions and edits are only partially reflected.
 There is no automatic delivery, unattended discovery engine, voice conversation, or Watch workout

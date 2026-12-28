@@ -102,6 +102,17 @@ def change_event(event, action, fields):
         assign(event, "X-BOK-CANCELLED", "TRUE")
         event.subcomponents = [c for c in event.subcomponents if c.name != "VALARM"]
     else:
+        if action == "restore":
+            if str(event.get("X-BOK-CANCELLED", "")) != "TRUE" and not (
+                str(event.get("SUMMARY", "")).startswith("Cancelled · ")
+                and str(event.get("TRANSP", "")) == "TRANSPARENT"
+            ):
+                raise MailError("Select a cancelled entry to reinstate.")
+            event.pop("X-BOK-CANCELLED", None)
+            assign(
+                event, "SUMMARY", str(event.get("SUMMARY", "Event")).removeprefix("Cancelled · ")
+            )
+            assign(event, "TRANSP", "OPAQUE")
         if "start" in fields or "end" in fields or action == "create":
             if not fields.get("start") or not fields.get("end"):
                 raise MailError(

@@ -34,23 +34,19 @@ def test_personal_context_and_shell_boundary(tmp_path, monkeypatch):
             assert c.post("/v1/chat", json={**query, "temporary": temp}).status_code == 200
             assert ("First note" in calls[-1][0]) == (not temp)
             assert "Second note" not in calls[-1][0]
-        req = {**query, "shell": True}
-        monkeypatch.delenv("PARALLAX_ALLOW_SHELL", raising=False)
-        assert c.post("/v1/chat", json=req).status_code == 409
-        monkeypatch.setattr(personal, "shell_enabled", lambda: True)
-        for args in [
-            {"mode": "studio"},
-            {"attach": ["a"]},
-            {"draft_for": "a"},
-            {"temporary": True},
-        ]:
-            assert c.post("/v1/chat", json=req | args).status_code == 409
-        assert c.post("/v1/chat", json=req).status_code == 200
-        assert (
-            calls[-1][1]["shell"]
-            and not calls[-1][1]["search"]
-            and "First note" not in calls[-1][0]
-        )
+        from parallax import setup
+
+        assert "assistant" not in calls[-1][1]
+        for access in (False, True):
+            setup.auth.save(
+                tmp_path / "setup.json", setup.DEFAULTS | {"complete": True, "chat_full": access}
+            )
+            for mode in ("codex", "studio"):
+                assert c.post("/v1/chat", json=query | {"mode": mode}).status_code == 200
+                assert calls[-1][1]["assistant"].full is access
+                assert "Second note" in calls[-1][0]
+                assert c.post("/v1/chat", json=query | {"temporary": True}).status_code == 200
+                assert "assistant" not in calls[-1][1]
 
 
 def test_alert_payload_and_updates_thread(tmp_path, monkeypatch):

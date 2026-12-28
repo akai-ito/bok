@@ -8,6 +8,14 @@ def stamp():
     return datetime.now(UTC).isoformat()
 
 
+def job_id(row):
+    from .mail import identifier
+
+    if row["kind"] == "mail":
+        return row["id"]
+    return identifier(row["id"], row["body"], row["title"])
+
+
 class Store:
     def __init__(self, home):
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -33,6 +41,8 @@ class Store:
                 CREATE TABLE IF NOT EXISTS booked(
                     uid TEXT PRIMARY KEY,origin TEXT NOT NULL,start TEXT NOT NULL,etag TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS tool_runs(turn TEXT NOT NULL,entry TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS runs_by_turn ON tool_runs(turn);
                 CREATE TABLE IF NOT EXISTS attention(
                     id TEXT PRIMARY KEY,record TEXT NOT NULL,created TEXT NOT NULL,
                     status TEXT NOT NULL,summary TEXT,finished TEXT
@@ -109,6 +119,10 @@ class Store:
             )
 
     def restricted(self, row):
+        from . import setup
+
+        if setup.load(self.path.parent)["complete"]:
+            return False
         seen = set()
         while row:
             if (
@@ -190,7 +204,13 @@ class Store:
                 # Filter before pagination. A year of upcoming events or a busy message
                 # thread used to fill pages with records that couldn't be attached.
                 filters, values = [], []
-                if kind == "attach":
+                from . import setup
+
+                if kind == "attach" and setup.load(self.path.parent)["complete"]:
+                    filters.append(
+                        "kind IN ('saved','discovery','mail','event','workout','message')"
+                    )
+                elif kind == "attach":
                     filters.extend(
                         [
                             "kind IN ('saved','discovery','mail','event','workout')",
@@ -268,8 +288,14 @@ class Store:
         with self.db() as db:
             if mail_cursor:
                 db.execute("BEGIN IMMEDIATE")
+            activation = (
+                db.execute("SELECT value FROM preferences WHERE key='attention.start'").fetchone()
+                if live
+                else None
+            )
+            if mail_cursor:
                 db.execute("INSERT OR REPLACE INTO preferences VALUES(?,?)", mail_cursor)
-                if incoming:
+                if incoming and not activation:
                     from .review import prepare
 
                     prepare(db, rows)
@@ -283,11 +309,6 @@ class Store:
                         "SELECT * FROM records WHERE source=? AND kind='event'", (replace_source,)
                     )
                 ]
-                from .organize import local_invitation
-
-                for row in rows:
-                    if row["kind"] == "event" and row["meta"].get("invitation"):
-                        local_invitation(db, row)
                 changes(existing, [r for r in rows if r["kind"] == "event"])
                 prepare(db, [r for r in rows if r["kind"] == "mail"])
                 db.execute("DELETE FROM records WHERE source=? AND kind='event'", (replace_source,))
@@ -311,20 +332,18 @@ class Store:
                 ],
             )
 
-            if (
-                live
-                and db.execute("SELECT 1 FROM preferences WHERE key='attention.start'").fetchone()
-            ):
-                from .mail import identifier
+            if activation:
+
+                def eligible(r):
+                    if r["kind"] == "mail" and mail_cursor:
+                        when = r["meta"].get("received")
+                        return bool(when and when[:19] >= activation[0][:19])
+                    return r["kind"] in ("mail", "message")
 
                 db.executemany(
                     """INSERT OR IGNORE INTO attention(id,record,created,status)
                    VALUES(?,?,?,'pending')""",
-                    [
-                        (identifier(r["id"], r["body"], r["title"]), r["id"], stamp())
-                        for r in rows
-                        if r["kind"] in {"mail", "message"}
-                    ],
+                    [(job_id(r), r["id"], stamp()) for r in rows if eligible(r)],
                 )
 
     def delete(self, key):

@@ -70,6 +70,7 @@ struct Exchange: Identifiable {
   let question: String
   var answer = ""
   var panel: Panel?
+  var files: [ReplyFile] = []
   var tools: [Event] = []
   var model: String?
   var usage: Event?
@@ -101,6 +102,7 @@ struct Exchange: Identifiable {
     case "usage": usage = e
     case "panel": panel = e.panel
     case "done":
+      files = e.files ?? []
       elapsed = e.elapsed
       draft = e.draft
     default: break
@@ -135,7 +137,6 @@ struct Exchange: Identifiable {
     guard let id = editor.suggestionID else { return nil }
     return Suggestion.ideas.first { $0.id == id }
   }
-  var shellOnce = false
   var thread: String?
   var searchTurn: UUID?
   var turns: [Exchange] = []
@@ -333,7 +334,6 @@ struct Exchange: Identifiable {
     } catch {warning=error.localizedDescription}
   }
   func clear() {
-    shellOnce=false
     showingSuggestions = false
     if temporary {
       stop()
@@ -456,7 +456,7 @@ struct Exchange: Identifiable {
         let stopped = ["pending", "interrupted"].contains($0.result.status ?? "")
         return Exchange(
           id: UUID(uuidString: $0.id) ?? UUID(), question: $0.question, answer: $0.answer,
-          panel: $0.result.panel, model: $0.result.model, draft: $0.result.draft,
+          panel: $0.result.panel, files: $0.result.files ?? [], model: $0.result.model, draft: $0.result.draft,
           notice: stopped ? "Interrupted" : nil, elapsed: $0.result.elapsed,
           attachmentTitle: $0.result.attachmentTitle,
           interrupted: stopped)
@@ -543,15 +543,6 @@ struct Exchange: Identifiable {
         payload["effort"] = pickedEffort
       }
     }
-    if shellOnce {
-      guard mode == .codex, thread == nil, !temporary, attachment == nil, draftFor == nil else {
-        shellOnce=false
-        warning="Shell turned off. It requires a fresh Codex chat without attachments."
-        return
-      }
-      payload["shell"]=true
-      shellOnce=false
-    }
     if let attachment { payload["attach"] = [attachment.id] }
     if let draftFor, !temporary { payload["draft_for"] = draftFor.id }
     guard let data = try? JSONSerialization.data(withJSONObject: payload) else {
@@ -619,6 +610,7 @@ struct Exchange: Identifiable {
     clear()
     editor.attach(item, forReply: draft)
     if draft {
+      mode = AnswerMode(rawValue: UserDefaults.standard.string(forKey: "mailRouting") ?? "") ?? .codex
       input = "Draft a reply saying "
     }
     composerFocused = true

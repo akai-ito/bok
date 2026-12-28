@@ -14,7 +14,8 @@ from fastapi.responses import Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from . import discoveries, mail_routes, personal, routing
+from . import agent, discoveries, mail_routes, mailbox, personal, routing, setup
+from . import memory as notebook
 from .answers import LIST_RULES, RULES, ChecklistOutput, Output, checklist_request
 from .engine import ModelError, available_models
 from .store import Store, stamp
@@ -36,7 +37,6 @@ class Chat(BaseModel):
     previous: list[Previous] = Field(default_factory=list, max_length=6)
     attach: list[str] = Field(default_factory=list, max_length=6)
     draft_for: str | None = None
-    shell: bool = False
 
 
 class ModelChoice(BaseModel):
@@ -75,6 +75,23 @@ def make_app(home, key, *, runner=routing.run):
     app.state.store = db
     mail_routes.install(app, home, db)
     personal.install(app, home, db)
+    agent.install(app, home)
+    notebook.install(app, home)
+    setup.install(app, home, db)
+
+    @app.exception_handler(mailbox.MailError)
+    async def mail_error(request, exc):
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    def source_item(key):
+        if setup.load(home)["complete"]:
+            from . import tools
+
+            return tools.library_item(home, db, key)
+        return db.get(key)
+
     active = set()
     slots = asyncio.Semaphore(3)
 
@@ -96,6 +113,12 @@ def make_app(home, key, *, runner=routing.run):
         )
         if int(req.headers.get("content-length", "0")) > limit:
             return Response(status_code=413)
+        if (
+            req.url.path.startswith(("/v1/mail/", "/v1/chat", "/v1/discoveries"))
+            and (home / "setup.json").exists()
+            and not setup.load(home)["complete"]
+        ):
+            return Response(status_code=409)
         r = await call_next(req)
         r.headers["Cache-Control"] = "no-store"
         return r
@@ -149,6 +172,10 @@ def make_app(home, key, *, runner=routing.run):
         limit: int = Query(50, ge=1, le=200),
         offset: int = Query(0, ge=0, le=100000),
     ):
+        if setup.load(home)["complete"]:
+            from . import tools
+
+            return tools.library_search(home, db, q, kind, limit, offset)
         return db.search(q, kind, limit, offset)
 
     research_lock = asyncio.Lock()
@@ -187,21 +214,28 @@ def make_app(home, key, *, runner=routing.run):
 
     @app.get("/v1/records/{key}")
     def record(key: str):
-        row = db.get(key)
+        row = source_item(key)
         if not row:
             raise HTTPException(404)
         return row
 
+    def dates(start, end):
+        if setup.load(home)["complete"]:
+            from . import tools
+
+            return tools.library_dates(home, db, start, end)
+        return db.dates(start.isoformat(), end.isoformat())
+
     @app.get("/v1/related/{key}")
     def related(key: str):
-        source = db.get(key)
+        source = source_item(key)
         if not source or source["kind"] not in ("draft", "mail"):
             raise HTTPException(404)
         address = (source["meta"].get("address") or "").strip().casefold()
         if not address or db.restricted(source):
             return []
         today = date.today()
-        events = db.dates(today.isoformat(), (today + timedelta(days=93)).isoformat())
+        events = dates(today, today + timedelta(days=93))
         return [
             r
             for r in events
@@ -214,7 +248,7 @@ def make_app(home, key, *, runner=routing.run):
     def calendar(start: date, end: date):
         if not start < end <= start + timedelta(days=370):
             raise HTTPException(422)
-        return db.dates(start.isoformat(), end.isoformat())
+        return dates(start, end)
 
     @app.get("/v1/threads/{thread}")
     def history(thread: UUID):
@@ -223,8 +257,9 @@ def make_app(home, key, *, runner=routing.run):
             turn["result"].pop("binding", None)
         return turns
 
-    def note_row(kind, note):
-        origin = db.get(note.origin) if note.origin else None
+    def note_row(kind, note, origin=None):
+        if note.origin and not origin:
+            origin = source_item(note.origin)
         if note.origin and not origin:
             raise HTTPException(404)
         restricted = note.source in ("Telegram", "WhatsApp") or (
@@ -363,48 +398,78 @@ def make_app(home, key, *, runner=routing.run):
                     "question": t["question"],
                     "answer": t["answer"],
                     "interactive": t["result"].get("panel"),
+                    **({"files": t["result"]["files"]} if t["result"].get("files") else {}),
                 }
                 for t in db.history(thread, 6)
                 if t["result"].get("status", "complete") == "complete"
             ]
         )
-        if chat.shell and (
-            not personal.shell_enabled()
-            or chat.mode != "codex"
-            or chat.draft_for
-            or chat.attach
-            or previous
-            or chat.previous
-            or chat.temporary
-        ):
-            raise HTTPException(
-                409, "Shell requires an enabled server and a fresh, unattached Codex chat."
-            )
+        settings = setup.load(home)
+        assistant = (
+            agent.Assistant(home, db, turn, draft=bool(chat.draft_for))
+            if settings["complete"] and not chat.temporary
+            else None
+        )
         if chat.draft_for and any(ref != chat.draft_for for ref in chat.attach):
             raise HTTPException(422, "Reply target must match the selected email.")
         docs = []
         for ref in dict.fromkeys(chat.attach + ([chat.draft_for] if chat.draft_for else [])):
-            item = db.get(ref)
+            item = await asyncio.to_thread(source_item, ref)
             if not item:
                 raise HTTPException(404)
-            if db.restricted(item):
+            if ref == chat.draft_for and (
+                item["meta"].get("isDraft") or item["meta"].get("outgoing")
+            ):
+                raise HTTPException(422, "Choose a received message to reply to.")
+            if db.restricted(item) and not assistant:
                 raise HTTPException(403, "Messaging data is restricted to browsing.")
-            if ref == chat.draft_for and not item["meta"].get("complete"):
+            if (
+                ref == chat.draft_for
+                and not item["meta"].get("complete")
+                and not (
+                    assistant
+                    and item["meta"].get("provider")
+                    and item["meta"].get("truncated") is False
+                    and item["meta"].get("recipient")
+                )
+            ):
                 raise HTTPException(422, "Open the original. Incomplete emails cannot be drafted.")
             if ref == chat.draft_for and item["kind"] != "mail":
                 raise HTTPException(422)
-            docs.append({k: item[k][:12000] for k in ("title", "body", "date", "source")})
+            doc = {
+                k: item[k][: 120000 if chat.draft_for else 12000]
+                for k in ("id", "title", "body", "date", "source")
+            }
+            if assistant:
+                doc.update(
+                    {
+                        k: item["meta"][k]
+                        for k in (
+                            "files",
+                            "media",
+                            "speaker",
+                            "outgoing",
+                            "isDraft",
+                            "reply",
+                            "quote",
+                        )
+                        if k in item["meta"]
+                    }
+                )
+            docs.append(doc)
         task = chat.question
         if chat.draft_for:
             task = "Write only the requested draft reply to the last email. Never send it. " + task
+        if assistant and chat.draft_for and "mode" not in chat.model_fields_set and not chat.model:
+            chat.mode = settings["mail_model"]
         selected = chat.model or routing.defaults(db)["mail" if chat.draft_for else "chat"]
         checklist = not chat.draft_for and checklist_request(task)
         payload = {"prior": previous, "sources": docs}
-        if not chat.temporary and not chat.shell:
+        if not chat.temporary:
             memory = personal.notes(db)
-            if chat.draft_for and memory.voice:
+            if (chat.draft_for or assistant) and memory.voice:
                 payload["owner_writing_preferences"] = memory.voice
-            if not chat.draft_for and memory.profile:
+            if memory.profile:
                 payload["owner_profile"] = memory.profile
         if chat.draft_for and item["meta"].get("provider"):
             payload["mail_thread"] = await asyncio.to_thread(mail_routes.draft_context, home, item)
@@ -424,15 +489,15 @@ def make_app(home, key, *, runner=routing.run):
             out = ChecklistOutput() if checklist else Output()
             try:
                 yield {"type": "start", "thread": thread, "turn": turn}
-                async with slots, asyncio.timeout(230):
+                async with slots, asyncio.timeout(1200):
                     async for event in runner(
                         chat.mode,
                         task,
                         prompt,
                         model=selected,
                         effort=chat.effort,
-                        search=not chat.draft_for and not chat.shell,
-                        **({"shell": True} if chat.shell else {}),
+                        search=not chat.draft_for,
+                        **({"assistant": assistant} if assistant else {}),
                     ):
                         kind = event["type"]
                         if (
@@ -482,6 +547,8 @@ def make_app(home, key, *, runner=routing.run):
                     raise ModelError("No draft text received. Nothing was saved.")
                 if not out.text.strip() and not result.get("panel"):
                     raise ModelError("Empty response.")
+                if assistant and assistant.files:
+                    result["files"] = assistant.files
                 result["elapsed"] = round(time.monotonic() - start, 3)
                 if not chat.temporary:
                     draft = None
@@ -490,11 +557,12 @@ def make_app(home, key, *, runner=routing.run):
                         draft = note_row(
                             "draft",
                             Note(
-                                title=("Re: " + db.get(chat.draft_for)["title"])[:180],
+                                title=("Re: " + item["title"])[:180],
                                 body=out.text,
                                 origin=chat.draft_for,
                                 source="Mail",
                             ),
+                            item,
                         )
                         result["draft"] = draft["id"]
                     db.finish(turn, out.text, result | {"binding": binding}, draft)
@@ -532,6 +600,8 @@ def make_app(home, key, *, runner=routing.run):
                     if not chat.temporary:
                         db.interrupt(turn)
 
+        if thread in active or (not chat.temporary and db.existing(turn)):
+            raise HTTPException(409, "This turn is already in progress or complete.")
         if not chat.temporary:
             db.begin(turn, thread, chat.question)
         active.add(thread)

@@ -73,7 +73,7 @@ class Draft(Args):
 
 
 class Calendar(Args):
-    action: Literal["create", "update", "cancel", "delete"]
+    action: Literal["create", "update", "cancel", "restore", "delete"]
     id: str | None = None
     role: Literal["primary", "assistant"] | None = None
     scope: Literal["series", "occurrence"] | None = None
@@ -118,7 +118,7 @@ SPECS = {
     ),
     "calendar_event": (
         Calendar,
-        "Edit live iCloud. Primary for user commitments, assistant for context. Use ISO times with offset or all-day dates, end exclusive. Infer duration from context. Use id for edits and scope for recurring. Cancel keeps a visible free event. Delete removes it.",
+        "Edit live iCloud. Primary for user commitments, assistant for context. Use ISO times with offset or all-day dates, end exclusive. Infer duration from context. Use id for edits and scope for recurring. Cancel keeps a visible free event. Restore reinstates it. Delete removes it.",
     ),
     "contact_card": (
         Contact,
@@ -170,6 +170,15 @@ LOCATION = {
 
 
 def remember(db, rows):
+    from .subscriptions import block_key
+
+    with db.db() as c:
+        blocked = {
+            r[0] for r in c.execute("SELECT key FROM preferences WHERE key LIKE 'blocked.%'")
+        }
+    for row in rows:
+        if row["kind"] == "mail" and row["meta"].get("address") and row["meta"].get("account"):
+            row["meta"]["blocked"] = block_key(row) in blocked
     pointers = []
     for row in rows:
         kind = row["kind"]
@@ -256,7 +265,11 @@ def message_sync(home, db, sources):
 
 
 def messages(db, service, query, start, end, count):
-    filters = ["kind='message'", "source=?", "instr(lower(title||' '||body),lower(?))>0"]
+    filters = [
+        "kind='message'",
+        "source=?",
+        "instr(lower(title||' '||body||' '||coalesce(json_extract(meta,'$.speaker'),'')),lower(?))>0",
+    ]
     values = [service, query]
     if start:
         filters.append("date>=?")
@@ -331,6 +344,7 @@ def brief(row, chars=320, offset=0):
         "outgoing",
         "seen",
         "flagged",
+        "blocked",
         "isDraft",
         "files",
         "truncated",

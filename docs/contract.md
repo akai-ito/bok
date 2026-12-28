@@ -82,8 +82,7 @@ example, is `{"model":"gpt-6.1-terra"}`. The other purposes are `mail` and `disc
 Model defaults apply when Codex answers, including after an automatic routing decision.
 
 A model sees the request, up to six preceding
-completed turns, and up to six explicitly attached source records. The server refuses messaging
-records and derivatives. To generate an editable draft, send `draft_for` with the source mail ID.
+completed turns, and up to six explicitly attached source records. After [setup](setup.md), regular chats can use [personal tools](tools.md), including messaging, memory and files. See [the worker and file contract](mail-and-attention.md#memory-history-and-files). To generate an editable draft, send `draft_for` with the source mail ID.
 The server checks that the reply and attachment refer to the same email.
 
 Responses are newline-delimited JSON. Read one event per complete line. Do not buffer the entire

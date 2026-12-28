@@ -181,6 +181,8 @@ def change(home, db, ref, *, read=None, flagged=None, destination=None, sender_a
     if (destination or sender_action == "block") and imap.pending_reply(db, ref):
         raise MailError("Save or dismiss the pending reply before moving this email.")
     cfg = imap.account(home, ref["meta"]["provider"])
+    if read is None and (destination == "trash" or sender_action == "block"):
+        read = True
     operations = []
     with imap.session(home, cfg) as client:
         if cfg.get("allow_changes") is not True:

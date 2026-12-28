@@ -161,6 +161,8 @@ def install(app, home, db):
                     409, "Save or dismiss the pending reply before moving this email."
                 )
             with connect(home, row["meta"]["provider"]) as (client, cfg):
+                if request.action in {"block", "trash"} and not row["meta"].get("seen"):
+                    mail.apply_action(client, cfg, row, "read")
                 if request.action in {"block", "unblock", "unsubscribe"}:
                     result = subscriptions.apply(db, client, cfg, row, request.action)
                 else:

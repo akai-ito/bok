@@ -1,5 +1,6 @@
 import Charts
 import ParallaxLogic
+import QuickLook
 import SwiftUI
 
 struct Conversation: View {
@@ -181,6 +182,7 @@ private struct ExchangeView: View {
           ChartAnswer(panel: panel, turnID: turn.id)
         }
       }
+      ForEach(turn.files) { file in ReplyDocument(file: file) }
       if let notice = turn.notice {
         Text(notice).font(TypeStyle.detail).foregroundStyle(
           turn.interrupted ? Ink.warning : Ink.secondary
@@ -439,5 +441,61 @@ private struct ChartAnswer: View {
         )
         .frame(height: 164)
     }.padding(.bottom, 6)
+  }
+}
+
+private struct ReplyDocument: View {
+  let file: ReplyFile
+  @Environment(Session.self) private var model
+  @State private var saved: URL?
+  @State private var preview: URL?
+  @State private var error: String?
+  @State private var loading = false
+
+  var body: some View {
+    VStack(alignment: .leading) {
+      HStack {
+        Button {
+          if let saved { preview = saved } else { Task { await open() } }
+        } label: {
+          HStack {
+            if loading { ProgressView() } else { Image(systemName: "doc") }
+            VStack(alignment: .leading) {
+              Text(verbatim: file.name).font(TypeStyle.detail).lineLimit(2)
+              Text(ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
+                .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+            }
+          }.frame(maxWidth: .infinity, alignment: .leading)
+        }.disabled(loading)
+        if let saved {
+          ShareLink(item: saved) { Image(systemName: "square.and.arrow.up") }
+            .accessibilityLabel("Share file")
+        }
+      }.padding().background(Ink.message, in: .rect(cornerRadius: 18))
+      if let error { Text(error).font(TypeStyle.caption).foregroundStyle(Ink.warning) }
+    }.quickLookPreview($preview)
+  }
+
+  private func open() async {
+    guard let connection = model.connection, let id = UUID(uuidString: file.id),
+      URL(fileURLWithPath: file.name).lastPathComponent == file.name,
+      ![".", "..", ""].contains(file.name) else { error = "Check your connection."; return }
+    loading = true
+    defer { loading = false }
+    do {
+      let (data, response) = try await Connection.session.data(
+        for: connection.request("files/" + file.id))
+      try connection.check(response)
+      guard model.connection == connection, data.count == file.bytes else {
+        throw Failure("The file didn’t download completely.")
+      }
+      let folder = FileManager.default.temporaryDirectory.appending(path: id.uuidString)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let url = folder.appendingPathComponent(file.name)
+      try data.write(to: url, options: [.atomic, .completeFileProtection])
+      saved = url
+      preview = url
+      error = nil
+    } catch { self.error = error.localizedDescription }
   }
 }

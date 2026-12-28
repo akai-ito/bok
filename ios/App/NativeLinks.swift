@@ -280,7 +280,6 @@ struct NativeLinks: View {
       }
       if !note.isEmpty { Text(note).font(TypeStyle.caption).foregroundStyle(.secondary) }
     }.font(TypeStyle.detail).task(id: item.id) {
-      guard item.kind != "message", item.meta?.restricted != true else { return }
       mentions = await Self.names(String(item.body.prefix(5000)))
     }
   }

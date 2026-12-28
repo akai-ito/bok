@@ -189,7 +189,9 @@ struct MailControls: View {
                 moving = true
               }
             }
-            if meta?.folder?.uppercased() == "INBOX" {
+            if meta?.blocked == true {
+              Button("Unblock sender") { action("unblock") }
+            } else if meta?.folder?.uppercased() == "INBOX" {
               Button("Sender options…") { listAction = true }
             }
             Button("Archive") { action("archive") }

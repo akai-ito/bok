@@ -100,6 +100,7 @@ def session(home, cfg):
     client = IMAPClient(
         HOSTS[provider], port=993, ssl=True, ssl_context=ssl.create_default_context(), timeout=30
     )
+    client.normalise_times = False
     try:
         if provider == "outlook":
             client.oauth2_login(cfg["address"], outlook_token(home, cfg))
@@ -173,6 +174,9 @@ def fetch_rows(client, cfg, folder, validity, uids, *, sent=False, preview=PREVI
             folder=folder,
             validity=int(validity),
             mailUID=uid,
+            received=fields[b"INTERNALDATE"].astimezone(UTC).isoformat()
+            if fields.get(b"INTERNALDATE")
+            else None,
             outgoing=sent,
             isDraft=folder == cfg.get("folders", {}).get("drafts")
             or b"\\draft" in {x.lower() for x in fields[b"FLAGS"]},
@@ -252,7 +256,7 @@ def watch_folder(home, db, provider, sent):
     while True:
         try:
             monitor(home, db, provider, sent)
-        except (ConnectionError, TimeoutError, IMAPClientAbortError) as exc:
+        except (ConnectionError, TimeoutError, IMAPClientAbortError, MissingMessage) as exc:
             db.stopped(name, type(exc).__name__ + " · reconnecting")
             time.sleep(delay)
             delay = min(60, delay * 2)

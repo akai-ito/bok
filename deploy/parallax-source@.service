@@ -1,9 +1,10 @@
 [Unit]
-Description=Parallax read-only connection (%i)
+Description=Parallax source (%i)
 After=network-online.target
 
 [Service]
 WorkingDirectory=%h/parallax/server
+EnvironmentFile=%h/.local/share/parallax/service.env
 EnvironmentFile=-%h/.local/share/parallax/storage.env
 ExecStart=%h/parallax/server/.venv/bin/parallax watch %i
 UMask=0077

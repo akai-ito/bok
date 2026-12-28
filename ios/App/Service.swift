@@ -2,11 +2,17 @@ import Foundation
 import ParallaxLogic
 import Security
 
+struct ReplyFile: Decodable, Identifiable, Sendable {
+  let id, name: String
+  let bytes: Int64
+}
+
 struct Event: Decodable, Sendable {
   let type, status, attachmentTitle: String?
   let thread, label, ref, state, model, draft: String?
   var text: String?
   let panel: Panel?
+  let files: [ReplyFile]?
   let input, output, cached: Int?
   let elapsed, cost, confidence: Double?
 }
@@ -22,7 +28,7 @@ struct Item: Decodable, Identifiable, Sendable {
     var people: [String]?
     var restricted, complete: Bool?
     var provider, folder, movedTo: String?
-    var seen, flagged, outgoing, blocked, unsubscribeRequested, truncated: Bool?
+    var seen, flagged, outgoing, blocked, unsubscribeRequested, truncated, isDraft: Bool?
   }
   let id, kind, title, body, date, source: String
   var meta: Meta?
@@ -99,7 +105,7 @@ struct Connection: Codable, Sendable, Equatable {
     guard let endpoint = url.url, token.count >= 32 else {
       throw Failure("Check the address and access key.")
     }
-    var request = URLRequest(url: endpoint, timeoutInterval: method == "GET" ? 12 : 245)
+    var request = URLRequest(url: endpoint, timeoutInterval: method == "GET" ? 90 : 1210)
     request.httpMethod = method
     request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")

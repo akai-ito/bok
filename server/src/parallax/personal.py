@@ -1,15 +1,14 @@
 """Private owner notes, explicit tool availability and content-free APNs alerts."""
 
 import json
-import os
-import pwd
-import re
 import time
 
 import httpx
 import jwt
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, SecretStr
+
+from . import memory as notebook
 
 
 class Memory(BaseModel):
@@ -23,23 +22,13 @@ class Registration(BaseModel):
 
 
 def notes(db):
-    with db.db() as c:
-        row = c.execute("SELECT value FROM preferences WHERE key='personal.notes'").fetchone()
-    return Memory.model_validate_json(row[0]) if row else Memory(profile="", voice="")
+    root = db.path.parent / "memory"
 
+    def field(name):
+        file = root / (name + ".md")
+        return notebook.parse(file)["body"] if file.is_file() else ""
 
-def shell_enabled():
-    user = os.getenv("PARALLAX_SHELL_USER", "")
-    if os.getenv("PARALLAX_ALLOW_SHELL") != "1" or not re.fullmatch("[a-z_][a-z0-9_-]*", user):
-        return False
-    try:
-        account = pwd.getpwnam(user)
-        return account.pw_uid not in (0, os.geteuid()) and account.pw_dir not in {
-            "/",
-            os.path.expanduser("~"),
-        }
-    except KeyError:
-        return False
+    return Memory(profile=field("profile"), voice=field("voice"))
 
 
 def push_config(home):
@@ -55,14 +44,21 @@ def push_config(home):
 def install(app, home, db):
     @app.get("/v1/personal")
     def read():
-        return {"memory": notes(db), "shell": shell_enabled()}
+        from . import setup
+
+        return {"memory": notes(db), "shell": setup.load(home)["chat_full"]}
 
     @app.put("/v1/personal")
     def change(memory: Memory):
-        with db.db() as c:
-            c.execute(
-                "INSERT OR REPLACE INTO preferences VALUES('personal.notes',?)",
-                (memory.model_dump_json(),),
+        from pathlib import Path
+
+        with notebook.locked(home) as root:
+            notebook.save(
+                root,
+                {
+                    Path("profile.md"): "# Profile\n\n" + memory.profile,
+                    Path("voice.md"): "# Writing style\n\n" + memory.voice,
+                },
             )
         return memory
 

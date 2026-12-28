@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 from email.message import EmailMessage
 
 import pytest
@@ -66,6 +67,7 @@ class Server:
         return {
             uid: {
                 b"FLAGS": tuple(self.flags),
+                b"INTERNALDATE": datetime.now(UTC),
                 b"BODY[]<0>": raw[: mail.PREVIEW],
                 b"BODY[]": raw,
                 b"RFC822.SIZE": len(raw),
@@ -122,7 +124,9 @@ def test_cursor_scope_catchup_and_validity(tmp_path, account):
     cfg, box = account
     db = Store(tmp_path)
     with db.db() as conn:
-        conn.execute("INSERT INTO preferences VALUES('attention.start','now')")
+        conn.execute(
+            "INSERT INTO preferences VALUES('attention.start','2022-01-01T00:00:00+00:00')"
+        )
     assert mail.import_folder(db, box, cfg, "INBOX", False) == 1
     assert mail.import_folder(db, box, cfg, "INBOX", False) == 0
     assert box.searches[-1] == ["UID", "2:*"]
@@ -385,7 +389,9 @@ def test_restart_in_snapshot_never_enqueues_history(tmp_path, account, monkeypat
     cfg, box = account
     db = Store(tmp_path)
     with db.db() as conn:
-        conn.execute("INSERT INTO preferences VALUES('attention.start','now')")
+        conn.execute(
+            "INSERT INTO preferences VALUES('attention.start','2022-01-01T00:00:00+00:00')"
+        )
     box.folders["INBOX"] = {i: letter().as_bytes() for i in range(1, 61)}
     fetch = box.fetch
 
@@ -494,7 +500,9 @@ async def test_removed_mail_does_not_stop_the_queue(tmp_path, account):
     cfg, box = account
     db = Store(tmp_path)
     with db.db() as conn:
-        conn.execute("INSERT INTO preferences VALUES('attention.start','now')")
+        conn.execute(
+            "INSERT INTO preferences VALUES('attention.start','2022-01-01T00:00:00+00:00')"
+        )
     box.select_folder("INBOX", True)
     row = mail.fetch_rows(box, cfg, "INBOX", box.validity, [1])[0]
     db.put([row], live=True)
@@ -512,7 +520,9 @@ def test_draft_flag_in_watched_folder_is_never_queued(tmp_path, account):
     cfg, box = account
     db = Store(tmp_path)
     with db.db() as conn:
-        conn.execute("INSERT INTO preferences VALUES('attention.start','now')")
+        conn.execute(
+            "INSERT INTO preferences VALUES('attention.start','2022-01-01T00:00:00+00:00')"
+        )
     mail.import_folder(db, box, cfg, "Sent", True)
     box.flags.add(b"\\Draft")
     box.folders["Sent"][1] = letter().as_bytes()
@@ -710,3 +720,25 @@ def test_unflagged_drafts_search_only_when_explicit_and_never_in_history(tmp_pat
             tmp_path, db, "save_draft", {"provider": "gmail", "body": "Okay", "reply_to": row["id"]}
         )
     assert not box.writes
+
+
+def test_historical_mail_moved_back_to_inbox_is_not_new(tmp_path, account, monkeypatch):
+    cfg, box = account
+    db = Store(tmp_path)
+    from parallax import setup_workers
+
+    setup_workers.queue_changes(db, True)
+    mail.import_folder(db, box, cfg, "INBOX", False)
+    original = box.fetch
+
+    def fetch(ids, fields):
+        data = original(ids, fields)
+        for props in data.values():
+            props[b"INTERNALDATE"] = datetime(2004, 1, 2, tzinfo=UTC)
+        return data
+
+    monkeypatch.setattr(box, "fetch", fetch)
+    box.folders["INBOX"][2] = letter().as_bytes()
+    mail.import_folder(db, box, cfg, "INBOX", False)
+    with db.db() as c:
+        assert c.execute("SELECT count(*) FROM attention").fetchone()[0] == 0

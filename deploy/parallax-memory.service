@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up private Bok notebook revisions
+ConditionPathIsDirectory=%h/.local/share/parallax/memory/.git
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/parallax/server
+EnvironmentFile=%h/.local/share/parallax/service.env
+UMask=0077
+ExecStart=%h/parallax/server/.venv/bin/python -m parallax.backup

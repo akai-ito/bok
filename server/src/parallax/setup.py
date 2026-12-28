@@ -348,6 +348,13 @@ def install(app, home, db):
         await asyncio.to_thread(save_settings, home, state)
         if not state["complete"]:
             return
+        from .store import stamp
+
+        with db.db() as c:
+            c.executemany(
+                "INSERT OR IGNORE INTO preferences VALUES(?,?)",
+                [("history.start." + p, stamp()) for p in ready(home)],
+            )
         workers.queue_changes(db, state["background"])
         try:
             changed = []

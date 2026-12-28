@@ -59,6 +59,10 @@ def queue_changes(db, enabled):
             )
         else:
             conn.execute("DELETE FROM preferences WHERE key='attention.start'")
+            conn.execute(
+                "UPDATE attention SET status='paused', finished=? WHERE status='pending'",
+                (stamp(),),
+            )
 
 
 def desired(settings, providers):
@@ -89,6 +93,7 @@ def forget_cache(db, provider, cfg):
     # Drafts, saved records, chat history and memory are independent of the sync cache.
     with db.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM preferences WHERE key=?", ("history.start." + provider,))
         if provider == "telegram":
             conn.execute("DELETE FROM preferences WHERE key GLOB 'telegram.history.*'")
         if provider in setup_auth.SESSIONS:
