@@ -9,29 +9,97 @@ struct DraftFileStrip: View {
 
   var body: some View {
     if !session.localFiles.isEmpty {
+      let photos = session.localFiles.map(InputDocument.Source.local).filter(\.photo)
       ScrollView(.horizontal) {
         HStack(spacing: Measure.gap) {
           ForEach(session.localFiles) { file in
-            HStack(spacing: 0) {
-              InputDocument(file: .local(file), compact: true)
-              Button { session.removeFile(file) } label: {
-                Image(systemName: "xmark.circle.fill").glyph(17)
-                  .foregroundStyle(Ink.secondary).frame(width: Measure.hit, height: Measure.hit)
-              }.accessibilityLabel("Remove " + file.name)
+            let source = InputDocument.Source.local(file)
+            if source.photo {
+              InputDocument(file: source, group: photos, tile: CGSize(width: 86, height: 86))
+                .padding([.top, .trailing], Measure.tight)
+                .overlay(alignment: .topTrailing) { remove(file, alignment: .topTrailing) }
+            } else {
+              HStack(spacing: 0) {
+                InputDocument(file: source, compact: true)
+                remove(file)
+              }
+              .background(Ink.quietControl, in: .rect(cornerRadius: 16))
             }
-            .background(Ink.quietControl, in: .rect(cornerRadius: 16))
           }
         }.padding(.horizontal, Measure.gap)
       }.scrollIndicators(.hidden).padding(.top, Measure.gap)
     }
   }
+
+  private func remove(_ file: DraftFile, alignment: Alignment = .center) -> some View {
+    Button { session.removeFile(file) } label: {
+      Image(systemName: "xmark.circle.fill").glyph(21)
+        .foregroundStyle(Ink.primary, Ink.canvas)
+        .frame(width: Measure.hit, height: Measure.hit, alignment: alignment)
+        .contentShape(Rectangle())
+    }.accessibilityLabel("Remove " + file.name)
+  }
+}
+
+struct SentDocuments: View {
+  let files: [InputDocument.Source]
+
+  var body: some View {
+    let photos = files.filter(\.photo)
+    if photos.count > 1 {
+      let columns = photos.count == 2 || photos.count == 4 ? 2 : 3
+      let size = CGSize(width: columns == 2 ? 110 : 78, height: photos.count <= 3 ? 118 : 86)
+      VStack(alignment: .trailing, spacing: Measure.tight) {
+        ForEach(0..<((photos.count + columns - 1) / columns), id: \.self) { row in
+          HStack(alignment: .top, spacing: Measure.tight) {
+            // Sent slots are immutable even when the server assigns new IDs at completion.
+            let start = row * columns
+            ForEach(start..<min(start + columns, photos.count), id: \.self) { index in
+              InputDocument(file: photos[index], group: photos, tile: size)
+            }
+          }
+        }
+      }
+    } else if let photo = photos.first {
+      InputDocument(file: photo)
+    }
+    ForEach(files.filter { !$0.photo }) { file in
+      InputDocument(file: file)
+    }
+  }
+}
+
+// Keep the entire protected batch alive across swipes. Release it on dismissal,
+// cancellation, a failed download, or removal of the presenting view.
+private final class PreviewFiles {
+  var urls = [URL]()
+  deinit {
+    for url in urls {
+      let dir = url.deletingLastPathComponent()
+      guard UUID(uuidString: dir.lastPathComponent) != nil,
+        dir.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL
+      else { continue }
+      try? FileManager.default.removeItem(at: dir)
+    }
+  }
 }
 
 struct InputDocument: View {
-  enum Source: Sendable {
+  struct Selection {
+    let file: Source
+    let group: [Source]
+  }
+
+  enum Source: Sendable, Identifiable {
     case local(DraftFile)
     case remote(ReplyFile)
 
+    var id: String {
+      switch self {
+      case .local(let f): f.id.uuidString
+      case .remote(let f): f.id
+      }
+    }
     var name: String {
       switch self {
       case .local(let f): f.name
@@ -66,13 +134,13 @@ struct InputDocument: View {
       }
     }
 
-    @concurrent func thumbnail(_ connection: Connection?, compact: Bool) async throws -> UIImage {
+    @concurrent func thumbnail(_ connection: Connection?, tile: Bool) async throws -> UIImage {
       let data = try await bytes(from: connection)
       try Task.checkCancellation()
       let options: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
-        kCGImageSourceThumbnailMaxPixelSize: compact ? 176 : 720,
+        kCGImageSourceThumbnailMaxPixelSize: tile ? 500 : 720,
         kCGImageSourceShouldCacheImmediately: true,
       ]
       guard let input = CGImageSourceCreateWithData(data as CFData, nil),
@@ -101,10 +169,13 @@ struct InputDocument: View {
   }
 
   let file: Source
+  var group: [Source] = []
+  var tile: CGSize?
   var compact = false
   @Environment(Session.self) private var session
   @State private var thumbnail: UIImage?
   @State private var preview: URL?
+  @State private var batch: PreviewFiles?
   @State private var issue: String?
   @State private var opening = false
 
@@ -114,17 +185,27 @@ struct InputDocument: View {
         opening = true
       } label: {
         HStack(spacing: Measure.gap) {
-          if file.photo, let thumbnail {
-            if compact {
-              Image(uiImage: thumbnail).resizable().scaledToFill()
-                .frame(width: 54, height: 54).clipShape(.rect(cornerRadius: 12))
-            } else {
-              let size = thumbnail.size
-              let fit = min(240 / max(size.width, 1), 220 / max(size.height, 1))
-              Image(uiImage: thumbnail).resizable()
-                .frame(width: size.width * fit, height: size.height * fit)
-                .clipShape(.rect(cornerRadius: 16))
+          if let tile {
+            ZStack {
+              Ink.message
+              if let thumbnail {
+                Image(uiImage: thumbnail).resizable().scaledToFill()
+              } else if issue != nil {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(Ink.warning)
+              } else if !opening { LoadingMark() }
             }
+            .frame(width: tile.width, height: tile.height)
+            .clipShape(.rect(cornerRadius: Measure.artRadius))
+            .overlay {
+              RoundedRectangle(cornerRadius: Measure.artRadius).strokeBorder(Ink.border, lineWidth: Measure.rule)
+            }
+            .contentShape(.rect(cornerRadius: Measure.artRadius))
+          } else if file.photo, let thumbnail {
+            let size = thumbnail.size
+            let fit = min(240 / max(size.width, 1), 220 / max(size.height, 1))
+            Image(uiImage: thumbnail).resizable()
+              .frame(width: size.width * fit, height: size.height * fit)
+              .clipShape(.rect(cornerRadius: 16))
           } else {
             HStack(spacing: Measure.gap) {
               Image(systemName: file.symbol).glyph(23)
@@ -138,18 +219,20 @@ struct InputDocument: View {
             }.frame(maxWidth: compact ? 156 : 230, minHeight: 42, alignment: .leading)
               .padding(.leading, 10).padding(.trailing, compact ? 0 : 10)
           }
-        }.padding(4)
-          .background(compact ? Color.clear : Ink.message, in: .rect(cornerRadius: 18))
+        }.padding(tile == nil ? Measure.tight : 0)
+          .background(compact || tile != nil ? Color.clear : Ink.message, in: .rect(cornerRadius: 18))
           .overlay { if opening { LoadingMark() } }
       }
       .buttonStyle(.plain).disabled(opening).accessibilityLabel("Preview " + file.name)
-      if let issue { Text(issue).font(TypeStyle.caption).foregroundStyle(Ink.warning) }
+      if let issue {
+        Text(issue).font(TypeStyle.caption).foregroundStyle(Ink.warning).frame(maxWidth: tile?.width)
+      }
     }
-    .task {
+    .task(id: file.id) {
       guard file.photo, thumbnail == nil else { return }
       let connection = session.connection
       do {
-        let image = try await file.thumbnail(connection, compact: compact)
+        let image = try await file.thumbnail(connection, tile: tile != nil)
         if !Task.isCancelled, connection == session.connection { thumbnail = image }
       } catch { if !Task.isCancelled { issue = error.localizedDescription } }
     }
@@ -158,23 +241,20 @@ struct InputDocument: View {
       defer { opening = false }
       let connection = session.connection
       do {
-        let url = try await file.preparePreview(connection)
-        guard !Task.isCancelled, session.connection == connection else { remove(url); return }
+        let files = group.isEmpty ? [file] : group
+        guard let index = files.firstIndex(where: { $0.id == file.id }) else { return }
+        let prepared = PreviewFiles()
+        for source in files {
+          let url = try await source.preparePreview(connection)
+          prepared.urls.append(url)
+          guard !Task.isCancelled, session.connection == connection else { return }
+        }
         issue = nil
-        preview = url
+        batch = prepared
+        preview = prepared.urls[index]
       } catch { if !Task.isCancelled { issue = error.localizedDescription } }
     }
-    .quickLookPreview($preview)
-    .onChange(of: preview) { old, new in
-      if let old, old != new { remove(old) }
-    }
-  }
-
-  private func remove(_ url: URL) {
-    let dir = url.deletingLastPathComponent()
-    guard UUID(uuidString: dir.lastPathComponent) != nil,
-      dir.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL
-    else { return }
-    try? FileManager.default.removeItem(at: dir)
+    .quickLookPreview($preview, in: batch?.urls ?? [])
+    .onChange(of: preview) { _, new in if new == nil { batch = nil } }
   }
 }

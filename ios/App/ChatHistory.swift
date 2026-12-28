@@ -96,9 +96,6 @@ struct ChatRow: View {
             -0.2)
           Spacer(minLength: 0)
           ChatIndicators(items: [item])
-          if item.id == m.thread {
-            Image(systemName: "checkmark").glyph(14).accessibilityHidden(true)
-          }
         }.frame(minHeight: 48).contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityIdentifier(compact ? "Recent chat" : "Chat")
         .accessibilityAddTraits(item.id == m.thread ? .isSelected : [])
@@ -109,6 +106,11 @@ struct ChatRow: View {
         } label: {
           Image(systemName: "ellipsis").glyph(16).frame(width: Measure.hit, height: Measure.hit)
         }.accessibilityLabel("Manage " + item.title)
+      }
+    }.background {
+      if item.id == m.thread {
+        RoundedRectangle(cornerRadius: Measure.inset, style: .continuous)
+          .fill(Ink.primary.opacity(0.10)).padding(.horizontal, -Measure.gap)
       }
     }.disabled(pending)
       .alert("Rename chat", isPresented: $editing) {

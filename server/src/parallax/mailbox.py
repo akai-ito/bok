@@ -286,6 +286,8 @@ def check_origin(client, cfg, item, *, write=False):
 
 def matches(client, cfg, folder, criteria, limit, anchor=None):
     listing = folders(client)
+    if folder is None:
+        folder = special(cfg, listing, "drafts")
     if folder not in listing:
         raise MailError("Select a mailbox folder.")
     selected = client.select_folder(folder, readonly=True)
@@ -302,7 +304,12 @@ def matches(client, cfg, folder, criteria, limit, anchor=None):
         ids = [uid for uid in ids if uid < meta["mailUID"]]
     ids = sorted(ids, reverse=True)
     sent = folder == special(cfg, listing, "sent")
-    return fetch_rows(client, cfg, folder, selected[b"UIDVALIDITY"], ids[:limit], sent=sent)
+    rows = fetch_rows(client, cfg, folder, selected[b"UIDVALIDITY"], ids[:limit], sent=sent)
+    if folder == cfg.get("folders", {}).get("drafts") or b"\\drafts" in listing[folder]:
+        # Not all clients mark a draft with the per-message flag.
+        for row in rows:
+            row["meta"]["isDraft"] = True
+    return rows
 
 
 def conversation(client, cfg, item, *, for_model=False):

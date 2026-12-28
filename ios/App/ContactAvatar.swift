@@ -7,9 +7,14 @@ private actor AddressBookPhotos {
   static let shared = AddressBookPhotos()
   private let contacts = CNContactStore()
 
-  func thumbnail(phone: String?, email: String?) -> Data? {
+  func thumbnail(phone: String?, email: String?, contactID: String?) -> Data? {
     let status = CNContactStore.authorizationStatus(for: .contacts)
     guard status == .authorized || status == .limited else { return nil }
+    if let contactID {
+      return try? contacts.unifiedContact(
+        withIdentifier: contactID, keysToFetch: [CNContactThumbnailImageDataKey as CNKeyDescriptor]
+      ).thumbnailImageData
+    }
     let predicate: NSPredicate
     if let phone, !phone.isEmpty {
       predicate = CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: phone))
@@ -29,18 +34,20 @@ struct ContactAvatar: View {
   let phone: String?
   var email: String?
   var chat: String?
+  var contactID: String?
   var group = false
   var diameter: CGFloat = Measure.hit
   @State private var photo: UIImage?
 
   init(title: String, phone: String?, email: String? = nil, chat: String? = nil,
-       group: Bool = false, diameter: CGFloat = Measure.hit) {
+       group: Bool = false, diameter: CGFloat = Measure.hit, contactID: String? = nil) {
     self.title = title
     self.phone = phone
     self.email = email
     self.chat = chat
     self.group = group
     self.diameter = diameter
+    self.contactID = contactID
   }
 
   init(item: Item, diameter: CGFloat) {
@@ -69,10 +76,11 @@ struct ContactAvatar: View {
     }
     .foregroundStyle(tint).frame(width: diameter, height: diameter).clipShape(Circle())
     .accessibilityHidden(true)
-    .task(id: [phone, email, chat, session.connection?.address]) {
+    .task(id: [phone, email, chat, contactID, session.connection?.address]) {
       photo = nil
       let connection = session.connection
-      if !group, let data = await AddressBookPhotos.shared.thumbnail(phone: phone, email: email),
+      if !group, let data = await AddressBookPhotos.shared.thumbnail(
+        phone: phone, email: email, contactID: contactID),
          let image = UIImage(data: data) {
         if !Task.isCancelled { photo = image }
         return

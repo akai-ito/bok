@@ -14,7 +14,7 @@ from fastapi.responses import Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from . import agent, discoveries, mail_routes, mailbox, personal, routing, setup
+from . import agent, conversations, discoveries, mail_routes, mailbox, personal, routing, setup
 from . import memory as notebook
 from .answers import LIST_RULES, RULES, ChecklistOutput, Output, checklist_request
 from .engine import ModelError, available_models
@@ -80,6 +80,7 @@ def make_app(home, key, *, runner=routing.run):
         background.add(task)
         task.add_done_callback(background.discard)
 
+    conversations.install(app, db)
     mail_routes.install(app, home, db)
     personal.install(app, home, db)
     agent.install(app, home)
@@ -252,7 +253,7 @@ def make_app(home, key, *, runner=routing.run):
             return {"found": found is not None}
 
     @app.post("/v1/discoveries/{key}/{action}")
-    def discovery_action(key: str, action: Literal["saved", "dismissed"]):
+    def discovery_action(key: str, action: Literal["saved", "dismissed", "read", "unread", "later", "hidden"]):
         if not discoveries.respond(db, key, action):
             raise HTTPException(404)
         return {"state": action}

@@ -100,42 +100,113 @@ struct FindingPreview: View {
   }
 }
 
-struct DiscoveryComposer: View {
-  @Environment(Session.self) var m
+private struct ExploreTopics: View {
+  @Environment(Session.self) private var m
+  @Environment(\.dismiss) private var dismiss
   @State private var topic = ""
-  @State private var composing = false
-  @FocusState private var writing: Bool
-  private var trimmed: String { topic.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  private var suggestions: [String] {
+    var seen = Set<String>()
+    return m.findings.compactMap { item -> String? in
+      guard item.meta?.reading != "hidden", let title = item.meta?.topic,
+        seen.insert(item.meta?.category ?? title).inserted else { return nil }
+      switch item.meta?.category {
+      case "book": return "Further reading after " + title
+      case "festival": return "Recent short films selected by " + title
+      case "restaurant": return "Signature dishes at " + title
+      case "company": return "Engineering projects at " + title
+      default: return "The story behind " + title
+      }
+    }.prefix(4).map { $0 }
+  }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: Measure.inset) {
-      if m.researching {
-        WorkingLabel(title: "Checking sources. You can leave this page.")
-      } else if m.connection != nil {
-        if composing {
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: Measure.content) {
           TextField("A public topic to explore", text: $topic, axis: .vertical)
-            .lineLimit(2...5).focused($writing).padding(16).tile()
-          HStack {
-            Button("Cancel") { composing = false }
-            Spacer()
-            Button("Research") {
-              m.research(trimmed)
-              composing = false
-              topic = ""
-            }.buttonStyle(.glass).disabled(!(5...300).contains(trimmed.unicodeScalars.count))
+            .lineLimit(2...5).padding(Measure.content).tile()
+          Text("Bok uses web search for this topic. Leave private details out.")
+            .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+          if !suggestions.isEmpty {
+            Text("From your discoveries").font(TypeStyle.headline)
+            ForEach(suggestions, id: \.self) { idea in
+              Button { topic = idea } label: {
+                Label(idea, systemImage: "arrow.up.left").multilineTextAlignment(.leading)
+                  .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+              }.foregroundStyle(Ink.Data.water)
+            }
           }
-        } else {
-          Button("Explore a topic", systemImage: "plus") {
-            composing = true
-            writing = true
-          }.buttonStyle(.glass)
+        }.padding(Measure.gutter)
+      }.navigationTitle("Explore a topic").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+          ToolbarItem(placement: .confirmationAction) {
+            let trimmed = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+            Button("Research") { m.research(trimmed); dismiss() }
+              .disabled(!(5...300).contains(trimmed.unicodeScalars.count) || m.researching)
+          }
         }
-      } else {
-        Text("Connect a server in Settings to research a topic.").font(TypeStyle.detail)
-          .foregroundStyle(Ink.secondary)
+    }
+  }
+}
+
+private enum ReadingState: String, CaseIterable {
+  case unread, later, read, hidden, all
+  var label: String {
+    switch self {
+    case .unread: "Unread"
+    case .read: "Read"
+    case .later: "Later"
+    case .hidden: "Hidden"
+    case .all: "All articles"
+    }
+  }
+  func includes(_ item: Item) -> Bool {
+    let state = item.meta?.reading ?? "unread"
+    return self == .all ? state != "hidden" : state == rawValue
+  }
+}
+
+private struct ReadingMenu: View {
+  @Environment(Session.self) private var m
+  let item: Item
+  @State private var updating = false
+  @State private var failed = false
+  private var state: String {
+    (m.findings.first { $0.id == item.id } ?? item).meta?.reading ?? "unread"
+  }
+
+  var body: some View {
+    Menu {
+      if state != "read" { Button("Mark as read", systemImage: "checkmark") { change(.read) } }
+      if state != "unread" { Button("Mark as unread", systemImage: "circle") { change(.unread) } }
+      if state != "later" { Button("Read later", systemImage: "clock") { change(.later) } }
+      if state != "hidden" {
+        Divider()
+        Button("Hide from feed", systemImage: "eye.slash") { change(.hidden) }
       }
-      if !m.researchNote.isEmpty {
-        Text(m.researchNote).font(TypeStyle.detail).foregroundStyle(.secondary)
-      }
+    } label: {
+      Image(systemName: "ellipsis").foregroundStyle(Ink.secondary)
+        .frame(width: Measure.hit, height: Measure.hit).contentShape(Rectangle())
+    }.disabled(updating).accessibilityLabel("Reading options")
+      .alert("Couldn’t update reading status", isPresented: $failed) { Button("OK") {} }
+  }
+
+  private func change(_ next: ReadingState) {
+    guard let c = m.connection else { failed = true; return }
+    updating = true
+    Task {
+      defer { updating = false }
+      do {
+        let _: [String: String] = try await c.fetch(
+          "discoveries/" + item.id + "/" + next.rawValue, method: "POST", json: Data("{}".utf8))
+        guard c == m.connection else { return }
+        if let index = m.findings.firstIndex(where: { $0.id == item.id }) {
+          m.findings[index].meta?.reading = next.rawValue
+        }
+        if next == .hidden { ItemReminder.remove(discovery: item.id) }
+      } catch { failed = true }
     }
   }
 }
@@ -147,9 +218,7 @@ private struct DiscoveryPhotos: View {
     if let details = item.meta?.discovery {
       if !details.photos.isEmpty {
         ReplyGallery(items: details.photos, citations: [:], loadPhotos: true, credit: details.credits)
-      } else if let topic = item.meta?.topic, let link = item.meta?.link,
-        let url = URL(string: link), let request = VenuePreview(topic: topic, publisher: url)
-      {
+      } else if let request = item.publisherPreview {
         VenuePhoto(request: request, thumbnail: false).id(request)
       }
     }
@@ -171,69 +240,65 @@ struct DiscoveryFeed: View {
     return [("", "All")] + labels.filter { categories.contains($0.0) }
   }
 
+  @State private var scope = ReadingState.unread
+
   var body: some View {
-    LazyVStack(alignment: .leading, spacing: Measure.gutter) {
-      if m.findings.isEmpty {
-        ContentUnavailableView(
-          "No discoveries yet", systemImage: "sparkle.magnifyingglass",
-          description: Text("Explore a topic above. Research from messages and mail will appear here too."))
-      }
+    LazyVStack(alignment: .leading, spacing: Measure.inset) {
       let filters = choices
       let showAll = selection.isEmpty || !filters.contains { $0.0 == selection }
+      let articles = m.findings.filter { showAll || $0.meta?.category == selection }
+      let visible = articles.filter(scope.includes)
+      Menu {
+        Picker("Reading status", selection: $scope) {
+          ForEach(ReadingState.allCases, id: \.self) { option in
+            Text(option.label + "  ·  " + String(articles.filter(option.includes).count)).tag(option)
+          }
+        }
+      } label: {
+        HStack {
+          Text(scope.label).font(TypeStyle.headline)
+          Text(visible.count.formatted()).foregroundStyle(Ink.secondary)
+          Image(systemName: "chevron.down").font(.caption)
+        }.frame(minHeight: Measure.hit)
+      }.buttonStyle(.plain)
       if filters.count > 2 || !showAll {
         ScopeStrip(values: filters, selection: $selection)
       }
-      ForEach(m.findings.filter { showAll || $0.meta?.category == selection }) { item in
-        VStack(alignment: .leading, spacing: Measure.inset) {
-          DiscoveryPhotos(item: item)
-          NavigationLink {
-            FindingPage(item: item)
-              .navigationTitle("Discovery").navigationBarTitleDisplayMode(.inline)
-          } label: {
-            VStack(alignment: .leading, spacing: Measure.gap) {
-              HStack(spacing: Measure.gap) {
-                Text(verbatim: item.source).foregroundStyle(Ink.Data.water)
-                Spacer(minLength: 0)
-                if item.meta?.state == "saved" {
-                  Image(systemName: "bookmark.fill").accessibilityLabel("Saved")
-                }
-                if let date = LibraryGroup.date(item.date) {
-                  Text(date, format: .dateTime.day().month(.abbreviated))
-                }
-              }.font(TypeStyle.caption).foregroundStyle(Ink.secondary)
-              Text(verbatim: item.displayTitle)
-                .font(.system(.title2, design: .serif).weight(.medium))
-                .foregroundStyle(Ink.primary)
-              if let hook = item.meta?.hook, !hook.isEmpty {
-                Text(verbatim: LibraryMarkdown.preview(hook)).font(TypeStyle.detail)
-                  .foregroundStyle(Ink.passage).lineSpacing(3)
-              }
-              Text(verbatim: LibraryMarkdown.preview(item.body))
-                .font(TypeStyle.body).lineSpacing(4).lineLimit(5).foregroundStyle(Ink.passage)
-              HStack(spacing: Measure.tight) {
-                Text("Read more")
-                Image(systemName: "chevron.right").glyph(11)
-              }.font(TypeStyle.filter).foregroundStyle(Ink.Data.water).padding(.top, Measure.tight)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Measure.content)
-            .multilineTextAlignment(.leading).contentShape(Rectangle())
+      if visible.isEmpty {
+        if m.findings.isEmpty {
+          ContentUnavailableView("No discoveries yet", systemImage: "sparkle.magnifyingglass",
+            description: Text("Use + to explore a topic. Research from messages and mail appears here too."))
+        } else {
+          ContentUnavailableView {
+            Label(scope == .unread ? "You’re caught up" : "No articles here", systemImage: "books.vertical")
+          } actions: {
+            Button("Browse all articles") { scope = .all; selection = "" }
           }
-          .buttonStyle(.plain)
-          .accessibilityIdentifier("Open discovery")
         }
-        .background(Ink.underlay, in: .rect(cornerRadius: Measure.cardRadius))
+      }
+      ForEach(visible) { item in
+        NavigationLink {
+          FindingPage(item: item).navigationTitle("Discovery").navigationBarTitleDisplayMode(.inline)
+        } label: {
+          ShelfCard(item: item, actions: true)
+        }.buttonStyle(ReadingPress())
+          .accessibilityIdentifier("Open discovery")
+          .overlay(alignment: .topTrailing) { ReadingMenu(item: item) }
       }
     }
   }
 }
 
 struct DiscoveriesPage: View {
+  @State private var exploring = false
   @Environment(Session.self) var m
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: Measure.content) {
-        DiscoveryComposer()
+        if m.researching { WorkingLabel(title: "Checking sources. You can leave this page.") }
+        if !m.researchNote.isEmpty {
+          Text(m.researchNote).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        }
         if m.connection == nil {
           Text("Interactive example").font(TypeStyle.detail).foregroundStyle(Ink.secondary).padding(
             .top, 10)
@@ -255,6 +320,14 @@ struct DiscoveriesPage: View {
         }
       }.padding(20)
     }.refreshable { await m.refresh() }
+      .toolbar {
+        if m.connection != nil {
+          ToolbarItem(placement: .topBarTrailing) {
+            Button("Explore a topic", systemImage: "plus") { exploring = true }.disabled(m.researching)
+          }
+        }
+      }
+      .sheet(isPresented: $exploring) { ExploreTopics() }
   }
 }
 
@@ -287,14 +360,13 @@ struct FindingPage: View {
           }
         }
         DiscoveryReading(item: item)
-        if !kept {
-          Button("Dismiss discovery") { submit("dismissed") }.disabled(saving)
-            .font(TypeStyle.detail).foregroundStyle(Ink.secondary).frame(minHeight: Measure.hit)
-        }
         if !note.isEmpty { Text(note).font(TypeStyle.caption) }
       }.frame(maxWidth: .infinity, alignment: .leading).padding(Measure.gutter)
     }
     .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        ReadingMenu(item: item)
+      }
       ToolbarItem(placement: .topBarTrailing) {
         Button(kept ? "Saved" : "Save", systemImage: kept ? "bookmark.fill" : "bookmark") {
           submit("saved")
@@ -361,7 +433,7 @@ private struct DiscoveryOrigin: View {
         else { unavailable = true; return }
         let row: Item? = try? await connection.fetch("records/" + id)
         guard !Task.isCancelled, connection == session.connection else { return }
-        guard let row, row.id == id, ["message", "mail"].contains(row.kind)
+        guard let row, row.kind == "mail" || (row.kind == "message" && row.id == id)
         else { unavailable = true; return }
         original = row
       }

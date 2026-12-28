@@ -19,7 +19,8 @@ from .mail import envelope, identifier
 
 class Search(BaseModel):
     provider: str
-    folder: str = Field(min_length=1, max_length=512)
+    # Null explicitly requests this account's configured or special-use Drafts folder.
+    folder: str | None = Field(min_length=1, max_length=512)
     text: str = Field(default="", max_length=256, pattern=r"^[^\x00-\x1f]*$")
     before: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 

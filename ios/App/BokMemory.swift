@@ -246,7 +246,7 @@ struct MemoryPages: View {
       }
     }
     .readingPage()
-    .navigationTitle("Memory pages")
+    .navigationTitle("Notebook")
     .searchable(text: $query, prompt: "Search all pages and journal entries")
     .scrollDismissesKeyboard(.interactively)
     .refreshable { await load() }
@@ -275,10 +275,8 @@ struct MemoryPages: View {
       NavigationLink {
         MemoryPage(connection: connection, id: page.id)
       } label: {
-        ReadingRow(
-          title: LibraryMarkdown.preview(page.title),
-          preview: LibraryMarkdown.preview(page.preview, matching: term))
-      }.buttonStyle(.plain)
+        NotebookCard(page: page, term: term)
+      }.buttonStyle(ReadingPress()).padding(.bottom, Measure.gap)
     }
   }
 
@@ -313,6 +311,8 @@ struct MemoryPage: View {
   let connection: Connection
   let id: String
   var originContactID: String?
+  @State private var mentioned: [PageSummary] = []
+  @State private var mentionsError = false
   private var displayBody: String {
     (page.links ?? [:]).reduce(page.body) { body, pair in
       body.replacingOccurrences(of: "](memory:" + pair.key + ")", with: "](bok-item:" + pair.value + ")")
@@ -356,6 +356,28 @@ struct MemoryPage: View {
             if page.folder?.lowercased() == "people" {
               NotebookContact(name: page.title, pageID: id, origin: originContactID)
             }
+            if !mentioned.isEmpty {
+              VStack(alignment: .leading, spacing: Measure.gap) {
+                Text(mentioned.contains(where: { $0.section == "Groups" }) ? "People and groups" : "People mentioned")
+                  .font(TypeStyle.filter).foregroundStyle(Ink.secondary)
+                  .accessibilityAddTraits(.isHeader)
+                ScrollView(.horizontal) {
+                  HStack(spacing: Measure.gap) {
+                    ForEach(mentioned) { entry in
+                      NavigationLink {
+                        MemoryPage(connection: connection, id: entry.id)
+                      } label: {
+                        Label(entry.title, systemImage: entry.section == "Groups" ? "person.2" : "person.crop.circle")
+                          .font(TypeStyle.detail).padding(.horizontal, Measure.inset)
+                          .frame(minHeight: Measure.hit).background(Ink.surface, in: Capsule())
+                      }.buttonStyle(ReadingPress())
+                    }
+                  }
+                }.scrollIndicators(.hidden)
+              }
+            } else if mentionsError {
+              Button("Retry related pages") { Task { await loadMentions() } }
+            }
             ReplyText(text: displayBody, streaming: false, citations: [], loadPhotos: false,
                       originals: linkedPages) { UIPasteboard.general.string = $0 }
               .id(page.revision)
@@ -390,6 +412,25 @@ struct MemoryPage: View {
       }
     }
     .task { if original == nil { await load() } }
+    .task(id: original?.revision) { if original != nil { await loadMentions() } }
+  }
+
+  private func loadMentions() async {
+    mentionsError = false
+    do {
+      let pages: [PageSummary] = try await connection.fetch("memory/pages")
+      let candidates = pages.filter { ["People", "Groups"].contains($0.section) }
+      let titles = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0.title) })
+      let body = page.body
+      let links = Set(linkedPages.map(\.id))
+      let hits = await Task.detached(priority: .utility) {
+        NotebookMentions.references(titles, in: body, explicit: links)
+      }.value
+      guard !Task.isCancelled else { return }
+      mentioned = candidates.filter { $0.id != id && hits.contains($0.id) }
+    } catch {
+      if !Task.isCancelled { mentionsError = true }
+    }
   }
 
   private func load() async {

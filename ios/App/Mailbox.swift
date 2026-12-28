@@ -45,6 +45,165 @@ extension Connection {
   }
 }
 
+/// The correspondent and the current folder are more useful than a full subject in a list.
+struct RecentMailRow: View {
+  let item: Item
+  @Environment(\.dynamicTypeSize) private var size
+
+  private var outbound: Bool { item.meta?.outgoing == true || item.meta?.isDraft == true }
+  private var address: String? { outbound ? item.meta?.to?.first : item.meta?.address }
+  private var person: String {
+    if outbound { return address ?? "No recipient" }
+    return [item.meta?.name, address, item.meta?.sender].compactMap { $0 }
+      .first { !$0.isEmpty } ?? "Unknown sender"
+  }
+  private var mailbox: String {
+    guard let name = item.meta?.folder, !name.isEmpty else { return item.source }
+    let provider = item.source.split(separator: " ").first.map(String.init) ?? item.source
+    return provider + " · " + (name.uppercased() == "INBOX" ? "Inbox" : name)
+  }
+
+  var body: some View {
+    HStack(alignment: .top, spacing: Measure.inset) {
+      if !size.isAccessibilitySize {
+        ContactAvatar(title: person, phone: nil, email: address, diameter: 34)
+      }
+      VStack(alignment: .leading, spacing: Measure.tight) {
+        let layout = size.isAccessibilitySize
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: Measure.tight))
+          : AnyLayout(HStackLayout(spacing: Measure.gap))
+        layout {
+          HStack(spacing: Measure.tight) {
+            if !outbound && item.meta?.seen == false {
+              Circle().fill(Ink.Data.water).frame(width: Measure.gap, height: Measure.gap)
+                .accessibilityLabel("Unread")
+            }
+            if item.meta?.flagged == true {
+              Image(systemName: "flag.fill").font(TypeStyle.caption)
+                .foregroundStyle(Ink.Figure.gold).accessibilityLabel("Flagged")
+            }
+            Text(verbatim: outbound && address != nil ? "To " + person : person)
+              .font(TypeStyle.headline).foregroundStyle(Ink.primary)
+              .lineLimit(size.isAccessibilitySize ? nil : 1)
+          }.frame(maxWidth: .infinity, alignment: .leading)
+          if let date = LibraryGroup.date(item.date) {
+            Text(date, style: Calendar.current.isDateInToday(date) ? .time : .date)
+              .font(TypeStyle.caption).foregroundStyle(Ink.secondary).fixedSize()
+          }
+        }
+        Text(verbatim: item.displayTitle).font(TypeStyle.cardTitle).foregroundStyle(Ink.primary)
+          .lineLimit(size.isAccessibilitySize ? nil : 1)
+        let preview = item.displayPreview
+        if !preview.isEmpty {
+          Text(verbatim: preview).font(TypeStyle.detail).foregroundStyle(Ink.passage)
+            .lineLimit(size.isAccessibilitySize ? 3 : 1)
+        }
+        Text(verbatim: mailbox).font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+          .lineLimit(size.isAccessibilitySize ? nil : 1)
+      }
+    }
+    .padding(.vertical, Measure.inset).frame(maxWidth: .infinity, alignment: .leading)
+    .contentShape(Rectangle()).accessibilityElement(children: .combine)
+  }
+}
+
+struct AccountDrafts: View {
+  @Environment(Session.self) private var session
+  @State private var providers: [Provider]?
+  @State private var problem: String?
+
+  var body: some View {
+    List {
+      if let problem {
+        Text(problem).foregroundStyle(Ink.warning)
+        Button("Try again") { Task { await load() } }
+      } else if let providers {
+        if providers.isEmpty {
+          Text("No mail accounts connected.").foregroundStyle(Ink.secondary)
+        } else {
+          Text("These drafts are already in your mail accounts. Edit or send them in Mail.")
+            .font(TypeStyle.detail).foregroundStyle(Ink.secondary).listRowBackground(Color.clear)
+          ForEach(providers) { provider in
+            DraftFolder(provider: provider)
+          }
+        }
+      } else {
+        LoadingRows("Checking accounts").listRowBackground(Color.clear)
+      }
+    }
+    .scrollContentBackground(.hidden).readingPage()
+    .navigationTitle("Account drafts").navigationBarTitleDisplayMode(.inline)
+    .task(id: session.connection?.address) { await load() }
+    .refreshable { await load() }
+  }
+
+  private func load() async {
+    providers = nil
+    problem = nil
+    guard let c = session.connection else { problem = "Connect to Bok to check drafts."; return }
+    do {
+      let accounts: [Provider] = try await c.fetch("mail/accounts")
+      guard session.connection == c, !Task.isCancelled else { return }
+      providers = accounts
+    } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+  }
+}
+
+private struct DraftFolder: View {
+  let provider: Provider
+  @Environment(Session.self) private var session
+  @State private var rows: [Item] = []
+  @State private var problem: String?
+  @State private var busy = false
+  @State private var loaded = false
+  @State private var more = false
+
+  var body: some View {
+    Section(provider.title) {
+      ForEach(rows) { item in
+        NavigationLink {
+          ItemPage(item: item) { update in
+            if let update {
+              rows = rows.map { $0.id == item.id ? update : $0 }
+            } else {
+              rows.removeAll { $0.id == item.id }
+            }
+          }
+        } label: {
+          RecentMailRow(item: item)
+        }.listRowInsets(.vertical, 0)
+      }
+      if busy {
+        WorkingLabel(title: "Checking " + provider.title)
+      } else if let problem {
+        Text(problem).foregroundStyle(Ink.warning)
+        Button("Try again") { Task { await load() } }
+      } else if more {
+        Button("Earlier drafts") { Task { await load() } }
+      } else if loaded && rows.isEmpty {
+        Text("No account drafts").foregroundStyle(Ink.secondary)
+      }
+    }.listRowBackground(Color.clear)
+    .task { if !loaded { await load() } }
+  }
+
+  private func load() async {
+    guard let c = session.connection, !busy else { return }
+    busy = true
+    problem = nil
+    defer { busy = false }
+    do {
+      var body: [String: Any] = ["provider": provider.id, "folder": NSNull()]
+      if let before = rows.last?.id { body["before"] = before }
+      let found: [Item] = try await c.mailbox("search", body: body)
+      guard c == session.connection, !Task.isCancelled else { return }
+      rows += found
+      more = found.count == 30
+      loaded = true
+    } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+  }
+}
+
 struct MailboxSearch: View {
   @Environment(Session.self) private var session
   @State private var providers: [Provider] = []
@@ -101,7 +260,7 @@ struct MailboxSearch: View {
               }
             }
           } label: {
-            LibraryRow(item: item)
+            RecentMailRow(item: item)
           }
         }
         if more { Button("Earlier messages") { Task { await search(next: true) } }.disabled(busy) }

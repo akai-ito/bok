@@ -248,6 +248,8 @@ def attach(db, key, origins, row):
             return
         meta = row["meta"] if row else prior
         meta["state"] = prior.get("state", "new")
+        if "reading" in prior:
+            meta["reading"] = prior["reading"]
         old = prior.get("discovery", {}).get("origins", [])
         meta["discovery"]["origins"] = list(dict.fromkeys([*old, *origins]))
         if row:

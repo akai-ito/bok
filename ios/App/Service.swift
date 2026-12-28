@@ -55,7 +55,7 @@ struct Item: Decodable, Identifiable, Sendable {
     var change, reason, changed: String?
     var hook, link, why, state, topic, publisher, match, from: String?
     var people: [String]?
-    var location, notes, status, category: String?
+    var location, notes, status, category, reading: String?
     var restricted, complete: Bool?
     var provider, folder, movedTo: String?
     var seen, flagged, outgoing, blocked, unsubscribeRequested, truncated, isDraft: Bool?
@@ -158,7 +158,7 @@ struct Connection: Codable, Sendable, Equatable {
       throw Failure(
         "This session was already saved with different details. Check Health before trying again.")
     case 409: throw Failure("The request conflicts with an existing or unfinished change.")
-    case 413: throw Failure("Choose smaller files. The limit is 12 MB per message.")
+    case 413: throw Failure("Choose smaller files. The limit is \(DraftFile.maxMiB) MB per message.")
     case 422: throw Failure("Check the selected files, source and length of your message.")
     case 502 where r.url?.lastPathComponent == "studio": throw Failure("Studio is unavailable.")
     case 502 where r.url?.pathComponents.contains("models") == true:

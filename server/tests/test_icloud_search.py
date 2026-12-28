@@ -77,8 +77,11 @@ def test_concurrent_mailboxes_keep_sent_priority(tmp_path, folders, monkeypatch)
 
 def test_recent_and_targeted_search_are_distinct(tmp_path, folders):
     _, searches, sessions = folders
-    list(mail.scan(tmp_path, "icloud", "", None, None, None, 4, recent=True))
-    assert sorted(searches) == [("INBOX", ["12:15"]), ("Sent", ["12:15"])]
+    rows = list(mail.scan(tmp_path, "icloud", "", None, None, None, 4, recent=True))
+    assert sorted(searches) == [
+        (folder, ["12:15", "UNDRAFT"]) for folder in ("Archive", "INBOX", "Sent", "Trips")
+    ]
+    assert [r["meta"]["folder"] for r in rows] == ["Sent", "Sent", "INBOX", "Archive", "Trips"]
     searches.clear()
     sessions.clear()
     rows = list(mail.scan(tmp_path, "icloud", "receipt", "Drafts", None, None, 4))

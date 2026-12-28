@@ -19,6 +19,7 @@ private struct ReplyLine: Sendable, Identifiable {
   let text: AttributedString
   let gap: CGFloat
   var thumbnail: AnswerMedia?
+  var upload: String?
   var preview: VenuePreview?
   var credit: AttributedString?
 
@@ -198,7 +199,9 @@ private actor ReplyLayout {
     }
     guard !label.isEmpty else { return }
     var line = block(style, parts.text)
-    if !previewing, parts.items.isEmpty, case .item = style,
+    let references = Set(rich.runs.compactMap(\.link).filter { $0.scheme == "bok-upload" })
+    if references.count == 1 { line.upload = references.first?.absoluteString }
+    if !previewing, references.isEmpty, parts.items.isEmpty, case .item = style,
       completed.lazy.compactMap(\.preview).prefix(6).count < 6 {
       let titles = parts.text.runs.compactMap { run -> String? in
         guard run.link == nil, run.inlinePresentationIntent?.contains(.emphasized) == true else { return nil }
@@ -266,6 +269,7 @@ struct ReplyText: View {
   let citations: [WebLink]
   let loadPhotos: Bool
   var originals: [Item] = []
+  var uploadPhotos: [String: InputDocument.Selection] = [:]
   @State private var selectedOriginal: Item?
   let copy: (String) -> Void
   @State private var layout = ReplyLayout()
@@ -378,12 +382,16 @@ struct ReplyText: View {
   }
 
   @ViewBuilder private func row(_ line: ReplyLine) -> some View {
-    if line.thumbnail != nil || (loadPhotos && line.preview != nil) {
+    let upload = line.upload.flatMap { uploadPhotos[$0] }
+    if upload != nil || line.thumbnail != nil || (loadPhotos && line.preview != nil) {
       let layout = typeSize.isAccessibilitySize
         ? AnyLayout(VStackLayout(alignment: .leading, spacing: Measure.inset))
         : AnyLayout(HStackLayout(alignment: .top, spacing: Measure.inset))
       layout {
-        if let thumbnail = line.thumbnail {
+        if let upload {
+          InputDocument(file: upload.file, group: upload.group, tile: CGSize(width: 82, height: 98))
+            .id(line.upload)
+        } else if let thumbnail = line.thumbnail {
           ReplyGallery(
             items: [thumbnail], citations: numbers, loadPhotos: loadPhotos,
             thumbnail: true, credit: line.credit.map(linked))
@@ -431,7 +439,7 @@ struct ReplyText: View {
       .padding(.vertical, Measure.tight)
     case .heading(let level):
       text.font(level == 1 ? .title3.bold() : .headline).accessibilityAddTraits(.isHeader)
-    case .item("•", _) where line.thumbnail != nil || (line.preview != nil && loadPhotos):
+    case .item("•", _) where line.upload != nil || line.thumbnail != nil || (line.preview != nil && loadPhotos):
       text
     case .item(let marker, let depth):
       HStack(alignment: .top, spacing: 9) {

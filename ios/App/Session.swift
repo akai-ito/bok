@@ -110,7 +110,10 @@ struct Exchange: Identifiable {
       }
       return ([panel.title] + rows).joined(separator: "\n")
     }
-    return ([answer] + blocks).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    let text = ([answer] + blocks).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    if forModel { return text }
+    return text.replacingOccurrences(
+      of: #"\[([^\]\n]*)\]\(bok-upload:[a-fA-F0-9-]+\)"#, with: "$1", options: .regularExpression)
   }
   mutating func apply(_ e: Event) {
     switch e.type {
@@ -192,7 +195,7 @@ struct Exchange: Identifiable {
   func removeFile(_ file: DraftFile) { editor.removeFile(file.id) }
   func addFiles(_ files: [DraftFile]) {
     guard editor.addFiles(files) else {
-      warning = "Choose up to six nonempty files, 12 MB in total."
+      warning = "Choose up to six nonempty files, \(DraftFile.maxMiB) MB in total."
       return
     }
     sheet = nil

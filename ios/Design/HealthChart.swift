@@ -502,7 +502,7 @@ struct HealthChart: View {
               }
               let width = min(19, w * 0.72)
               let centre = x + w / 2
-              for span in day.sleepBlocks {
+              for span in day.sleep {
                 let start = day.clockHour(span.start)
                 let end = day.clockHour(span.end)
                 let rect = CGRect(
@@ -510,7 +510,7 @@ struct HealthChart: View {
                   height: max(1, h * (end - start) / 24))
                 context.fill(
                   Path(roundedRect: rect, cornerRadius: min(2, rect.height / 3)),
-                  with: .color(Ink.Data.sleep))
+                  with: .color(Ink.Data.stage(span.stage)))
               }
               if day.slept == 0 {
                 let dot = CGRect(x: centre - 2.5, y: size.height / 2 - 2.5, width: 5, height: 5)
@@ -832,8 +832,8 @@ private struct DayTimeline: View {
           let mark = CGRect(x: x, y: 0, width: Measure.rule, height: frame.height)
           ctx.fill(Path(mark), with: .color(Ink.primary.opacity(i == 1 ? 0.32 : 0.16)))
         }
-        for span in day.sleepBlocks {
-          band(day.clockHour(span.start), day.clockHour(span.end), Ink.Data.sleep.opacity(0.9))
+        for span in day.sleep {
+          band(day.clockHour(span.start), day.clockHour(span.end), Ink.Data.stage(span.stage))
         }
         for block in timed {
           band(block.hour, block.endHour, block.activity.color)

@@ -26,6 +26,7 @@ enum LibrarySection: String, Hashable {
 struct LibraryPage: View {
   @Environment(Session.self) private var m
   @Environment(\.dynamicTypeSize) private var size
+  @State private var unreadChats = 0
   @State private var bookmarks: [Item]?
   @State private var request = UUID()
   @Binding var section: LibrarySection?
@@ -111,12 +112,12 @@ struct LibraryPage: View {
       } label: {
         HStack(spacing: Measure.gap) {
           Image(systemName: "square.and.pencil")
-          Text("Review drafts").font(TypeStyle.headline)
+          Text("Drafts for review").font(TypeStyle.headline)
           Text(m.drafts.count.formatted()).font(TypeStyle.filter)
           Spacer()
           arrow
         }.foregroundStyle(Ink.review).frame(minHeight: Measure.hit).contentShape(Rectangle())
-      }.accessibilityLabel("Review drafts").accessibilityValue(m.drafts.count.formatted())
+      }.accessibilityLabel("Drafts for review").accessibilityValue(m.drafts.count.formatted())
       ForEach(m.drafts.prefix(2)) { draft in
         if draft.id != m.drafts.first?.id { Divider() }
         Button {
@@ -135,13 +136,14 @@ struct LibraryPage: View {
   }
 
   private var discoveries: some View {
-    let topics = m.findings.prefix(2).map { $0.meta?.topic ?? $0.displayTitle }
-    let cover = m.findings.lazy.compactMap { $0.meta?.discovery?.photos.first?.url }.first
+    let fresh = m.findings.filter { ($0.meta?.reading ?? "unread") == "unread" }
+    let topics = fresh.prefix(2).map { $0.meta?.topic ?? $0.displayTitle }
+    let cover = fresh.first?.meta?.discovery?.photos.first?.url
     return Button {
       m.libraryItem = nil
       section = .discoveries
     } label: {
-      DiscoveryCover(count: m.findings.count, topics: topics, image: cover)
+      DiscoveryCover(count: fresh.count, topics: topics, image: cover)
     }
     .accessibilityLabel("Discoveries")
     .accessibilityValue(topics.joined(separator: ", "))
@@ -178,7 +180,7 @@ struct LibraryPage: View {
       : AnyLayout(HStackLayout(spacing: Measure.gap))
     return layout {
       shortcut("Mail", symbol: "tray", colour: Ink.Figure.blue) { section = .mail }
-      shortcut("Messages", symbol: "bubble.left.and.bubble.right", colour: Ink.Figure.teal) {
+      shortcut("Messages", symbol: "bubble.left.and.bubble.right", colour: Ink.Figure.teal, badge: unreadChats) {
         section = .messages
       }
       if m.connection != nil {
@@ -187,10 +189,18 @@ struct LibraryPage: View {
     }
   }
 
-  private func shortcut(_ title: String, symbol: String, colour: Color, open: @escaping () -> Void) -> some View {
+  private func shortcut(_ title: String, symbol: String, colour: Color, badge: Int = 0, open: @escaping () -> Void) -> some View {
     Button(action: open) {
       LibraryCard(title: title, symbol: symbol, colour: colour)
+        .overlay(alignment: .topTrailing) {
+          if badge > 0 {
+            Text(badge.formatted()).font(.caption.bold().monospacedDigit())
+              .foregroundStyle(.white).padding(.horizontal, 6).frame(minHeight: 21)
+              .background(Ink.danger, in: Capsule()).padding(Measure.gap)
+          }
+        }
     }.accessibilityLabel(title)
+      .accessibilityValue(badge > 0 ? "\(badge) chats confirmed unread" : "")
   }
 
   private var diagnostics: some View {
@@ -223,6 +233,7 @@ struct LibraryPage: View {
     guard let connection = m.connection else { return }
     let id = UUID()
     request = id
+    async let counts: [String: Int]? = try? connection.fetch("conversations/unread")
     do {
       let result: [Item] = try await connection.fetch(
         "search", params: ["kind": "saved", "limit": "1", "offset": "0", "q": ""])
@@ -232,6 +243,9 @@ struct LibraryPage: View {
       guard !Task.isCancelled, request == id, m.connection == connection else { return }
       bookmarks = nil
     }
+    let result = await counts
+    guard !Task.isCancelled, request == id, m.connection == connection else { return }
+    unreadChats = result?["chats"] ?? 0
   }
 }
 

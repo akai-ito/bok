@@ -15,7 +15,7 @@ from time import monotonic, sleep
 
 import httpx
 
-from . import chat_images, mailbox, setup, tools_files
+from . import chat_images, chat_unread, mailbox, setup, tools_files
 from .mail import agenda, identifier
 from .store import Store
 
@@ -184,6 +184,8 @@ def telegram_row(msg, channel, title, routing=None):
     meta.update(routing or {})
     meta["group"] = channel < 0
     if not msg.out and not meta.get("self_chat"):
+        if meta["group"] and (sender := getattr(msg, "sender_id", None)) is not None:
+            meta["participant"] = identifier("Telegram", sender)
         phone = international_phone(getattr(msg.sender, "phone", None))
         if phone or meta.get("conversation_phone"):
             meta["sender_phone"] = phone or meta["conversation_phone"]
@@ -470,6 +472,7 @@ async def read_telegram(db, watch=False):
     linked = linked_at(db, "telegram")
     choice = setup.load(home)["history"]
     dialogs = {}
+    unread = chat_unread.TelegramUnread(db)
 
     async def peers():
         return dialogs
@@ -479,6 +482,7 @@ async def read_telegram(db, watch=False):
 
     async def receive(event):
         nonlocal count
+        unread.changed(event.chat_id)
         msg = event.message
         if expires(msg) or event.chat_id is None:
             return
@@ -497,6 +501,7 @@ async def read_telegram(db, watch=False):
             db.status("Telegram", count, "Receiving")
 
     async def deleted(event):
+        unread.changed(event.chat_id)
         if event.chat_id is not None:
             with db.db() as conn:
                 for mid in event.deleted_ids:
@@ -509,7 +514,13 @@ async def read_telegram(db, watch=False):
                     if removed and removed[0]:
                         tools_files.remove_export(home, removed[0])
 
+    async def read(event):
+        if not event.contents:
+            unread.changed(event.chat_id)
+
     if watch:
+        chat_unread.reset(db, "Telegram")
+        client.add_event_handler(read, events.MessageRead(inbox=True))
         client.add_event_handler(receive, events.NewMessage())
         client.add_event_handler(receive, events.MessageEdited())
         client.add_event_handler(deleted, events.MessageDeleted())
@@ -525,6 +536,18 @@ async def read_telegram(db, watch=False):
             async for dialog in client.iter_dialogs(ignore_migrated=True):
                 if watch:
                     dialogs[identifier("Telegram", dialog.id)] = dialog.id
+                    if dialog.id not in unread.pending:
+                        chat_unread.store(
+                            db,
+                            "Telegram",
+                            [
+                                (
+                                    dialog.id,
+                                    getattr(dialog, "unread_count", None),
+                                    getattr(getattr(dialog, "dialog", None), "unread_mark", False),
+                                )
+                            ],
+                        )
                 loaded = await import_dialog(db, client, dialog, cutoff, choice, linked)
                 count += loaded
                 db.status("Telegram", count, "Loading history")
@@ -534,6 +557,7 @@ async def read_telegram(db, watch=False):
             listener = asyncio.ensure_future(client.run_until_disconnected())
             photos = asyncio.create_task(chat_images.refresh(db, "Telegram", peers, picture))
             images = asyncio.create_task(telegram_images(db, client, dialogs, linked, choice))
+            counts = asyncio.create_task(unread.refresh(client))
             try:
                 await monitor_connection(db, "Telegram", [listener], lambda: client.is_connected())
                 await listener
@@ -541,7 +565,8 @@ async def read_telegram(db, watch=False):
                 listener.cancel()
                 photos.cancel()
                 images.cancel()
-                await asyncio.gather(listener, photos, images, return_exceptions=True)
+                counts.cancel()
+                await asyncio.gather(listener, photos, images, counts, return_exceptions=True)
             raise ConnectionError("Telegram disconnected.")
     except (errors.ServerError, errors.TimedOutError) as error:
         raise ConnectionError("Telegram unavailable.") from error
@@ -878,6 +903,7 @@ def live_message(event, db=None):
 async def read_whatsapp(home, db, seconds):
     from neonize.aioze.client import NewAClient
     from neonize.aioze.events import (
+        ChatMarkAsReadEv,
         ConnectedEv,
         ConnectFailureEv,
         DisconnectedEv,
@@ -901,6 +927,8 @@ async def read_whatsapp(home, db, seconds):
     count = 0
     linked = linked_at(db, "whatsapp")
     directory = ({}, set())
+    if watch:
+        chat_unread.reset(db, "WhatsApp")
 
     @register_qr
     async def needs_login(*_):
@@ -936,6 +964,8 @@ async def read_whatsapp(home, db, seconds):
     @client.event(HistorySyncEv)
     async def history(_, event):
         nonlocal count, directory
+        if watch:
+            chat_unread.whatsapp_snapshot(db, event.Data)
         cutoff = history_cutoff(setup.load(home)["history"]).isoformat()
         entries = [(r, m) for r, m in history_entries(event) if r["date"] >= cutoff]
         if entries:
@@ -961,9 +991,19 @@ async def read_whatsapp(home, db, seconds):
             client.history.received(event.Data)
             await client.history.restore_files(entries)
 
+    @client.event(ChatMarkAsReadEv)
+    async def marked(_, event):
+        if watch and not event.FromFullSync and event.Action.HasField("read"):
+            jid = event.JID.User + "@" + event.JID.Server
+            chat_unread.store(db, "WhatsApp", [(jid, None, not event.Action.read)])
+
     @client.event(MessageEv)
     async def incoming(_, event):
         nonlocal count, directory
+        if watch:
+            peer = event.Info.MessageSource.Chat
+            # A newly delivered message doesn't establish the current unread total.
+            chat_unread.store(db, "WhatsApp", [(peer.User + "@" + peer.Server, None, False)])
         row = live_message(event, db)
         if row:
             if missing_sender(row["meta"], directory):

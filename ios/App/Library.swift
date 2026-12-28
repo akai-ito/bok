@@ -330,12 +330,12 @@ struct IndexPage: View {
       }
       return "Searching your sources"
     }
-    return page == .mail ? "Checking your inboxes" : "Finding recent items"
+    return page == .mail ? "Checking recent mail" : "Finding recent items"
   }
 
   private var emptyTitle: String {
     switch page {
-    case .draft: "No drafts to review"
+    case .draft: "No drafts awaiting Bok review"
     case .saved: "Nothing saved yet"
     case .attach: "No recent items in Bok"
     default: "Nothing here yet"
@@ -386,22 +386,9 @@ struct IndexPage: View {
         }
       } label: {
         if page == .saved && term.isEmpty {
-          let source = item.meta?.from ?? item.meta?.publisher ?? item.source
-          let date = LibraryGroup.date(item.date)?.formatted(date: .abbreviated, time: .omitted)
-          ReadingRow(
-            title: item.displayTitle, preview: item.displayPreview,
-            detail: [source, date].compactMap { $0 }.joined(separator: " · "))
+          ShelfCard(item: item).padding(.vertical, Measure.gap)
         } else if page == .mail && term.isEmpty {
-          HStack(alignment: .top, spacing: Measure.inset) {
-            ContactAvatar(item: item, diameter: 36).padding(.top, Measure.inset)
-            let sender = [item.meta?.name, item.meta?.address].compactMap { $0 }.first { !$0.isEmpty }
-            let to = item.meta?.outgoing == true ? item.meta?.to?.first : nil
-            let name = to.map { "To " + $0 } ?? sender ?? item.source
-            let date = LibraryGroup.date(item.date)?.formatted(date: .abbreviated, time: .shortened)
-            let detail = [name, name == item.source ? nil : item.source, date].compactMap { $0 }
-              .joined(separator: " · ")
-            ReadingRow(title: item.displayTitle, preview: item.displayPreview, detail: detail)
-          }.contentShape(Rectangle())
+          RecentMailRow(item: item)
         } else {
           LibraryRow(item: item, query: term)
         }

@@ -5,16 +5,19 @@ from typing import Literal
 
 from fastapi import HTTPException, Query, Response
 
-from . import chat_images, tools
+from . import chat_images, chat_unread, tools
 from .sources import international_phone
 
 Source = Literal["", "WhatsApp", "Telegram"]
 
 
-def directory(db, source):
+def directory(db, source, *, unread_only=False):
     # Walk the existing message_context index. Fetch bodies only for the latest
     # message of each chat, including when that message was sent by the owner.
     with db.db() as conn:
+        unread = chat_unread.current(conn)
+        if unread_only and not unread:
+            return
         latest = [
             db.unpack(row)
             for row in conn.execute(
@@ -61,6 +64,9 @@ def directory(db, source):
             if title.startswith("+") or title == item["source"]:
                 title = other["title"]
         members = [item, other] if other else [item]
+        counts = [unread[c] for c in chats if c in unread]
+        if unread_only and not counts:
+            continue
         aliases = {
             name
             for member in members
@@ -72,6 +78,8 @@ def directory(db, source):
             if name and name != title
         }
         yield {
+            "selfChat": bool(meta.get("self_chat")),
+            "unread": sum(counts) if counts else None,
             "phone": international_phone(meta.get("conversation_phone"))
             if meta.get("group") is False and not meta.get("self_chat")
             else None,
@@ -82,8 +90,46 @@ def directory(db, source):
             "sources": sources,
             "date": item["date"],
             "body": item["body"],
-            "speaker": "You" if meta["outgoing"] or meta.get("self_chat") else meta.get("speaker"),
+            "speaker": "You"
+            if meta["outgoing"] or meta.get("self_chat")
+            else meta.get("contact_name") or meta.get("speaker"),
         }
+
+
+def group_senders(db, key):
+    """People evidenced by synced messages, never a claim of current membership."""
+    with db.db() as conn:
+        rows = conn.execute(
+            """SELECT json_extract(meta,'$.participant'),json_extract(meta,'$.sender_phone'),
+                      json_extract(meta,'$.contact_name'),json_extract(meta,'$.speaker'),
+                      json_extract(meta,'$.outgoing')
+                 FROM records WHERE kind='message' AND source IN ('WhatsApp','Telegram')
+                 AND json_extract(meta,'$.chat')=? AND json_extract(meta,'$.group')=1
+                 ORDER BY date DESC,rowid DESC""",
+            (key,),
+        ).fetchall()
+    if not rows:
+        raise HTTPException(404)
+    senders = {}
+    aliases = set()
+    for participant, phone, name, speaker, mine in rows:
+        if mine:
+            continue
+        phone = international_phone(phone)
+        if not (identity := participant or phone):
+            if name or speaker:
+                aliases.add(name or speaker)
+            continue
+        person = senders.setdefault(identity, {"id": identity})
+        if phone:
+            person.setdefault("phone", phone)
+        if name or speaker:
+            person.setdefault("name", name or speaker)
+    people = [p for p in senders.values() if p.get("name") or p.get("phone")]
+    return {
+        "people": people,
+        "names": sorted(aliases.difference(p.get("name") for p in people)),
+    }
 
 
 def install(app, db):
@@ -104,6 +150,14 @@ def install(app, db):
     @app.get("/v1/conversations")
     def conversations(source: Source = ""):
         return list(directory(db, source))
+
+    @app.get("/v1/conversations/unread")
+    def unread():
+        return {"chats": sum(1 for _ in directory(db, "", unread_only=True))}
+
+    @app.get("/v1/conversations/{key}/senders")
+    def senders(key: str):
+        return group_senders(db, key)
 
     @app.get("/v1/conversations/search")
     def matches(

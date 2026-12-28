@@ -4,8 +4,10 @@ import Foundation
 public struct VenuePreview: Sendable, Hashable {
   public let name: String
   public let page: URL
+  private let discovery: Bool
 
   public init?(links: [URL], allowLookup: Bool, workTitle: String? = nil) {
+    discovery = false
     guard allowLookup else { return nil }
     let places = AnswerVenue.requests(in: links, allowLookup: true).map(\.name)
       + AnswerPlace.pins(in: links).map(\.name)
@@ -41,6 +43,7 @@ public struct VenuePreview: Sendable, Hashable {
       publisher.absoluteString.utf8.count <= 1024 else { return nil }
     self.name = name
     self.page = publisher
+    discovery = true
   }
 
   private static func key(_ value: String) -> String {
@@ -59,6 +62,11 @@ public struct VenuePreview: Sendable, Hashable {
     let html = String(decoding: data.prefix(262144), as: UTF8.self)
     let head = html[..<(html.range(of: "</head", options: .caseInsensitive)?.lowerBound ?? html.endIndex)]
     var matchesVenue = Self.identifies(name, in: url)
+    // A festival's own site can use a shorter official name than its full listing.
+    let brand = Self.key(name).replacingOccurrences(
+      of: #"(?:international)?(?:film)?festival$"#, with: "", options: .regularExpression)
+    let labels = (url.host ?? "").split(separator: ".").dropLast().map { Self.key(String($0)) }
+    if discovery, brand.count >= 5, labels.contains(brand) { matchesVenue = true }
     var imageURL: URL?
     for match in head.matches(of: /<meta\s+[^<>]{1,4096}>/.ignoresCase()).prefix(200) {
       var fields: [String: String] = [:]
@@ -80,6 +88,23 @@ public struct VenuePreview: Sendable, Hashable {
         !["logo", "favicon", "placeholder", "sprite"].contains(where: image.path.lowercased().contains)
       else { continue }
       imageURL = image
+    }
+    // Some publishers omit social metadata. Require both a matching site and
+    // the subject's name in an actual photo filename. Ignore unrelated hero art.
+    if discovery, matchesVenue, imageURL == nil, brand.count >= 5 {
+      let subject = Self.key(name)
+      for match in html.matches(of: /<img\s+[^<>]{0,4096}?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/.ignoresCase()).prefix(60) {
+        let path = String(match.1 ?? match.2 ?? "").replacingOccurrences(of: "&amp;", with: "&")
+        guard path.utf8.count <= 2048, let image = URL(string: path, relativeTo: url)?.absoluteURL,
+          AnswerMedia.canEmbed(image), ["jpg", "jpeg", "png", "webp"].contains(image.pathExtension.lowercased())
+        else { continue }
+        let file = Self.key(image.deletingPathExtension().lastPathComponent)
+        guard (file.contains(subject) || (file.contains(brand) && file.contains("festival"))),
+          !["avatar", "icon", "logo", "placeholder", "sprite"].contains(where: file.contains)
+        else { continue }
+        imageURL = image
+        break
+      }
     }
     guard matchesVenue, let imageURL else { return nil }
     return AnswerMedia(url: imageURL, caption: name + " · " + (url.host ?? ""), kind: .image)

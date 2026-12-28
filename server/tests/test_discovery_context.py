@@ -210,3 +210,25 @@ def test_origin_query_handles_multiple_ids_and_hidden_entries(db, tmp_path):
         )
         assert client.post("/v1/discoveries/sample/saved", json={}).status_code == 200
         assert db.search("", "saved", 1, 0)[0]["meta"]["discovery"] == row["meta"]["discovery"]
+
+
+def test_read_later_and_hidden_can_be_reversed_independently_from_save(db, tmp_path):
+    from parallax.discovery_context import attach
+
+    row = evidence(json.dumps(entry()), [{"url": BASE + "wheel"}])
+    row["meta"].update(why="Connection to the topic", topic=SUBJECT)
+    attach(db, "sample", ["one"], row)
+    with TestClient(
+        api.make_app(tmp_path, "s" * 40), headers={"Authorization": "Bearer " + "s" * 40}
+    ) as client:
+        for action in ["later", "saved", "read", "hidden", "unread"]:
+            assert client.post("/v1/discoveries/sample/" + action, json={}).status_code == 200
+            if action == "saved":
+                assert db.get("sample")["meta"]["reading"] == "later"
+                continue
+            attach(db, "sample", ["two"], evidence(json.dumps(entry()), [{"url": BASE + "wheel"}]))
+            updated = client.get("/v1/discoveries").json()["items"][0]["meta"]
+            assert updated["reading"] == action
+            if action != "later":
+                assert updated["state"] == "saved"
+            assert updated["discovery"]["origins"] == ["one", "two"]

@@ -250,9 +250,11 @@ struct Shell: View {
             .frame(maxWidth: .infinity)
             .padding(.bottom, m.composerFocused ? 12 : 0)
             .background {
-              EdgeMist(dock: true)
-                .padding(.top, -30).ignoresSafeArea(edges: .bottom)
-                .allowsHitTesting(false)
+              if !readingLibrary || m.warning != nil {
+                EdgeMist(dock: true)
+                  .padding(.top, -30).ignoresSafeArea(edges: .bottom)
+                  .allowsHitTesting(false)
+              }
             }
           }
           .overlay(alignment: .top) {

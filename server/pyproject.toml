@@ -21,6 +21,7 @@ dependencies = [
     "dkimpy>=1.1.8,<2",
     "pyjwt[crypto]>=2.10,<3",
     "pypdfium2>=4.30,<6",
+    "markdown-it-py>=4,<5",
 ]
 
 [dependency-groups]

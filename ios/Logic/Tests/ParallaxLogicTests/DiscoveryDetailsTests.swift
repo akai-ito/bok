@@ -29,3 +29,16 @@ import Testing
   #expect(card.image(in: Data(metadata.replacingOccurrences(of: "River Birds", with: "Unrelated").utf8), from: source) == nil)
   #expect(VenuePreview(topic: "River Birds", publisher: source.appending(queryItems: [.init(name: "id", value: "1")])) == nil)
 }
+
+@Test func publisherArtworkNeedsAnIdentifiableSubject() throws {
+  let url = try #require(URL(string: "https://riverbirdsfilmfestival.example/"))
+  let preview = try #require(VenuePreview(topic: "River Birds Film Festival", publisher: url))
+  let body = #"<img src="/ad.jpg"><img src="/riverbirdsfilmfestival-logo.png"><img alt="" src="/river-birds-film-festival-42.jpg">"#
+  #expect(preview.image(in: Data(body.utf8), from: url)?.url.lastPathComponent == "river-birds-film-festival-42.jpg")
+  let unrelated = try #require(URL(string: "https://example.org"))
+  #expect(preview.image(in: Data(body.utf8), from: unrelated) == nil)
+  let short = try #require(URL(string: "https://riverbirds.example/"))
+  let name = try #require(VenuePreview(topic: "River Birds International Film Festival", publisher: short))
+  let head = #"<meta property="og:image" content="/festival.jpg">"#
+  #expect(name.image(in: Data(head.utf8), from: short)?.url.lastPathComponent == "festival.jpg")
+}

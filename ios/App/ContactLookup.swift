@@ -63,6 +63,7 @@ import SwiftUI
 struct ContactSelection: Identifiable {
   let id = UUID()
   let cards: [CNContact]
+  var fromNotebook = false
 }
 
 struct ContactSheet: View {
@@ -72,10 +73,14 @@ struct ContactSheet: View {
     NavigationStack {
       Group {
         if selection.cards.count == 1, let card = selection.cards.first {
-          ContactViewer(contact: card)
+          viewer(card)
+            .navigationBarBackButtonHidden()
+            .toolbar {
+              ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
+            }
         } else {
           List(selection.cards, id: \.identifier) { card in
-            NavigationLink { ContactViewer(contact: card) } label: {
+            NavigationLink { viewer(card) } label: {
               VStack(alignment: .leading, spacing: Measure.tight) {
                 Text(ContactLookup.title(card))
                 if let value = card.phoneNumbers.first?.value.stringValue {
@@ -87,13 +92,22 @@ struct ContactSheet: View {
               }
             }
           }.navigationTitle("Matching contacts")
+            .toolbar {
+              ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+            }
         }
       }
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-      }
     }
+  }
+
+  private func viewer(_ card: CNContact) -> some View {
+    ContactViewer(contact: card)
+      .safeAreaInset(edge: .bottom) {
+        if !selection.fromNotebook {
+          ContactPageLinks(contact: card).padding(.horizontal, Measure.content)
+        }
+      }
   }
 }
 
@@ -148,7 +162,7 @@ struct NotebookContact: View {
           HStack(spacing: Measure.gap) {
             Button {
               if origin == card.identifier { dismiss() }
-              else { selection = ContactSelection(cards: [card]) }
+              else { selection = ContactSelection(cards: [card], fromNotebook: true) }
             } label: {
               HStack(spacing: Measure.inset) {
                 ContactAvatar(title: ContactLookup.title(card), phone: card.phoneNumbers.first?.value.stringValue,

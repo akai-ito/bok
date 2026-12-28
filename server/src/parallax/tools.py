@@ -128,7 +128,7 @@ SPECS = {
     ),
     "save_draft": (
         Draft,
-        "Save and verify in IMAP Drafts, never send. Use reply_to=email id with optional reply_all and original part numbers, OR to/cc arrays and subject for a new email. files are workspace paths. Configured signatures are automatic.",
+        "Save and verify in IMAP Drafts, never send. Use reply_to=email id with optional reply_all and original part numbers, OR to/cc arrays and subject for a new email. Use simple Markdown or HTML for formatting. Attach images using files with workspace paths. Configured signatures are automatic.",
     ),
     "calendar_event": (
         Calendar,
@@ -758,10 +758,11 @@ def library_item(home, db, id):
     if not ref:
         return None
     try:
-        row = fetch(home, ref, full=True)
-        if row["kind"] == "mail" and row["meta"].get("provider"):
+        if ref["kind"] == "mail" and ref["meta"].get("provider"):
+            row = tools_mail.reopen(home, db, ref)
             db.put([row])
-        return row
+            return row
+        return fetch(home, ref, full=True)
     except MailError:
         raise
     except Exception:  # noqa: BLE001 - provider exceptions can include personal data

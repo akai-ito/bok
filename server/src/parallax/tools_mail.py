@@ -12,6 +12,7 @@ from . import mail_drafts as drafts
 from . import mailbox as imap
 from . import subscriptions, tools_files
 from .mail import envelope, envelope_id, identifier, message_id, parse_message
+from .mail_format import alternatives
 from .mailbox import MailError
 
 
@@ -40,7 +41,11 @@ def folder_plan(client, cfg, query, folder, start, end, count, *, recent=False):
     if folder and folder not in listing:
         raise MailError("Select an existing folder from mailbox_info.")
     excluded = {drafts_folder}
-    if count is None:
+    if recent:
+        # Filing a message removes it from Inbox. Include regular folders and
+        # Archive in Recent, but leave deleted mail and junk to explicit search.
+        excluded.add(cfg.get("folders", {}).get("trash"))
+    elif count is None:
         excluded.add(imap.special(cfg, listing, "trash"))
     criteria = []
     if query:
@@ -58,13 +63,11 @@ def folder_plan(client, cfg, query, folder, start, end, count, *, recent=False):
     for name in sorted(
         listing, key=lambda n: (n != sent, n.upper() != "INBOX", b"\\all" in listing[n], n)
     ):
-        if recent and name != sent and name.upper() != "INBOX":
-            continue
         if folder and name != folder:
             continue
         if not folder and (name in excluded or b"\\drafts" in listing[name]):
             continue
-        if count is None and (b"\\junk" in listing[name] or b"\\trash" in listing[name]):
+        if (count is None or recent) and listing[name] & {b"\\junk", b"\\trash"}:
             continue
         yield name, name == sent, name == drafts_folder, criteria or ["ALL"]
 
@@ -81,7 +84,7 @@ def selections(client, plan, query, count, *, recent=False, cancelled=None):
             continue
         if recent:
             n = selected[b"EXISTS"]
-            ids = client.search([f"{max(1, n - count + 1)}:{n}"])
+            ids = client.search([f"{max(1, n - count + 1)}:{n}", *criteria])
         else:
             ids = client.search(criteria, charset=None if query.isascii() else "UTF-8")
         if cancelled and cancelled.is_set():
@@ -140,7 +143,7 @@ def scan(
                 client, plan, query, count, recent=recent, cancelled=cancelled
             ):
                 batch = list(rows(client, cfg, seen, *selection, cancelled=cancelled))
-                if batch and preview and not folder and not recent:
+                if batch and preview and not folder:
                     preview(batch)
                     preview = None
                 yield from batch
@@ -271,6 +274,50 @@ def mail_history(home, provider, days, *, learned=None):
             yield from history
 
 
+def reopen(home, db, ref):
+    """Resolve a read-only library link after a move, without redirecting writes."""
+    m = ref["meta"]
+    cfg = imap.account(home, m["provider"])
+    with imap.session(home, cfg) as client:
+        try:
+            return current(client, cfg, ref, full=True)
+        except imap.MissingMessage:
+            if not m.get("messageID") or m.get("isDraft"):
+                raise
+        # A search pointer predates the move. The original record may know
+        # exactly which folder was used, but only the mailbox proves the new UID.
+        saved = db.get(ref["id"])
+        target = saved["meta"].get("movedTo") if saved else m.get("movedTo")
+        listing = imap.folders(client)
+        sent = imap.special(cfg, listing, "sent")
+        drafts_folder = imap.special(cfg, listing, "drafts")
+        for folder in sorted(listing, key=lambda f: (f != target, b"\\all" in listing[f], f)):
+            if folder in {m["folder"], drafts_folder} or b"\\drafts" in listing[folder]:
+                continue
+            selected = client.select_folder(folder, readonly=True)
+            ids = client.search(["HEADER", "Message-ID", "<" + m["messageID"] + ">"])
+            if len(ids) > 30:
+                raise MailError("Too many copies of this message. Search the mailbox again.")
+            matches = [
+                row
+                for row in imap.fetch_rows(
+                    client,
+                    cfg,
+                    folder,
+                    selected[b"UIDVALIDITY"],
+                    ids,
+                    sent=folder == sent,
+                    preview=16384,
+                )
+                if row["meta"]["messageID"] == m["messageID"] and not row["meta"]["isDraft"]
+            ]
+            if len(matches) > 1:
+                raise MailError("Multiple copies of this message. Search the mailbox again.")
+            if matches:
+                return current(client, cfg, matches[0], full=True)
+        raise imap.MissingMessage("This message is no longer in the mailbox.")
+
+
 def current(client, cfg, ref, *, full=False, reading=False):
     uid = imap.check_origin(client, cfg, ref)
     m = ref["meta"]
@@ -396,8 +443,9 @@ def save(
             raise MailError("For a reply, recipients and subject come from the original message.")
     elif not to or not subject or reply_all or parts:
         raise MailError("A new email needs To and Subject. Only replies can reuse original parts.")
+    plain, html = alternatives(body.strip())
     with imap.session(home, cfg) as client:
-        draft = {"id": "pending", "body": body}
+        draft = {"id": "pending", "body": plain, "html": html}
         if reply:
             row = current(client, cfg, reply)
             if row["meta"]["isDraft"]:

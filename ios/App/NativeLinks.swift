@@ -117,6 +117,8 @@ struct PersonLink: View {
   var phone: String? = nil
   var buttonTitle: String?
   var avatar = false
+  var avatarChat: String?
+  var iconOnly = false
   @State private var selection: ContactSelection?
   @State private var errorText = ""
 
@@ -125,10 +127,18 @@ struct PersonLink: View {
       Task { await show() }
     } label: {
       HStack(spacing: Measure.gap) {
-        if avatar {
+        if let avatarChat {
+          ContactAvatar(title: label, phone: phone, email: address, chat: avatarChat)
+            .accessibilityHidden(false).accessibilityLabel("Contact for " + label)
+        } else if iconOnly {
+          Image(systemName: "person.crop.circle").frame(minWidth: Measure.hit)
+            .accessibilityLabel("Open contact for " + label)
+        } else if avatar {
           ContactAvatar(title: label, phone: phone, email: address, diameter: 26)
         }
-        Label(buttonTitle ?? label, systemImage: "person.crop.circle").lineLimit(1)
+        if avatarChat == nil && !iconOnly {
+          Label(buttonTitle ?? label, systemImage: "person.crop.circle").lineLimit(1)
+        }
       }.frame(minHeight: Measure.hit).contentShape(Rectangle())
     }
     .accessibilityHint("View contact")
@@ -217,7 +227,6 @@ private struct MailCorrespondent: View {
   let address: String
   let name: String?
   @State private var cards: [CNContact] = []
-  @State private var selection: ContactSelection?
 
   private var title: String {
     if cards.count == 1, let contact = cards.first { return ContactLookup.title(contact) }
@@ -234,14 +243,11 @@ private struct MailCorrespondent: View {
           SelectablePassage(AttributedString(address), style: .subheadline, color: Ink.secondary)
         }
       }
-      if !cards.isEmpty {
+      if !cards.isEmpty || !ContactLookup.allowed {
         Spacer()
-        Button("Open contact", systemImage: "person.crop.circle") { selection = ContactSelection(cards: cards) }
-          .labelStyle(.iconOnly).frame(minWidth: Measure.hit, minHeight: Measure.hit)
-          .accessibilityLabel("Open contact for " + title)
+        PersonLink(label: title, address: address, iconOnly: true)
       }
     }
-    .sheet(item: $selection) { ContactSheet(selection: $0) }
     .task(id: address) {
       cards = ContactLookup.allowed ? (try? ContactLookup.find(emails: [address])) ?? [] : []
     }

@@ -171,6 +171,28 @@ private struct ExchangeView: View {
   @State private var replace = false
   @State private var quietWait = false
   private var progress: Int { streaming && turn.surface == nil ? turn.answer.utf8.count : 0 }
+  private var uploaded: [InputDocument.Source] {
+    turn.localFiles.map(InputDocument.Source.local) + turn.uploads.map(InputDocument.Source.remote)
+  }
+
+  // Only resolve references against user uploads already present in this conversation.
+  // A numeric reference is local to one question, including documents in its numbering.
+  private var uploadPhotos: [String: InputDocument.Selection] {
+    guard turn.answer.contains("bok-upload:") else { return [:] }
+    var result = [String: InputDocument.Selection]()
+    let files = uploaded
+    let photos = files.filter(\.photo)
+    for (offset, file) in files.enumerated() where file.photo {
+      result["bok-upload:\(offset + 1)"] = .init(file: file, group: photos)
+    }
+    for previous in m.turns.prefix(while: { $0.id != turn.id }).suffix(6) {
+      let prior = previous.uploads.map(InputDocument.Source.remote).filter(\.photo)
+      for file in prior {
+        result["bok-upload:" + file.id] = .init(file: file, group: prior)
+      }
+    }
+    return result
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -187,12 +209,7 @@ private struct ExchangeView: View {
         }.font(TypeStyle.caption).foregroundStyle(Ink.secondary)
       } else {
       VStack(alignment: .trailing, spacing: 7) {
-        ForEach(turn.localFiles) { file in
-          InputDocument(file: .local(file))
-        }
-        ForEach(turn.uploads) { file in
-          InputDocument(file: .remote(file))
-        }
+        SentDocuments(files: uploaded)
         if let title = turn.attachmentTitle {
           Label(title, systemImage: "paperclip").font(TypeStyle.caption).lineLimit(2)
             .foregroundStyle(Ink.secondary).padding(.horizontal, 6)
@@ -239,7 +256,7 @@ private struct ExchangeView: View {
           text: turn.answer, streaming: streaming, citations: turn.citations,
           loadPhotos: turn.attachmentTitle == nil
             && turn.tools.contains { $0.label == "Web search" },
-          originals: turn.tools.flatMap { $0.matches ?? [] }, copy: copy
+          originals: turn.tools.flatMap { $0.matches ?? [] }, uploadPhotos: uploadPhotos, copy: copy
         )
         .id(turn.replay)
         .accessibilityElement(children: .contain).accessibilityIdentifier("Answer prose")

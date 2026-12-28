@@ -8,6 +8,7 @@ import re
 from email import policy
 from email.message import EmailMessage
 from email.utils import formatdate, getaddresses
+from html import escape
 
 from icalendar import Calendar
 from PIL import Image, ImageOps
@@ -148,7 +149,7 @@ def recipients(cfg, letter, all_recipients):
     return identity, targets, copies
 
 
-def new_message(cfg, draft, sender, to, cc, subject):
+def new_message(cfg, draft, sender, to, cc, subject, *, quote=""):
     allowed = {a.casefold(): a for a in (cfg["address"], *cfg.get("aliases", []))}
     if sender.casefold() not in allowed:
         raise MailError("Choose a configured sender or alias.")
@@ -173,9 +174,12 @@ def new_message(cfg, draft, sender, to, cc, subject):
     msg["Date"] = formatdate(localtime=True)
     signature = cfg.get("signatures", {}).get(sender, "")
     text = draft["body"].strip()
-    if signature and not text.endswith(signature):
-        text += "\n\n" + signature
-    msg.set_content(text)
+    suffix = "\n\n" + signature if signature and not text.endswith(signature) else ""
+    suffix += quote
+    msg.set_content(text + suffix)
+    if html := draft.get("html"):
+        literal = escape(suffix).replace("\r\n", "\n").replace("\n", "<br>")
+        msg.add_alternative("<html><body>" + html + literal + "</body></html>", subtype="html")
     return msg
 
 
@@ -186,16 +190,15 @@ def compose(cfg, letter, draft, reply_all, selected, *, sender=None):
     identity, to, cc = recipients(cfg, letter, reply_all)
     subject = str(letter.get("Subject", ""))
     subject = subject if re.match(r"(?i)^re\s*:", subject) else "Re: " + subject
-    msg = new_message(cfg, draft, sender or identity, to, cc, subject)
+    body = letter.get_body(preferencelist=("plain",))
+    quote = ""
+    if body:
+        quote = f"\n\nOn {letter.get('Date', '')}, {letter['From']} wrote:\n"
+        quote += "\n".join("> " + line for line in body.get_content().splitlines())
+    msg = new_message(cfg, draft, sender or identity, to, cc, subject, quote=quote)
     msg["In-Reply-To"] = "<" + parent + ">"
     chain = refs(letter["References"]) or refs(letter["In-Reply-To"])
     msg["References"] = " ".join("<" + x + ">" for x in dict.fromkeys(chain + [parent]))
-    text = msg.get_content().rstrip("\r\n")
-    body = letter.get_body(preferencelist=("plain",))
-    if body:
-        quote = "\n".join("> " + line for line in body.get_content().splitlines())
-        text += f"\n\nOn {letter.get('Date', '')}, {letter['From']} wrote:\n" + quote
-    msg.set_content(text)
     available = parts(letter)
     for number in dict.fromkeys(selected):
         if number not in available:
@@ -212,12 +215,14 @@ def compose(cfg, letter, draft, reply_all, selected, *, sender=None):
 
 def fingerprint(msg):
     # Mail providers can re-encode MIME and wrap headers. Compare what will actually be sent.
+    html = msg.get_body(preferencelist=("html",))
     return (
         tuple(getaddresses([str(msg.get(k, ""))]) for k in ("From", "To", "Cc", "Bcc")),
         str(msg["Subject"]),
         refs(msg["In-Reply-To"]),
         refs(msg["References"]),
         msg.get_body(preferencelist=("plain",)).get_content().replace("\r\n", "\n").rstrip("\n"),
+        html.get_content().replace("\r\n", "\n").rstrip("\n") if html else None,
         [
             (
                 p.get_filename(),

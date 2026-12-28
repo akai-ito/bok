@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreTransferable
 import ImageIO
+import ParallaxLogic
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -22,7 +23,7 @@ struct DevicePicker: View {
   @State private var captured: UIImage?
   @State private var work: Task<Void, Never>?
   @State private var issue: String?
-  private var slots: Int { min(remaining, 6) }
+  private var slots: Int { min(remaining, DraftFile.maxCount) }
   private var full: Bool { slots <= 0 || bytesLeft <= 0 }
 
   var body: some View {
@@ -54,7 +55,8 @@ struct DevicePicker: View {
       } else if full {
         Text("Remove an attachment to add another.").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
       } else {
-        Text("Up to 6 files · 12 MB total").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+        Text("Up to \(DraftFile.maxCount) files · \(DraftFile.maxMiB) MiB total")
+          .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
       }
     }
     .onChange(of: photos) { _, selection in
@@ -103,7 +105,7 @@ struct DevicePicker: View {
     issue = nil
     work = Task {
       do {
-        let batch = try await selection.read(slots: slots, budget: min(bytesLeft, 12 * 1024 * 1024))
+        let batch = try await selection.read(slots: slots, budget: min(bytesLeft, DraftFile.maxBytes))
         guard !Task.isCancelled else { return }
         work = nil
         picked(batch)
@@ -136,7 +138,7 @@ private enum AttachmentInput: Sendable {
   // size error must not leave a surprising partial set in the composer.
   @concurrent func read(slots: Int, budget: Int) async throws -> [PickedFile] {
     guard count <= slots else {
-      throw Failure("Choose \(max(0, slots)) or fewer files. A question can include up to 6.")
+      throw Failure("Choose \(max(0, slots)) or fewer files. A question can include up to \(DraftFile.maxCount).")
     }
     var batch: [PickedFile] = []
     var left = budget
@@ -152,7 +154,7 @@ private enum AttachmentInput: Sendable {
       case .files(let urls):
         file = try Self.readFile(urls[index], available: left)
       case .camera(let image):
-        file = try Self.capture(image)
+        file = try Self.render(image, title: "Camera")
       }
       guard file.name.utf8.count <= 240, !file.name.hasPrefix("."), !file.name.contains("\\"),
         !file.name.unicodeScalars.contains(where: {
@@ -160,14 +162,17 @@ private enum AttachmentInput: Sendable {
         })
       else { throw Failure("Choose a shorter filename without special characters.") }
       guard !file.data.isEmpty else { throw Failure("“\(file.name)” is empty.") }
-      guard file.data.count <= left else { throw Self.tooLarge }
+      guard file.data.count <= left else { throw Self.tooLarge(file.name, remaining: left) }
       left -= file.data.count
       batch.append(file)
     }
     return batch
   }
 
-  private static let tooLarge = Failure("Choose fewer or smaller files. The total limit is 12 MB.")
+  private static func tooLarge(_ name: String, remaining: Int) -> Failure {
+    let space = ByteCountFormatter.string(fromByteCount: Int64(remaining), countStyle: .binary)
+    return Failure("“\(name)” won’t fit in the remaining \(space). Choose fewer or smaller files. The limit is \(DraftFile.maxMiB) MiB per message.")
+  }
 
   private static func readFile(_ url: URL, available: Int) throws -> PickedFile {
     let access = url.startAccessingSecurityScopedResource()
@@ -191,7 +196,7 @@ private enum AttachmentInput: Sendable {
           !part.isEmpty
         {
           data.append(part)
-          guard data.count <= available else { throw Self.tooLarge }
+          guard data.count <= available else { throw Self.tooLarge(name, remaining: available) }
         }
         if ext != "pdf", data.contains(0) || String(data: data, encoding: .utf8) == nil {
           throw Failure("Save “\(name)” as UTF-8 text before attaching it.")
@@ -205,7 +210,9 @@ private enum AttachmentInput: Sendable {
     return try file.get()
   }
 
-  private static let longEdge = 3200
+  // Match the inspector's resolution. Give each photo a fair share of a full batch.
+  private static let longEdge = 2200
+  private static let photoBudget = DraftFile.maxBytes / DraftFile.maxCount
 
   fileprivate static func photo(_ url: URL, title: String) throws -> PickedFile {
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -225,30 +232,41 @@ private enum AttachmentInput: Sendable {
       throw Failure("Couldn’t decode this photo.")
     }
     // Encode only the oriented pixels. No original EXIF, GPS or thumbnail
-    // dictionaries are transferred. Keep screenshots lossless.
+    // dictionaries are transferred. Keep text screenshots lossless where practical.
     let clean = UIImage(cgImage: frame)
-    if format == .png || [.first, .last, .premultipliedFirst, .premultipliedLast].contains(frame.alphaInfo) {
+    let alpha = [.first, .last, .premultipliedFirst, .premultipliedLast].contains(frame.alphaInfo)
+    if format == .png || alpha {
       guard let data = clean.pngData() else { throw Failure("Couldn’t prepare this image.") }
-      return PickedFile(name: title + ".png", data: data)
+      if data.count <= photoBudget {
+        return PickedFile(name: title + ".png", data: data)
+      }
+      if alpha { return try render(clean, title: title) }
     }
     return try jpeg(clean, title: title)
   }
 
-  private static func capture(_ image: UIImage) throws -> PickedFile {
+  private static func render(_ image: UIImage, title: String) throws -> PickedFile {
     let factor = min(1, CGFloat(longEdge) / max(image.size.width, image.size.height))
     let size = CGSize(width: image.size.width * factor, height: image.size.height * factor)
     let format = UIGraphicsImageRendererFormat()
     format.scale = 1
     format.opaque = true
-    let clean = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-      image.draw(in: CGRect(origin: .zero, size: size))
+    format.preferredRange = .standard
+    let clean = UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+      let bounds = CGRect(origin: .zero, size: size)
+      renderer.cgContext.setFillColor(CGColor(gray: 1, alpha: 1))
+      renderer.fill(bounds)
+      image.draw(in: bounds)
     }
-    return try jpeg(clean, title: "Camera")
+    return try jpeg(clean, title: title)
   }
 
   private static func jpeg(_ image: UIImage, title: String) throws -> PickedFile {
-    guard let data = image.jpegData(compressionQuality: 0.92) else {
+    guard var data = image.jpegData(compressionQuality: 0.92) else {
       throw Failure("Couldn’t prepare this photo.")
+    }
+    if data.count > photoBudget, let smaller = image.jpegData(compressionQuality: 0.8) {
+      data = smaller
     }
     return PickedFile(name: title + ".jpg", data: data)
   }

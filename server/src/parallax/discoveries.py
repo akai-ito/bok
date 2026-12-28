@@ -201,7 +201,7 @@ def shelf(db, origins=None):
         items = [
             db.unpack(r)
             for r in conn.execute(
-                "SELECT * FROM records WHERE kind='discovery' ORDER BY date DESC LIMIT 120"
+                "SELECT * FROM records WHERE kind='discovery' ORDER BY date DESC"
             )
         ]
         today = now.date().isoformat()
@@ -211,13 +211,14 @@ def shelf(db, origins=None):
             meta = item["meta"]
             if meta.get("shown") == today:
                 marked = True
-                if meta["state"] == "new":
+                if meta["state"] == "new" and meta.get("reading", "unread") == "unread":
                     visible = item["id"]
         if not marked:
             for item in items:
                 meta = item["meta"]
                 if (
                     meta["state"] != "new"
+                    or meta.get("reading", "unread") != "unread"
                     or meta.get("discovery")
                     or meta.get("shown")
                     or datetime.fromisoformat(item["date"]) < now - timedelta(days=7)
@@ -245,7 +246,10 @@ def respond(db, key, action):
         meta = row["meta"]
         if meta["state"] == "saved" and action == "dismissed":
             return False
-        meta["state"] = action
+        if action in ("read", "unread", "later", "hidden"):
+            meta["reading"] = action
+        else:
+            meta["state"] = action
         conn.execute("UPDATE records SET meta=? WHERE id=?", (json.dumps(meta), key))
         if action == "saved":
             conn.execute(
@@ -261,8 +265,10 @@ def respond(db, key, action):
                         {
                             "origin": key,
                             "link": meta["link"],
-                            "why": meta["why"],
+                            "why": meta.get("why", ""),
                             "publisher": row["source"],
+                            **{k: meta[k] for k in ("topic", "hook") if k in meta},
+                            "category": feed_item(row)["meta"].get("category"),
                             **({"discovery": meta["discovery"]} if "discovery" in meta else {}),
                         }
                     ),

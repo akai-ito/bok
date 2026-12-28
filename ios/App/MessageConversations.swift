@@ -7,6 +7,8 @@ private struct MessageChat: Decodable, Identifiable, Sendable {
   let speaker: String?
   var phone: String?
   var aliases: [String]?
+  var selfChat: Bool?
+  var unread: Int?
 
   func matches(_ term: String) -> Bool {
     ([title, phone ?? ""] + (aliases ?? [])).contains { $0.localizedStandardContains(term) }
@@ -15,7 +17,9 @@ private struct MessageChat: Decodable, Identifiable, Sendable {
 
 struct MessageConversations: View {
   @Environment(Session.self) private var session
-  @State private var source = ""
+  @State private var filter = ""
+  private var onlyUnread: Bool { filter == "unread" }
+  private var source: String { onlyUnread ? "" : filter }
   @State private var query = ""
   @State private var chats: [MessageChat] = []
   @State private var loaded: String?
@@ -26,10 +30,10 @@ struct MessageConversations: View {
   var body: some View {
     VStack(spacing: 0) {
       if session.connection != nil {
-        ScopeStrip(values: [("", "All"), ("WhatsApp", "WhatsApp"), ("Telegram", "Telegram")],
-                   selection: $source)
+        ScopeStrip(values: [("", "All"), ("unread", "Unread"), ("WhatsApp", "WhatsApp"), ("Telegram", "Telegram")],
+                   selection: $filter)
           .padding(.leading, Measure.content).padding(.vertical, Measure.gap)
-        if term.isEmpty {
+        if term.isEmpty || onlyUnread {
           directory
             .refreshable { await load() }
         } else {
@@ -44,9 +48,24 @@ struct MessageConversations: View {
         }
       }
     }
-    .searchable(text: $query, prompt: "Search messages, people and groups")
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if session.connection != nil {
+        HStack(spacing: Measure.gap) {
+          Image(systemName: "magnifyingglass").foregroundStyle(Ink.secondary)
+          TextField(onlyUnread ? "Search unread chats" : "Search messages, people and groups", text: $query)
+            .autocorrectionDisabled().submitLabel(.search)
+          if !query.isEmpty {
+            Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+              .labelStyle(.iconOnly).frame(width: Measure.hit, height: Measure.hit)
+          }
+        }
+        .padding(.leading, Measure.content).padding(.trailing, Measure.tight)
+        .frame(minHeight: Measure.hit).glass(Measure.cardRadius)
+        .padding(.horizontal, Measure.content).padding(.vertical, Measure.gap)
+      }
+    }
     .scrollDismissesKeyboard(.interactively)
-    .task(id: source) { if loaded != source { await load() } }
+    .task(id: source) { await load() }
   }
 
   private var directory: some View {
@@ -60,12 +79,23 @@ struct MessageConversations: View {
         } else if chats.isEmpty {
           ContentUnavailableView("No conversations yet", systemImage: "bubble.left.and.bubble.right")
         } else {
-          ForEach(chats) { chat in
-            NavigationLink {
-              MessageHistory(chat: chat).navigationTitle(chat.title)
-            } label: {
+          let unread = chats.filter { $0.unread != nil && (term.isEmpty || $0.matches(term)) }
+          if onlyUnread {
+            Text("Only chats reported unread by the source appear here. WhatsApp counts can be incomplete. Opening a chat in Bok leaves it unread.")
+              .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+              .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, Measure.inset)
+            if unread.isEmpty {
+              ContentUnavailableView(term.isEmpty ? "No confirmed unread chats" : "No matching unread chats",
+                                     systemImage: "bubble.left")
+            }
+          }
+          ForEach(unread) { chat in
+            ConversationPreview(chat: chat, showSource: source.isEmpty)
+          }
+          if !onlyUnread {
+            ForEach(chats.filter { $0.unread == nil }) { chat in
               ConversationPreview(chat: chat, showSource: source.isEmpty)
-            }.buttonStyle(.plain)
+            }
           }
         }
       }.padding(.horizontal, Measure.gutter)
@@ -98,31 +128,63 @@ private struct ConversationPreview: View {
 
   var body: some View {
     HStack(alignment: .top, spacing: Measure.inset) {
-      if !size.isAccessibilitySize {
-        ContactAvatar(title: chat.title, phone: chat.phone, chat: chat.id, group: chat.group)
+      if chat.group {
+        NavigationLink {
+          GroupPeople(id: chat.id, title: chat.title, source: chat.sources.first ?? "")
+        } label: {
+          ContactAvatar(title: chat.title, phone: nil, chat: chat.id, group: true)
+        }.accessibilityLabel("Group details for " + chat.title)
+          .buttonStyle(ReadingPress()).padding(.top, Measure.inset)
+      } else if chat.selfChat != true {
+        PersonLink(label: chat.title, address: nil, phone: chat.phone, avatarChat: chat.id)
+          .buttonStyle(ReadingPress()).accessibilityLabel("Contact for " + chat.title)
+          .padding(.top, Measure.inset)
       }
-      VStack(alignment: .leading, spacing: Measure.tight) {
-        HStack(alignment: .firstTextBaseline) {
-          Text(verbatim: chat.title).font(TypeStyle.label).lineLimit(2)
-          Spacer(minLength: Measure.gap)
-          if !size.isAccessibilitySize { timestamp }
-        }
-        let speaker = chat.group || chat.speaker == "You" ? chat.speaker : nil
-        let prefix = speaker.map { $0 + ": " } ?? ""
-        Text(verbatim: prefix + chat.body.split(whereSeparator: \.isWhitespace).joined(separator: " "))
-          .font(TypeStyle.detail).foregroundStyle(Ink.passage).lineLimit(2)
-        if showSource || size.isAccessibilitySize {
-          HStack {
-            if showSource {
-              Text(verbatim: chat.sources.joined(separator: " · "))
-                .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
-            }
-            if size.isAccessibilitySize { timestamp }
+      NavigationLink {
+        MessageHistory(chat: chat).navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
+      } label: {
+        HStack(alignment: .top, spacing: Measure.inset) {
+          if chat.selfChat == true {
+            ContactAvatar(title: chat.title, phone: nil)
+          }
+          details
+        }.frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.vertical, Measure.inset).contentShape(Rectangle())
+      }.buttonStyle(ReadingPress())
+    }
+  }
+
+  private var details: some View {
+    VStack(alignment: .leading, spacing: Measure.tight) {
+      HStack(alignment: .firstTextBaseline) {
+        Text(verbatim: chat.title).font(TypeStyle.label).lineLimit(2)
+        Spacer(minLength: Measure.gap)
+        if let unread = chat.unread {
+          if unread > 0 {
+            Text(unread, format: .number).font(TypeStyle.caption.bold()).foregroundStyle(Ink.canvas)
+              .padding(.horizontal, Measure.gap).padding(.vertical, Measure.tight)
+              .background(Ink.danger, in: Capsule()).accessibilityLabel("\(unread) unread")
+          } else {
+            Circle().fill(Ink.danger).frame(width: Measure.gap, height: Measure.gap)
+              .accessibilityLabel("Marked unread")
           }
         }
+        if !size.isAccessibilitySize { timestamp }
       }
-    }.multilineTextAlignment(.leading).padding(.vertical, Measure.inset)
-      .contentShape(Rectangle()).accessibilityElement(children: .combine)
+      let speaker = chat.group || chat.speaker == "You" ? chat.speaker : nil
+      let prefix = speaker.map { $0 + ": " } ?? ""
+      Text(verbatim: prefix + chat.body.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+        .font(TypeStyle.detail).foregroundStyle(Ink.passage).lineLimit(2)
+      if showSource || size.isAccessibilitySize {
+        HStack {
+          if showSource {
+            Text(verbatim: chat.sources.joined(separator: " · "))
+              .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+          }
+          if size.isAccessibilitySize { timestamp }
+        }
+      }
+    }.multilineTextAlignment(.leading).accessibilityElement(children: .combine)
   }
 
   @ViewBuilder private var timestamp: some View {
@@ -194,11 +256,7 @@ private struct MessageHistory: View {
             if !matches.isEmpty {
               section("People and groups")
               ForEach(matches.prefix(allMatches ? matches.count : 5)) { match in
-                NavigationLink {
-                  MessageHistory(chat: match).navigationTitle(match.title)
-                } label: {
-                  ConversationPreview(chat: match, showSource: source.isEmpty)
-                }.buttonStyle(.plain)
+                ConversationPreview(chat: match, showSource: source.isEmpty)
               }
               if matches.count > 5 {
                 Button(allMatches ? "Show fewer chats" : "Show all chats (\(matches.count))") {
@@ -209,7 +267,7 @@ private struct MessageHistory: View {
             }
             ForEach(rows) { row in
               NavigationLink { MessageMatch(item: row) } label: { LibraryRow(item: row, query: query) }
-                .buttonStyle(.plain)
+                .buttonStyle(ReadingPress())
             }
             status
           }.padding(.horizontal, Measure.gutter)
@@ -283,7 +341,15 @@ private struct MessageHistory: View {
       }
     }
     .toolbar {
-      if !chat.group, let meta = rows.first?.meta, meta.self_chat != true {
+      if chat.group {
+        ToolbarItem(placement: .principal) {
+          NavigationLink {
+            GroupPeople(id: chat.id, title: chat.title, source: chat.sources.first ?? "")
+          } label: {
+            Label(chat.title, systemImage: "person.2").font(TypeStyle.headline).lineLimit(1)
+          }.accessibilityHint("Open group details")
+        }
+      } else if let meta = rows.first?.meta, meta.self_chat != true {
         ToolbarItem(placement: .principal) {
           PersonLink(label: chat.title, address: nil,
                      phone: chat.phone ?? rows.lazy.compactMap { $0.meta?.conversation_phone }.first
@@ -393,6 +459,9 @@ private struct MessageLine: View {
             PersonLink(label: sender, address: nil, phone: item.meta?.sender_phone, avatar: true)
               .labelStyle(.titleOnly).font(TypeStyle.filter).tint(Ink.Data.water)
               .accessibilityIdentifier("Message sender")
+            if let alias = item.meta?.speaker, alias != sender {
+              Text(verbatim: alias).font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+            }
           } else {
             Text("Unknown sender").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
           }

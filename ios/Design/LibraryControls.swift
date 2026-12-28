@@ -19,7 +19,7 @@ struct DiscoveryCover: View {
         HStack(spacing: Measure.gap) {
           Image(systemName: "sparkle.magnifyingglass").font(.title3)
           if count > 0 {
-            Text(count == 1 ? "1 article" : "\(count) articles")
+            Text("\(count) unread")
               .font(TypeStyle.filter.monospacedDigit())
           }
         }.foregroundStyle(Ink.Data.water)

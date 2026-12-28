@@ -9,23 +9,11 @@ struct ContactRecord: View {
   let item: Item
   @State private var contact: CNContact?
   @State private var checked = false
-  @State private var suggestions: [PageSummary] = []
   @State private var choices: [CNContact] = []
   @State private var selection: ContactSelection?
-  @State private var selected: String?
 
   private func values(_ key: String) -> [String] {
     item.meta?.fields?.filter { $0.field == key && !$0.value.isEmpty }.map(\.value) ?? []
-  }
-
-  private var pages: [PageSummary] {
-    guard let contact else { return [] }
-    return suggestions.filter { page in
-      if let id = session.notebookLinks.cards[page.id] { return contact.identifier == id }
-      let title = ContactMatch.name(page.title)
-      return !title.isEmpty && (title == ContactMatch.name(item.title) ||
-        title == ContactMatch.name(contact.givenName) || title == ContactMatch.name(ContactLookup.title(contact)))
-    }
   }
 
   var body: some View {
@@ -66,40 +54,13 @@ struct ContactRecord: View {
     .navigationBarBackButtonHidden(contact != nil)
     .safeAreaInset(edge: .bottom) {
       HStack {
-        pageLinks
+        if let contact { ContactPageLinks(contact: contact, alias: item.title) }
         Button("Attach in Bok", systemImage: "paperclip") { session.ask(about: item) }
           .labelStyle(.iconOnly).buttonStyle(.glass).controlSize(.large)
       }.padding(.horizontal, Measure.content)
     }
-    .navigationDestination(item: $selected) { pageID in
-      if let connection = session.connection {
-        MemoryPage(connection: connection, id: pageID, originContactID: contact?.identifier)
-      }
-    }
     .sheet(item: $selection) { ContactSheet(selection: $0) }
     .task(id: item.id) { await resolve() }
-  }
-
-  @ViewBuilder private var pageLinks: some View {
-    if !pages.isEmpty, let connection = session.connection {
-      if pages.count == 1, let page = pages.first {
-        NavigationLink {
-          MemoryPage(connection: connection, id: page.id, originContactID: contact?.identifier)
-        } label: {
-          Label((session.notebookLinks.cards[page.id] == nil ? "Notebook · " : "Linked · ") + page.title, systemImage: "book.closed")
-            .font(TypeStyle.filter).lineLimit(2).frame(minHeight: Measure.hit)
-        }.buttonStyle(.glass).accessibilityIdentifier("Notebook page")
-      } else {
-        Menu {
-          ForEach(pages) { page in
-            Button(page.title) { selected = page.id }
-          }
-        } label: {
-          Label("Notebook pages", systemImage: "book.closed")
-            .font(TypeStyle.filter).frame(minHeight: Measure.hit)
-        }.buttonStyle(.glass)
-      }
-    }
   }
 
   private func resolve() async {
@@ -108,10 +69,78 @@ struct ContactRecord: View {
       contact = choices.count == 1 ? choices.first : nil
     }
     checked = true
-    guard let connection = session.connection, contact != nil else { return }
-    let matches: [PageSummary]? = try? await connection.fetch("memory/pages")
-    guard session.connection == connection, !Task.isCancelled else { return }
-    suggestions = (matches ?? []).filter { $0.folder?.lowercased() == "people" }
+  }
+}
+
+/// All routes to a native card share the same notebook links.
+struct ContactPageLinks: View {
+  @Environment(Session.self) private var session
+  let contact: CNContact
+  var alias: String?
+  @State private var suggestions: [PageSummary] = []
+  @State private var selected: PageSummary?
+  @State private var failed = false
+
+  private var pages: [PageSummary] {
+    return suggestions.filter { page in
+      if let id = session.notebookLinks.cards[page.id] { return contact.identifier == id }
+      let title = ContactMatch.name(page.title)
+      return !title.isEmpty && (title == ContactMatch.name(alias ?? "") ||
+        title == ContactMatch.name(contact.nickname) ||
+        title == ContactMatch.name(contact.givenName) || title == ContactMatch.name(ContactLookup.title(contact)))
+    }
+  }
+
+  @ViewBuilder var body: some View {
+    HStack(spacing: 0) {
+      if failed {
+        Button("Retry notebook", systemImage: "arrow.clockwise") { Task { await load() } }
+      } else if !pages.isEmpty, session.connection != nil {
+        if pages.count == 1, let page = pages.first {
+          Button { selected = page } label: {
+            Label((session.notebookLinks.cards[page.id] == nil ? "Notebook · " : "Linked · ") + page.title, systemImage: "book.closed")
+              .font(TypeStyle.filter).lineLimit(2).frame(minHeight: Measure.hit)
+          }.buttonStyle(.glass).accessibilityIdentifier("Notebook page")
+        } else {
+          Menu {
+            ForEach(pages) { page in
+              Button(page.title) { selected = page }
+            }
+          } label: {
+            Label("Notebook pages", systemImage: "book.closed")
+              .font(TypeStyle.filter).frame(minHeight: Measure.hit)
+          }.buttonStyle(.glass)
+        }
+      }
+    }
+    // Keep the native contact controller's navigation items intact when returning.
+    .sheet(item: $selected) { page in
+      if let connection = session.connection {
+        NavigationStack {
+          MemoryPage(connection: connection, id: page.id, originContactID: contact.identifier)
+            .toolbar {
+              ToolbarItem(placement: .topBarLeading) {
+                Button("Back to contact", systemImage: "chevron.left") { selected = nil }
+                  .labelStyle(.iconOnly)
+              }
+            }
+        }
+      }
+    }
+    .task(id: contact.identifier) { await load() }
+  }
+
+  private func load() async {
+    suggestions = []
+    failed = false
+    guard let connection = session.connection else { return }
+    do {
+      let matches: [PageSummary] = try await connection.fetch("memory/pages")
+      guard session.connection == connection, !Task.isCancelled else { return }
+      suggestions = matches.filter { $0.section == "People" }
+    } catch {
+      if !Task.isCancelled, session.connection == connection { failed = true }
+    }
   }
 }
 

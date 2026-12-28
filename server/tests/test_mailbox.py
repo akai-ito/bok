@@ -855,3 +855,195 @@ def test_native_mail_reader_rejects_broken_images_and_unsafe_links():
     assert blocks(msg)[0]["runs"][0]["text"] == "A map"
     for value in ("file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "https://["):
         assert web_link(value) is None
+
+
+def test_recent_follows_filed_mail_and_never_includes_trash_or_drafts(tmp_path, account):
+    from parallax import tools
+
+    _, box = account
+    db = Store(tmp_path)
+    for folder, day in [("INBOX", 1), ("Archive", 3), ("Drafts", 4), ("Bin", 5), ("Sent", 2)]:
+        message = letter()
+        message.replace_header("Subject", folder)
+        message.replace_header("Message-ID", f"<{folder}@example.org>")
+        message["Date"] = datetime(2026, 1, day, tzinfo=UTC)
+        box.folders[folder][1] = message.as_bytes()
+    rows = tools.library_search(tmp_path, db, "", "mail", 2, 0)
+    assert [row["title"] for row in rows] == ["Archive", "Sent"]
+    assert rows[0]["meta"]["folder"] == "Archive"
+    assert [row["title"] for row in tools.library_search(tmp_path, db, "", "mail", 2, 2)] == [
+        "INBOX"
+    ]
+    assert not box.writes and box.readonly
+
+
+def test_discovery_reopens_filed_original_without_redirecting_mutations(tmp_path, account):
+    from parallax import tools
+
+    _, box = account
+    db = Store(tmp_path)
+    source = tools.library_search(tmp_path, db, "", "mail", 12, 0)[0]
+    db.put([source])
+    tools.execute(tmp_path, db, "change_mail", {"id": source["id"], "destination": "archive"})
+    assert db.get(source["id"])["meta"]["movedTo"] == "Archive"
+    row = tools.library_item(tmp_path, db, source["id"])
+    assert row["id"] != source["id"] and row["meta"]["folder"] == "Archive"
+    assert row["meta"]["messageID"] == source["meta"]["messageID"]
+    assert box.readonly
+    with pytest.raises(mail.MissingMessage):
+        tools.execute(tmp_path, db, "change_mail", {"id": source["id"], "read": True})
+    assert box.writes == ["move"]
+
+
+def test_discovery_rejects_wrong_or_ambiguous_copies(tmp_path, account):
+    from parallax import tools
+
+    _, box = account
+    db = Store(tmp_path)
+    source = tools.library_search(tmp_path, db, "", "mail", 12, 0)[0]
+    box.folders["INBOX"].clear()
+    wrong = letter()
+    wrong.replace_header("Message-ID", "<other-parent@example.org>")
+    box.folders["Archive"][1] = wrong.as_bytes()
+    box.folders["Drafts"][2] = letter().as_bytes()
+    with pytest.raises(mail.MissingMessage):
+        tools.library_item(tmp_path, db, source["id"])
+    box.folders["Archive"].update({2: letter().as_bytes(), 3: letter().as_bytes()})
+    with pytest.raises(mail.MailError, match="Multiple copies"):
+        tools.library_item(tmp_path, db, source["id"])
+    assert not box.writes and box.readonly
+
+
+def test_account_drafts_live_paginated_and_distinct_from_reviews(tmp_path, account):
+    _, box = account
+    box.folders["Drafts"] = {i: letter().as_bytes() for i in range(1, 32)}
+    key = "k" * 40
+    app = make_app(tmp_path, key)
+    with TestClient(app, headers={"Authorization": "Bearer " + key}) as c:
+        body = {"provider": "gmail", "folder": None}
+        first = c.post("/v1/mail/search", json=body).json()
+        assert len(first) == 30 and all(row["meta"]["isDraft"] for row in first)
+        assert all(row["meta"]["folder"] == "Drafts" for row in first)
+        second = c.post("/v1/mail/search", json=body | {"before": first[-1]["id"]}).json()
+        assert [row["meta"]["mailUID"] for row in second] == [1]
+        detail = c.post("/v1/mail/" + second[0]["id"] + "/full", json={}).json()
+        assert detail["meta"]["isDraft"]
+        box.folders["Drafts"].clear()
+        assert c.post("/v1/mail/search", json=body).json() == []
+        assert not Store(tmp_path).search("", "draft", 30, 0)
+        assert not box.writes and box.readonly
+
+
+@pytest.mark.parametrize(
+    ("body", "rich", "plain"),
+    [
+        (
+            (
+                "Here is **one** *two* ~~three~~ `four` 😀\n\n> Quoted\n\n"
+                "- [x] Done\n- [ ] Pending\n\nVisit [Example](https://example.org/)"
+            ),
+            [
+                "<strong>one</strong>",
+                "<em>two</em>",
+                "<s>three</s>",
+                "<code>four</code>",
+                "<blockquote>",
+                "<li>☑ Done</li>",
+                'href="https://example.org/"',
+            ],
+            [
+                "one two three four 😀",
+                "> Quoted",
+                "☑ Done",
+                "☐ Pending",
+                "Example (https://example.org/)",
+            ],
+        ),
+        (
+            (
+                '<html><head><title>Hidden</title></head><body><p onclick="run()">'
+                "<b>Bold</b> <s>gone</s> <i>italic</i></p><ol><li>First</li><li>Second</li></ol>"
+                '<script>unsafe()</script><a href="javascript:bad()">Text</a></body></html>'
+            ),
+            ["<b>Bold</b>", "<s>gone</s>", "<i>italic</i>", "<ol>", "<li>Second</li>"],
+            ["Bold gone italic", "1. First", "2. Second"],
+        ),
+    ],
+)
+def test_tool_drafts_use_real_mime_alternatives(tmp_path, account, body, rich, plain):
+    from parallax import tools
+
+    _, box = account
+    db = Store(tmp_path)
+    args = {"provider": "gmail", "to": ["reader@example.org"], "subject": "Note", "body": body}
+    for _ in range(2):
+        result = tools.execute(tmp_path, db, "save_draft", args)
+        assert result["saved"] and not result["sent"] and result["files"] == []
+    assert box.writes == ["append"]
+    msg = drafts.parse_message(box.folders["Drafts"][1])[0]
+    assert msg.get_content_type() == "multipart/alternative"
+    text = msg.get_body(("plain",)).get_content()
+    html = msg.get_body(("html",)).get_content()
+    assert all(value in html for value in rich)
+    assert all(value in text for value in plain)
+    assert all(
+        value not in html + text
+        for value in ["**", "~~", "onclick", "unsafe()", "javascript:", "Hidden"]
+    )
+    assert "<html>" not in text
+    before = drafts.fingerprint(msg)
+    msg.get_body(("html",)).set_content("<p>Other</p>", subtype="html")
+    assert drafts.fingerprint(msg) != before
+
+
+def test_tool_reply_keeps_quote_signature_and_attachment_in_place(tmp_path, account):
+    from parallax import tools
+
+    _, box = account
+    db = Store(tmp_path)
+    original = letter()
+    original.get_body().set_content("Read <b>this literally</b>")
+    box.folders["INBOX"][1] = original.as_bytes()
+    source = tools.library_search(tmp_path, db, "", "mail", 12, 0)[0]
+    result = tools.execute(
+        tmp_path,
+        db,
+        "save_draft",
+        {
+            "provider": "gmail",
+            "reply_to": source["id"],
+            "body": "**Yes**.",
+            "parts": [2],
+        },
+    )
+    assert result["files"] == ["place.txt"]
+    msg = drafts.parse_message(box.folders["Drafts"][1])[0]
+    assert msg.get_content_type() == "multipart/mixed"
+    assert msg["In-Reply-To"] == "<parent@example.org>"
+    assert next(msg.iter_attachments()).get_payload(decode=True) == b"Meeting place"
+    text = msg.get_body(("plain",)).get_content()
+    html = msg.get_body(("html",)).get_content()
+    assert "Yes." in text and "> Read <b>this literally</b>" in text
+    assert "<strong>Yes</strong>" in html and "&lt;b&gt;this literally&lt;/b&gt;" in html
+    assert html.count("Kind regards") == text.count("Kind regards") == 1
+
+
+def test_tool_draft_does_not_embed_remote_image_or_hidden_only_content(tmp_path, account):
+    from parallax import tools
+
+    _, box = account
+    db = Store(tmp_path)
+    for body in ["<script>secret()</script>", "![Icon](https://example.org/icon.png)"]:
+        with pytest.raises(mail.MailError):
+            tools.execute(
+                tmp_path,
+                db,
+                "save_draft",
+                {
+                    "provider": "gmail",
+                    "to": ["reader@example.org"],
+                    "subject": "Note",
+                    "body": body,
+                },
+            )
+    assert not box.writes

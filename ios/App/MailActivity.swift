@@ -17,27 +17,34 @@ struct MailActivity: View {
     List {
       Section {
         NavigationLink {
-          IndexPage(page: .draft).navigationTitle("Drafts")
-        } label: {
-          Label("Review drafts", systemImage: "square.and.pencil")
-        }.badge(session.drafts.count)
-        NavigationLink {
           IndexPage(page: .mail).navigationTitle("Recent mail")
         } label: {
           Label("Recent mail", systemImage: "tray")
+        }
+        NavigationLink { AccountDrafts() } label: {
+          Label("Account drafts", systemImage: "doc")
         }
         NavigationLink { MailboxSearch() } label: {
           Label("Search mailbox folders", systemImage: "folder")
         }
       } footer: {
-        Text("Recent mail checks Inbox and Sent directly. Opening a message keeps its read status.")
+        Text("Recent mail includes sent, archived and filed messages. Reading here leaves unread mail unread.")
+      }
+      Section {
+        NavigationLink {
+          IndexPage(page: .draft).navigationTitle("Replies to review")
+        } label: {
+          Label("Replies to review", systemImage: "square.and.pencil")
+        }.badge(session.drafts.count)
+      } footer: {
+        Text("These replies are still in Bok. Drafts saved to a mailbox appear in Account drafts.")
       }
       if let problem {
         Text(problem).foregroundStyle(Ink.warning)
         Button("Try again") { Task { await load() } }
       } else if let report {
         Section {
-          Label(report.enabled ? "Reviewing new mail" : "Automatic review is off",
+          Label(report.enabled ? "Automatic review is on" : "Automatic review is off",
                 systemImage: report.enabled ? "envelope.badge" : "pause.circle")
             .foregroundStyle(report.enabled ? Ink.success : Ink.secondary)
         } footer: {
@@ -45,7 +52,7 @@ struct MailActivity: View {
         }
         Section {
           if report.reviews.isEmpty {
-            Text("No new mail reviewed yet.").foregroundStyle(Ink.secondary)
+            Text("No new mail queued for review yet.").foregroundStyle(Ink.secondary)
           }
           ForEach(report.reviews.indices, id: \.self) { index in
             let review = report.reviews[index]
@@ -55,7 +62,7 @@ struct MailActivity: View {
           }
         } header: {
           VStack(alignment: .leading, spacing: Measure.tight) {
-            Text("Latest reviews").font(TypeStyle.readingRow).foregroundStyle(Ink.primary)
+            Text("Review activity").font(TypeStyle.readingRow).foregroundStyle(Ink.primary)
             Text("Times show when Bok queued each review, in your local time.")
               .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
           }.textCase(nil)

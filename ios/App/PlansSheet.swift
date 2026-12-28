@@ -111,7 +111,7 @@ struct PlansSheet: View {
       }.background(Ink.reading).navigationTitle("Upcoming").navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Ink.reading, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-    }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+    }.presentationDetents([.fraction(0.75), .large]).presentationDragIndicator(.visible)
       .task(id: model.account) { await refresh() }
   }
   @State private var failedPrevious = false

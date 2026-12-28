@@ -16,9 +16,10 @@ attachment previews, mailbox actions and saving a verified reply to Drafts.
 | PUT /v1/models/{purpose} | Save a valid model ID for chat, mail or discovery |
 | GET /v1/receipts | Whether routine receipt acknowledgements are enabled |
 | PUT /v1/receipts?enabled=true | Opt in for future complete requests, or pass false to disable |
-| GET /v1/discoveries | Up to 120 recent findings and at most one featured ID per UTC day |
+| GET /v1/discoveries | Findings in reverse chronological order and at most one featured ID per UTC day |
 | GET /v1/discoveries?origins=id1,id2 | Findings for up to 60 incoming item IDs, with no featured item. A single ID can also use `?origin=id` |
 | POST /v1/discoveries | Research a public topic. The response indicates whether a new finding was stored |
+| POST /v1/discoveries/{id}/{action} | Set reading status using unread, read, later or hidden. Independent of saving |
 | POST /v1/discoveries/{id}/saved | Keep the source and its explanation in Saved |
 | POST /v1/discoveries/{id}/dismissed | Hide a finding and retain its identity for duplicate prevention |
 | POST /v1/drafts/{id}/queued | Acknowledge an explicit queue result from the system mail composer |
@@ -62,6 +63,19 @@ Use `kind=attach` for a source picker. Ineligible records are excluded before pa
 attachment or global search omits future events. Type a query to include future plans. The model
 boundary independently checks every selected record and its provenance.
 
+`GET /v1/conversations/unread` counts chats with confirmed unread state once across linked sources.
+Directory rows include `selfChat` and optional `unread`. A positive value counts messages, zero
+means explicitly marked unread, and absence supplies no positive evidence. WhatsApp snapshots
+can be incomplete. Reading a conversation here sends no read acknowledgement.
+`GET /v1/conversations/{key}/senders` returns observed `people` with an ID and optional name or
+phone, and a separate list of unverified `names`. It makes no claim about current membership.
+
+Recent mail scans regular folders including archive, omitting drafts, junk and trash. In
+`POST /v1/mail/search`, a null folder explicitly selects the provider's Drafts folder.
+This is distinct from the local review queue. Formatting uses plain text and a passive HTML
+alternative. Attachments remain separate files. A read-only original link can follow a filed
+message within its account by verified Message-ID. Write actions keep their strict original UID.
+
 WhatsApp and Telegram searches exclude quoted reply text from matching. In model tools
 and attachments, `speaker` identifies the sender of `body` and `title` names the conversation.
 The separate `in_reply_to` contains the original speaker and text. The `reply` ID is
@@ -82,7 +96,9 @@ original selection key. Untagged entries remain available under All.
 `meta.discovery` contains `origins` (incoming record IDs), `references` (title and URL),
 `images` (title, URL and source page) and `followUps` (editable questions). Discoveries
 can link to several messages without editing any of them. Routine repeats reuse an entry.
-Dismissed findings stay hidden. Automatic findings never trigger alerts or featured placement.
+The iPhone opens on Unread. `meta.reading` defaults to unread. Opening a card alone leaves
+its status untouched. Hidden findings remain retrievable and can return to Unread. Saving
+preserves a copy independently. Dismissed findings stay hidden. Automatic findings never trigger alerts or featured placement.
 On iPhone, **Remind me** in a discovery schedules one local notification only after Schedule
 is tapped. The device stores the record ID and chosen time. Tapping the notification reopens
 the record. Rescheduling replaces it, and dismissal cancels it. No calendar entry is created.
@@ -127,7 +143,7 @@ Send files only on submission, in the optional `uploads` array on `POST /v1/chat
 This is separate from the `attach` list of existing source IDs. Each upload contains a
 plain `name` with an extension and `data` in standard padded base64 without a data URL prefix.
 For example, `{"name":"note.txt","data":"SGVsbG8="}` submits a five-byte text file.
-Each turn accepts up to six nonempty files totaling at most 12 MiB of decoded data.
+Each turn accepts up to six nonempty files totaling at most 18 MiB of decoded data.
 Use JPEG or PNG up to 50 megapixels, PDF, or UTF-8 text with a TXT, MD, CSV or JSON extension.
 Names can include spaces, quotes and commas. Keep them within 240 UTF-8 bytes and omit
 path separators, leading dots and control characters. Oversize data returns 413.
