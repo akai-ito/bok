@@ -2,23 +2,38 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-struct Entry: TimelineEntry { let date: Date }
+struct Entry: TimelineEntry {
+  let date: Date
+  var line: WidgetLine?
+}
 struct Lines: TimelineProvider {
   func placeholder(in context: Context) -> Entry { Entry(date: .now) }
   func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-    completion(Entry(date: .now))
+    completion(Entry(date: .now, line: WidgetLine.current(at: .now)))
   }
   func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
-    let next = Calendar.current.dateInterval(of: .day, for: .now)!.end
-    completion(Timeline(entries: [Entry(date: .now)], policy: .after(next)))
+    let now = Date.now
+    let line = WidgetLine.current(at: now)
+    var entries = [Entry(date: now, line: line)]
+    if let line {
+      // Even if WidgetKit delays the next timeline, never label yesterday's pick as today's.
+      entries.append(Entry(date: line.expires))
+    }
+    completion(Timeline(entries: entries, policy: line == nil ? .never : .atEnd))
   }
 }
 struct Glance: Widget {
   var body: some WidgetConfiguration {
-    StaticConfiguration(kind: "DailyLine", provider: Lines()) { entry in
+    StaticConfiguration(kind: WidgetLine.kind, provider: Lines()) { entry in
       VStack(alignment: .leading, spacing: 7) {
-        Text(Daily.line(entry.date)).font(TypeStyle.body).minimumScaleFactor(0.7)
-        Text(Daily.passage(entry.date).author).font(.caption).foregroundStyle(.secondary)
+        if let line = entry.line {
+          Text(verbatim: line.text).font(TypeStyle.body).minimumScaleFactor(0.7)
+          Text(verbatim: line.author).font(.caption).foregroundStyle(.secondary).layoutPriority(1)
+        } else {
+          Label("Today’s quote", systemImage: "quote.opening")
+            .font(TypeStyle.detail)
+          Text("Open Bok to choose a line").font(.caption).foregroundStyle(.secondary)
+        }
       }.containerBackground(Ink.canvas, for: .widget)
         .widgetURL(URL(string: "parallaxpersonal://line"))
     }.configurationDisplayName("Today’s line").description("A short line for the day.")

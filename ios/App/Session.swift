@@ -224,6 +224,7 @@ struct Exchange: Identifiable {
   var localEdits: [String: String] = [:]
   var checks: [UUID: Set<Int>] = [:]
   func resetAccount() {
+    TodayReading.shared.clear()
     UserDefaults.standard.removeObject(forKey:"pendingUpdates")
     UserDefaults.standard.removeObject(forKey:"updatesError")
     for task in tasks.values { task.cancel() }

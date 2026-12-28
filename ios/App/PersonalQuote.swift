@@ -1,8 +1,9 @@
 import CryptoKit
 import SwiftUI
+import WidgetKit
 import ParallaxLogic
 
-private struct Reading: Codable, Equatable {
+fileprivate struct Reading: Codable, Equatable {
   let day, text, author, source, reason: String
 
   var line: String {
@@ -24,7 +25,7 @@ private struct Reading: Codable, Equatable {
 }
 
 /// Home and the deep-linked quote sheet share one request and one protected cache.
-@MainActor @Observable private final class TodayReading {
+@MainActor @Observable final class TodayReading {
   static let shared = TodayReading()
   private let file = URL.cachesDirectory.appending(path: "daily-quote.json")
   private struct Copy: Codable {
@@ -33,9 +34,34 @@ private struct Reading: Codable, Equatable {
   }
 
   private(set) var key = ""
-  private(set) var quote: Reading?
+  fileprivate var quote: Reading?
   private(set) var loading = false
   private(set) var problem: String?
+
+  func clear() {
+    key = ""
+    quote = nil
+    loading = false
+    problem = nil
+    widgetProblem = nil
+    try? FileManager.default.removeItem(at: file)
+    WidgetLine.clear()
+    WidgetCenter.shared.reloadTimelines(ofKind: WidgetLine.kind)
+  }
+
+  private(set) var widgetProblem: String?
+
+  func publish() {
+    guard let quote, let day = Calendar.current.dateInterval(of: .day, for: .now) else { return }
+    let line = WidgetLine(text: quote.line, author: quote.author, expires: day.end)
+    widgetProblem = nil
+    guard WidgetLine.current(at: .now) != line else { return }
+    if line.save() {
+      WidgetCenter.shared.reloadTimelines(ofKind: WidgetLine.kind)
+    } else {
+      widgetProblem = "Couldn’t refresh the quote widget."
+    }
+  }
 
   func load(_ connection: Connection, key: String, replace: Bool = false) async {
     if self.key != key {
@@ -47,6 +73,7 @@ private struct Reading: Codable, Equatable {
         let cached = try? JSONDecoder().decode(Copy.self, from: bytes), cached.key == key
       {
         quote = cached.reading
+        publish()
       }
     }
     guard !loading, replace || quote == nil else { return }
@@ -57,6 +84,7 @@ private struct Reading: Codable, Equatable {
       let value: Reading = try await connection.fetch("quote", method: replace ? "POST" : "GET", json: replace ? Data("{}".utf8) : nil)
       guard self.key == key else { return }
       quote = value
+      publish()
       do {
         let data = try JSONEncoder().encode(Copy(key: key, reading: value))
         try data.write(to: file, options: [.atomic, .completeFileProtection])
@@ -132,6 +160,10 @@ struct PersonalQuote: View {
         Button("Try again") {
           Task { await today.load(connection, key: key, replace: current != nil) }
         }.frame(minHeight: Measure.hit)
+      }
+      if details, let issue = today.widgetProblem {
+        Text(issue).font(TypeStyle.caption).foregroundStyle(Ink.warning)
+        Button("Refresh widget") { today.publish() }.frame(minHeight: Measure.hit)
       }
       if details, let saveProblem {
         Text(saveProblem).font(TypeStyle.caption).foregroundStyle(Ink.warning)
