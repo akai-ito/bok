@@ -237,7 +237,7 @@ struct IndexPage: View {
   private var prompt: String {
     switch page {
     case .search: "Chats, messages, mail or saved items"
-    case .attach: "Find mail, plans or saved items"
+    case .attach: "Mail, messages, plans or saved items"
     default: "Search " + page.title.lowercased()
     }
   }
@@ -403,10 +403,7 @@ struct IndexPage: View {
       var items = offset == 0 ? [] : rows
       var seen = Set(items.map(\.id))
       for item in result where seen.insert(item.id).inserted {
-        if page == .attach
-          && (item.meta?.restricted == true
-            || ["chat", "message", "draft", "queued"].contains(item.kind))
-        {
+        if page == .attach && ["chat", "draft", "queued"].contains(item.kind) {
           continue
         }
         items.append(item)
@@ -486,7 +483,8 @@ struct ItemPage: View {
   @State private var showOriginal = false
   @State private var leaveTemporary = false
 
-  private var draft: Bool { item.kind == "draft" }
+  private var unsent: Bool { item.meta?.isDraft == true }
+  private var draft: Bool { item.kind == "draft" && !unsent }
   private var edited: String { m.localEdits[item.id] ?? savedBody ?? item.body }
   private var changed: Bool { edited != (savedBody ?? item.body) }
   private var removeTitle: String { draft ? "Dismiss draft" : "Remove from Saved" }
@@ -505,6 +503,10 @@ struct ItemPage: View {
         Text(item.title).font(.title2.weight(.medium)).tracking(-0.45)
         if let reason = item.meta?.reason, !reason.isEmpty {
           Text(reason).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        }
+        if unsent {
+          Label("Unsent draft", systemImage: "square.and.pencil")
+            .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
         }
         if draft && queued {
           Label("Already queued in Mail.", systemImage: "envelope.badge")
@@ -572,7 +574,9 @@ struct ItemPage: View {
     }
     .background(Ink.canvas).scrollDismissesKeyboard(.interactively)
     .task(id: item.id) {
-      if ["mail", "draft"].contains(item.kind), let c = m.connection, item.meta?.address != nil {
+      if !unsent, ["mail", "draft"].contains(item.kind), let c = m.connection,
+        item.meta?.address != nil
+      {
         do { related = try await c.fetch("related/" + item.id) } catch {
           if !Task.isCancelled {
             problem = "Upcoming events unavailable. " + error.localizedDescription
@@ -583,30 +587,28 @@ struct ItemPage: View {
   }
 
   @ViewBuilder private var reading: some View {
-    if item.kind != "message" && item.meta?.restricted != true {
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 10) { actions }
-        VStack(alignment: .leading, spacing: 10) { actions }
-      }.buttonStyle(.glass).controlSize(.large)
-      if item.kind == "mail", item.meta?.truncated == true, item.meta?.provider != nil {
-        Button(loading ? "Downloading…" : "Download full message") {
-          guard let c = m.connection else { return }
-          loading = true
-          problem = nil
-          Task {
-            defer { loading = false }
-            do {
-              let result: Item = try await c.mailbox(item.id + "/full")
-              guard c == m.connection else { return }
-              loaded = result
-              onUpdate?(result)
-            } catch { problem = error.localizedDescription }
-          }
-        }.disabled(loading)
-      } else if item.kind == "mail" && item.meta?.complete != true {
-        Text("Only a preview is available. Open the original in Mail to reply.")
-          .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
-      }
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 10) { actions }
+      VStack(alignment: .leading, spacing: 10) { actions }
+    }.buttonStyle(.glass).controlSize(.large)
+    if item.kind == "mail", item.meta?.truncated == true, item.meta?.provider != nil {
+      Button(loading ? "Downloading…" : "Download full message") {
+        guard let c = m.connection else { return }
+        loading = true
+        problem = nil
+        Task {
+          defer { loading = false }
+          do {
+            let result: Item = try await c.mailbox(item.id + "/full")
+            guard c == m.connection else { return }
+            loaded = result
+            onUpdate?(result)
+          } catch { problem = error.localizedDescription }
+        }
+      }.disabled(loading)
+    } else if item.kind == "mail" && !unsent && item.meta?.complete != true {
+      Text("Only a preview is available. Open the original in Mail to reply.")
+        .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
     }
     if item.kind == "mail", item.meta?.provider != nil {
       MailControls(item: item, onUpdate: onUpdate)
@@ -631,7 +633,7 @@ struct ItemPage: View {
 
   @ViewBuilder private var actions: some View {
     Button("Ask about this") { m.ask(about: item) }
-    if item.kind == "mail", item.meta?.complete == true, item.meta?.outgoing != true {
+    if item.kind == "mail", !unsent, item.meta?.complete == true, item.meta?.outgoing != true {
       Button("Prepare a reply") {
         if m.temporary { leaveTemporary = true } else { m.ask(about: item, draft: true) }
       }
@@ -832,8 +834,11 @@ struct SettingsView: View {
 
   var body: some View {
     Form {
-      if m.connection != nil {
-        Section { NavigationLink("Assistant, memory & contacts") { PersonalSettings() } }
+      if let connection = m.connection {
+        Section("Bok") {
+          NavigationLink("Accounts & automation") { SetupPreferences(connection: connection) }
+          NavigationLink("Assistant, memory & contacts") { PersonalSettings() }
+        }
       }
       Section("Health") {
         NavigationLink {
@@ -953,7 +958,6 @@ struct SettingsView: View {
         key = ""
         changing = false
         m.sheet = nil
-        Task { await m.refresh() }
       }
       m.hasStudio = result.studio
       status = result

@@ -56,41 +56,29 @@ import XCTest
     XCTAssertTrue(app.keyboards.firstMatch.exists)
   }
 
-  func testDraftStaysOnHome() {
+  func testQuietHome() {
     let app = XCUIApplication()
     app.launch()
-    XCTAssertTrue(app.buttons["More suggestions"].waitForExistence(timeout: 8))
-    app.buttons["More suggestions"].tap()
-    let prompt = app.buttons["Suggestion ridge"]
-    XCTAssertTrue(prompt.waitForExistence(timeout: 3))
-    prompt.tap()
-    XCTAssertTrue(app.buttons["Send"].exists)
-    XCTAssertTrue(app.buttons["Temporary chat"].exists)
+    let quote = app.buttons["Daily quote"]
+    XCTAssertTrue(quote.waitForExistence(timeout: 8))
+    XCTAssertFalse(app.buttons["More suggestions"].exists)
+    XCTAssertFalse(app.buttons["Featured discovery"].exists)
+    quote.tap()
+    XCTAssertTrue(quote.exists)
     let field = app.descendants(matching: .any)["Composer"].firstMatch
-    XCTAssertTrue((field.value as? String)?.contains("ridge") == true)
-    app.buttons["Discard suggestion"].tap()
-    XCTAssertTrue(app.buttons["Suggestion tart"].waitForExistence(timeout: 3))
-    XCTAssertFalse(app.buttons["Send"].exists)
-    app.buttons["Collapse"].tap()
     field.tap()
     field.typeText("Keep this draft")
     app.buttons["Hide keyboard"].tap()
-    app.buttons["More suggestions"].tap()
-    app.buttons["Suggestion sound"].tap()
-    XCTAssertTrue(app.buttons["Discard suggestion"].waitForExistence(timeout: 3))
-    app.buttons["Temporary chat"].tap()
-    XCTAssertEqual(app.buttons["Temporary chat"].value as? String, "On")
-    app.buttons["Discard suggestion"].tap()
-    XCTAssertTrue(app.buttons["Suggestion tart"].waitForExistence(timeout: 3))
+    XCTAssertFalse(app.buttons["More suggestions"].exists)
     XCTAssertEqual(field.value as? String, "Keep this draft")
-    XCTAssertEqual(app.buttons["Temporary chat"].value as? String, "Off")
-    app.buttons["Temporary chat"].tap()
-    app.buttons["Suggestion tart"].tap()
-    app.buttons["Temporary chat"].tap()
-    app.buttons["Discard suggestion"].tap()
-    XCTAssertEqual(field.value as? String, "Keep this draft")
-    XCTAssertEqual(app.buttons["Temporary chat"].value as? String, "On")
   }
+
+  private func compose(_ text: String, in app: XCUIApplication) {
+    let field = app.descendants(matching: .any)["Composer"].firstMatch
+    field.tap()
+    field.typeText(text)
+  }
+
   func testComposeAndRestore() {
     let app = XCUIApplication()
     app.launch()
@@ -99,7 +87,7 @@ import XCTest
     XCTAssertFalse(app.buttons["Temporary chat"].exists)
     field.tap()
     XCTAssertTrue(app.buttons["Daily quote"].waitForExistence(timeout: 3))
-    XCTAssertTrue(app.buttons["More suggestions"].exists)
+    XCTAssertFalse(app.buttons["More suggestions"].exists)
     XCTAssertTrue(app.buttons["Temporary chat"].exists)
     XCTAssertTrue(app.buttons["Model"].waitForExistence(timeout: 3))
     field.typeText("## Edits\n- Trim the opening\n- Cut to the train\n- Fade\n- End")
@@ -400,14 +388,8 @@ import XCTest
     XCTAssertTrue(app.buttons["Inspect source"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.buttons["Daily quote"].exists)
     shot("Attached")
-    app.buttons["More suggestions"].tap()
-    app.buttons["Suggestion tart"].tap()
-    XCTAssertFalse(app.buttons["Inspect source"].exists)
-    app.buttons["Discard suggestion"].tap()
-    XCTAssertTrue(app.buttons["Inspect source"].waitForExistence(timeout: 4))
     app.buttons["Remove source"].tap()
     XCTAssertFalse(app.buttons["Inspect source"].exists)
-    app.buttons["Collapse"].tap()
     let field = app.descendants(matching: .any)["Composer"].firstMatch
     field.tap()
     field.typeText("How long is this class?")
@@ -428,14 +410,13 @@ import XCTest
     guard app.buttons["1 to review"].waitForExistence(timeout: 8) else {
       return XCTFail("Pair the separate example before this test")
     }
-    app.buttons["More suggestions"].tap()
     let title =
       "Chart a walk from the valley at 140 m to a ridge at 580 m, down to a pass at 410 m and up to the summit at 720 m."
-    app.buttons["Suggestion ridge"].tap()
+    compose(title, in: app)
     app.buttons["Send"].tap()
     XCTAssertTrue(app.buttons["Stop"].waitForExistence(timeout: 4))
     app.buttons["New chat"].tap()
-    XCTAssertTrue(app.buttons["More suggestions"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.buttons["Daily quote"].waitForExistence(timeout: 4))
     app.buttons["Menu"].tap()
     let recent = app.buttons[title].firstMatch
     guard recent.waitForExistence(timeout: 5) else { return XCTFail("Lost active conversation") }
@@ -465,16 +446,11 @@ import XCTest
     field.tap()
     field.typeText("Original unsent draft")
     app.buttons["Hide keyboard"].tap()
-    app.buttons["More suggestions"].tap()
-    app.buttons["Suggestion tart"].tap()
-    field.typeText(" Include mint.")
     app.buttons["Menu"].tap()
     recent.tap()
     XCTAssertTrue(app.buttons["Toggle table"].waitForExistence(timeout: 6))
     app.buttons["New chat"].tap()
-    XCTAssertTrue(app.buttons["Discard suggestion"].waitForExistence(timeout: 4))
-    XCTAssertTrue((field.value as? String)?.contains("Include mint") == true)
-    app.buttons["Discard suggestion"].tap()
+    XCTAssertTrue(field.waitForExistence(timeout: 4))
     XCTAssertEqual(field.value as? String, "Original unsent draft")
   }
 
@@ -488,7 +464,7 @@ import XCTest
       add(s)
     }
     app.launch()
-    guard app.buttons["More suggestions"].waitForExistence(timeout: 9) else {
+    guard app.buttons["Daily quote"].waitForExistence(timeout: 9) else {
       return XCTFail("Home unavailable")
     }
     let editor = app.descendants(matching: .any)["Composer"].firstMatch
@@ -545,11 +521,10 @@ import XCTest
       add(s)
     }
     app.launch()
-    guard app.buttons["More suggestions"].waitForExistence(timeout: 9) else {
+    guard app.buttons["Daily quote"].waitForExistence(timeout: 9) else {
       return XCTFail("Home unavailable")
     }
-    app.buttons["More suggestions"].tap()
-    app.buttons["Suggestion tart"].tap()
+    compose("Make a shopping list for a lemon tart.", in: app)
     app.buttons["Temporary chat"].tap()
     XCTAssertTrue(app.buttons["Hide keyboard"].waitForExistence(timeout: 4))
     shot("Composer")
@@ -616,14 +591,7 @@ import XCTest
     XCTAssertTrue(app.buttons["Copy"].firstMatch.waitForExistence(timeout: 8))
     XCTAssertTrue(app.descendants(matching: .any)["Sent question"].firstMatch.exists)
     app.buttons["New chat"].tap()
-    app.buttons["More suggestions"].tap()
-    app.buttons["Suggestion sound"].tap()
-    let s = XCTAttachment(screenshot: app.screenshot())
-    s.name = "Staged"
-    s.lifetime = .keepAlways
-    add(s)
-    app.buttons["Discard suggestion"].tap()
-    XCTAssertTrue(app.buttons["Suggestion ridge"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.buttons["Daily quote"].waitForExistence(timeout: 4))
   }
 
   // Opt-in. Creates one persistent fictional conversation on the paired server.
@@ -644,15 +612,6 @@ import XCTest
     XCTAssertTrue(app.buttons["Temporary chat"].waitForExistence(timeout: 3))
     XCTAssertTrue(app.buttons["Daily quote"].exists)
     shot("Focus")
-    app.buttons["More suggestions"].tap()
-    XCTAssertTrue(app.buttons["Suggestion sound"].waitForExistence(timeout: 3))
-    shot("Choices")
-    app.buttons["Suggestion sound"].tap()
-    XCTAssertTrue(app.buttons["Discard suggestion"].waitForExistence(timeout: 3))
-    shot("Try")
-    app.buttons["Discard suggestion"].tap()
-    app.buttons["Collapse"].tap()
-    field.tap()
     let title =
       "Test - Write four sentences about a lighthouse at dawn. Give the scene a title and let the last sound surprise me."
     field.typeText(title)
@@ -690,11 +649,8 @@ import XCTest
   func testLiveReply() throws {
     let app = XCUIApplication()
     app.launch()
-    XCTAssertTrue(app.buttons["More suggestions"].waitForExistence(timeout: 8))
-    app.buttons["More suggestions"].tap()
-    let prompt = app.buttons["Suggestion ridge"]
-    XCTAssertTrue(prompt.waitForExistence(timeout: 3))
-    prompt.tap()
+    XCTAssertTrue(app.buttons["Daily quote"].waitForExistence(timeout: 8))
+    compose("Chart a walk from valley to summit from 140 to 740 metres.", in: app)
     app.buttons["Temporary chat"].tap()
     XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 4))
     app.buttons["Send"].tap()

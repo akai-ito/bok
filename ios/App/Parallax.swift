@@ -7,27 +7,43 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     UNUserNotificationCenter.current().delegate = self
-    if UserDefaults.standard.bool(forKey:"updatesEnabled") {
-      application.registerForRemoteNotifications()
-    }
     return true
   }
-  func application(_ application:UIApplication,didRegisterForRemoteNotificationsWithDeviceToken data:Data){
-    guard UserDefaults.standard.bool(forKey:"updatesEnabled") else{return}
+  func application(
+    _ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken data: Data
+  ) {
+    guard let c = PushRegistration.activeConnection,
+      UserDefaults.standard.bool(forKey: "updatesEnabled")
+    else { return }
     PushRegistration.submit {
       do {
-        guard let c=try Connection.current() else {throw Failure("Connect to Bok to receive alerts.")}
-        guard let environment = Bundle.main.object(forInfoDictionaryKey:"BokPushEnvironment") as? String,
-          ["production","development"].contains(environment) else {throw Failure("Check push signing configuration.")}
-        let sandbox=environment == "development"
-        let body=try JSONSerialization.data(withJSONObject:["token": data.map {String(format:"%02x",$0)}.joined(),"sandbox":sandbox])
-        let _:PushState=try await c.fetch("push",method:"POST",json:body)
-        UserDefaults.standard.removeObject(forKey:"updatesError")
-      } catch { UserDefaults.standard.set("Server alert registration failed. Check your server and notification settings.",forKey:"updatesError") }
+        guard c == PushRegistration.activeConnection, c == (try Connection.current()) else {
+          return
+        }
+        guard
+          let environment = Bundle.main.object(forInfoDictionaryKey: "BokPushEnvironment")
+            as? String,
+          ["production", "development"].contains(environment)
+        else { throw Failure("Check push signing configuration.") }
+        let sandbox = environment == "development"
+        let body = try JSONSerialization.data(withJSONObject: [
+          "token": data.map { String(format: "%02x", $0) }.joined(), "sandbox": sandbox,
+        ])
+        let _: PushState = try await c.fetch("push", method: "POST", json: body)
+        UserDefaults.standard.removeObject(forKey: "updatesError")
+      } catch {
+        UserDefaults.standard.set(
+          "Server alert registration failed. Check your server and notification settings.",
+          forKey: "updatesError")
+      }
     }
   }
-  func application(_ application:UIApplication,didFailToRegisterForRemoteNotificationsWithError error:Error) {
-    UserDefaults.standard.set("Apple could not register this device for alerts.",forKey:"updatesError")
+  func application(
+    _ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error
+  ) {
+    guard PushRegistration.activeConnection != nil else { return }
+    UserDefaults.standard.set(
+      "Apple could not register this device for alerts.", forKey: "updatesError")
   }
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
@@ -36,10 +52,12 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
     if let draft = response.notification.request.content.userInfo["draft"] as? String {
       UserDefaults.standard.set(draft, forKey: "pendingDraft")
     }
-    if UserDefaults.standard.bool(forKey:"updatesEnabled"), response.notification.request.content.userInfo["bok_updates"] as? Bool == true {
-      UserDefaults.standard.set(true,forKey:"pendingUpdates")
+    if UserDefaults.standard.bool(forKey: "updatesEnabled"),
+      response.notification.request.content.userInfo["bok_updates"] as? Bool == true
+    {
+      UserDefaults.standard.set(true, forKey: "pendingUpdates")
     }
-    DispatchQueue.main.async {completionHandler()}
+    DispatchQueue.main.async { completionHandler() }
   }
 }
 @main struct Parallax: App {
@@ -48,10 +66,17 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
   @AppStorage("pendingDraft") private var pendingDraft = ""
   @AppStorage("pendingUpdates") private var pendingUpdates = false
   @State private var model = Session()
+  @State private var bootstrapped = false
   @Environment(\.scenePhase) private var phase
   var body: some Scene {
     WindowGroup {
-      Shell().environment(model).preferredColorScheme(.dark).tint(.white)
+      Group {
+        if bootstrapped {
+          BokLaunch { home }
+        } else {
+          Ink.canvas.ignoresSafeArea()
+        }
+      }.environment(model).preferredColorScheme(.dark).tint(.white)
         .task {
           #if DEBUG
             #if targetEnvironment(simulator)
@@ -75,50 +100,55 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
               } catch { model.warning = error.localizedDescription }
             }
           #endif
-          await model.refresh()
-        }
-        .task(id: model.connection) { await model.loadModels() }
-        .onChange(of: phase) { _, value in
-          if value == .active, Date().timeIntervalSince(model.lastRefresh) > 60 {
-            Task { await model.refresh() }
-          }
-        }
-        .task(id:pendingUpdates && model.connection != nil) {
-          if pendingUpdates,model.connection != nil {
-            await model.openUpdates()
-            pendingUpdates=false
-          }
-        }
-        .task(id: pendingDraft + (model.connection == nil ? "-disconnected" : "-connected")) {
-          let id = pendingDraft
-          guard !id.isEmpty else { return }
-          await model.review(id)
-          if !Task.isCancelled, model.connection != nil, pendingDraft == id { pendingDraft = "" }
-        }
-        .onChange(of: intentTarget, initial: true) { _, target in
-          if target == "drafts" { model.sheet = .draft }
-          if target == "training" {
-            model.trainingDate = .now
-            model.sheet = .workout
-          }
-          intentTarget = ""
-        }
-        .onOpenURL { url in
-          model.menu = false
-          model.composerFocused = false
-          switch url.host {
-          case "home": model.area = .home
-          case "line": model.sheet = .passage
-          case "training":
-            model.trainingDate = .now
-            model.sheet = .workout
-          case "drafts": model.sheet = .draft
-          case "plans":
-            model.sheet = .plans
-          default: break
-          }
+          bootstrapped = true
         }
     }
+  }
+
+  private var home: some View {
+    Shell()
+      .task { await model.refresh() }
+      .task(id: model.connection) { await model.loadModels() }
+      .onChange(of: phase) { _, value in
+        if value == .active, Date().timeIntervalSince(model.lastRefresh) > 60 {
+          Task { await model.refresh() }
+        }
+      }
+      .task(id: pendingUpdates && model.connection != nil) {
+        if pendingUpdates, model.connection != nil {
+          await model.openUpdates()
+          pendingUpdates = false
+        }
+      }
+      .task(id: pendingDraft + (model.connection == nil ? "-disconnected" : "-connected")) {
+        let id = pendingDraft
+        guard !id.isEmpty else { return }
+        await model.review(id)
+        if !Task.isCancelled, model.connection != nil, pendingDraft == id { pendingDraft = "" }
+      }
+      .onChange(of: intentTarget, initial: true) { _, target in
+        if target == "drafts" { model.sheet = .draft }
+        if target == "training" {
+          model.trainingDate = .now
+          model.sheet = .workout
+        }
+        intentTarget = ""
+      }
+      .onOpenURL { url in
+        model.menu = false
+        model.composerFocused = false
+        switch url.host {
+        case "home": model.area = .home
+        case "line": model.sheet = .passage
+        case "training":
+          model.trainingDate = .now
+          model.sheet = .workout
+        case "drafts": model.sheet = .draft
+        case "plans":
+          model.sheet = .plans
+        default: break
+        }
+      }
   }
 }
 struct Shell: View {

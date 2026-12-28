@@ -27,7 +27,9 @@ struct Welcome: View {
   @Environment(\.reducedMotion) private var reduce
   private var writing: Bool { m.input.contains { !$0.isWhitespace } }
   private var showingTitle: Bool { m.staged?.question == m.input }
-  private var open: Bool { m.showingSuggestions }
+  // Keep the deck and its interactions together while discovery is being redesigned.
+  private let showDeck = false
+  private var open: Bool { showDeck && m.showingSuggestions }
   private var feature: Item? { m.temporary ? nil : m.featured }
   var body: some View {
     GeometryReader { frame in
@@ -57,41 +59,47 @@ struct Welcome: View {
                 DailyPassage()
               }
             }
-            VStack(spacing: 9) {
-              if let item = feature {
-                Button {
-                  m.sheet = .finding
-                } label: {
-                  FindingPreview(item: item)
+            if m.connection == nil && !m.temporary && !m.composerFocused {
+              Button("Set up Bok") { m.sheet = .settings }
+                .buttonStyle(.glass).padding(.top, Measure.gutter)
+            }
+            if showDeck {
+              VStack(spacing: 9) {
+                if let item = feature {
+                  Button {
+                    m.sheet = .finding
+                  } label: {
+                    FindingPreview(item: item)
+                  }
+                  .matchedTransitionSource(id: Sheet.finding, in: hero)
+                  .accessibilityIdentifier("Featured discovery")
                 }
-                .matchedTransitionSource(id: Sheet.finding, in: hero)
-                .accessibilityIdentifier("Featured discovery")
+                ForEach(
+                  open ? Suggestion.ideas : (feature == nil ? Array(Suggestion.ideas.prefix(1)) : [])
+                ) { idea in
+                  suggestion(idea).transition(Rhythm.lift(reduce))
+                }
               }
-              ForEach(
-                open ? Suggestion.ideas : (feature == nil ? Array(Suggestion.ideas.prefix(1)) : [])
-              ) { idea in
-                suggestion(idea).transition(Rhythm.lift(reduce))
+              .background {
+                if !open {
+                  RoundedRectangle(cornerRadius: Measure.cardRadius, style: .continuous)
+                    .fill(Ink.underlay).overlay(
+                      RoundedRectangle(cornerRadius: Measure.cardRadius).stroke(
+                        Ink.border, lineWidth: 0.6)
+                    )
+                    .padding(.horizontal, 9).offset(y: 8)
+                }
               }
+              .padding(.top, open ? 0 : (compact ? 12 : 25))
+              .simultaneousGesture(
+                DragGesture(minimumDistance: 22).onEnded { v in
+                  guard abs(v.translation.height) > abs(v.translation.width) * 1.6 else { return }
+                  if !open && v.translation.height < -32 { reveal(true) }
+                  if open && v.translation.height > 42 { reveal(false) }
+                })
+              disclosure.padding(.top, compact ? 4 : 8)
             }
-            .background {
-              if !open {
-                RoundedRectangle(cornerRadius: Measure.cardRadius, style: .continuous)
-                  .fill(Ink.underlay).overlay(
-                    RoundedRectangle(cornerRadius: Measure.cardRadius).stroke(
-                      Ink.border, lineWidth: 0.6)
-                  )
-                  .padding(.horizontal, 9).offset(y: 8)
-              }
-            }
-            .padding(.top, open ? 0 : (compact ? 12 : 25))
-            .simultaneousGesture(
-              DragGesture(minimumDistance: 22).onEnded { v in
-                guard abs(v.translation.height) > abs(v.translation.width) * 1.6 else { return }
-                if !open && v.translation.height < -32 { reveal(true) }
-                if open && v.translation.height > 42 { reveal(false) }
-              })
-            disclosure.padding(.top, compact ? 4 : 8)
-          } else if !m.composerFocused && m.draftFor == nil {
+          } else if showDeck && !m.composerFocused && m.draftFor == nil {
             disclosure
           }
           Spacer(minLength: 12)

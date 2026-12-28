@@ -3,6 +3,23 @@ import SwiftUI
 import UserNotifications
 
 @MainActor enum PushRegistration {
+  static var activeConnection: Connection?
+
+  static func beginSetup() {
+    activeConnection = nil
+    UserDefaults.standard.set(false, forKey: "updatesEnabled")
+    for key in ["updatesError", "pendingUpdates", "pendingDraft", "mailRouting"] {
+      UserDefaults.standard.removeObject(forKey: key)
+    }
+  }
+
+  static func activate(_ connection: Connection) {
+    activeConnection = connection
+    if UserDefaults.standard.bool(forKey: "updatesEnabled") {
+      UIApplication.shared.registerForRemoteNotifications()
+    }
+  }
+
   private static var pending: Task<Void, Never>?
   private static var removing = false
   static func submit(_ operation: @escaping @MainActor () async -> Void) {
@@ -32,50 +49,23 @@ private struct Notes: Codable, Sendable, Equatable {
 }
 private struct Preferences: Decodable, Sendable {
   let memory: Notes
-  let shell: Bool
 }
 
 struct PersonalSettings: View {
   @Environment(Session.self) private var session
-  @AppStorage("updatesEnabled") private var enabled = false
-  @AppStorage("updatesError") private var pushError = ""
   @State private var notes = Notes()
   @State private var original: Notes?
-  @State private var shell = false
   @State private var busy = false
   @State private var problem: String?
-  @State private var localOff = false
   @State private var showContact = false
   @State private var name = ""
   var body: some View {
-    @Bindable var model = session
     Form {
-      Section {
-        Button(enabled ? "Turn off server alerts" : "Enable server alerts") {
-          Task { await alerts() }
-        }.disabled(busy)
-        if !pushError.isEmpty {
-          Text(pushError).foregroundStyle(Ink.warning)
-          if enabled {
-            Button("Turn off on this phone only", role: .destructive) { localOff = true }
-              .confirmationDialog(
-                "The server may keep its registration until Apple rejects it.",
-                isPresented: $localOff, titleVisibility: .visible
-              ) {
-                Button("Unregister on iPhone", role: .destructive) {
-                  UIApplication.shared.unregisterForRemoteNotifications()
-                  enabled = false
-                  pushError = ""
-                  UserDefaults.standard.removeObject(forKey: "pendingUpdates")
-                }
-              }
-          }
+      PushAlerts(showChat: true)
+      if let connection = session.connection {
+        Section {
+          NavigationLink("Memory pages") { MemoryPages(connection: connection) }
         }
-        Button("Open Assistant Updates") { Task { await session.openUpdates() } }
-      } header: {
-        Text("Assistant Updates")
-      } footer: {
-        Text("Alerts contain no message text. Tap one to open the updates chat.")
       }
       Section {
         TextField("Name to look up", text: $name)
@@ -95,26 +85,13 @@ struct PersonalSettings: View {
           TextField("How should your emails sound?", text: $notes.voice, axis: .vertical).lineLimit(
             3...10)
           Button("Save memory") { Task { await save() } }.disabled(notes == original || busy)
-          Button("Clear memory", role: .destructive) { notes = Notes() }.disabled(busy)
+          Button("Clear both fields", role: .destructive) { notes = Notes() }.disabled(busy)
         } header: {
           Text("Personal memory")
         } footer: {
           Text(
-            "Save to apply or clear. Your profile goes to the model for regular chats. Writing preferences go to mail drafts. These can include hosted requests. Temporary chats skip both."
+            "Save to apply or clear these fields. Bok uses your profile in regular chats and your writing preferences for drafts. This can include hosted requests."
           )
-        }
-        Section {
-          Toggle("Read-only shell for next question", isOn: $model.shellOnce)
-            .disabled(
-              !shell || model.mode != .codex || model.thread != nil || model.temporary
-                || model.attachment != nil)
-        } header: {
-          Text("Codex tools")
-        } footer: {
-          Text(
-            shell
-              ? "Use only with a new Codex chat. The model can read files accessible to the server account. No network or writes. Never attach private material."
-              : "Disabled on this server.")
         }
       }
       if let problem { Text(problem).foregroundStyle(Ink.warning) }
@@ -128,7 +105,6 @@ struct PersonalSettings: View {
         guard c == session.connection else { return }
         original = settings.memory
         notes = settings.memory
-        shell = settings.shell
       } catch { problem = error.localizedDescription }
     }
   }
@@ -145,12 +121,53 @@ struct PersonalSettings: View {
       }
     } catch { problem = error.localizedDescription }
   }
+}
+
+struct PushAlerts: View {
+  let showChat: Bool
+  @Environment(Session.self) private var session
+  @AppStorage("updatesEnabled") private var enabled = false
+  @AppStorage("updatesError") private var pushError = ""
+  @State private var busy = false
+  @State private var localOff = false
+
+  var body: some View {
+    Section {
+      Button(enabled ? "Turn off server alerts" : "Enable server alerts") {
+        Task { await alerts() }
+      }.disabled(busy)
+      if !pushError.isEmpty {
+        Text(pushError).foregroundStyle(Ink.warning)
+        if enabled {
+          Button("Turn off on this phone only", role: .destructive) { localOff = true }
+            .confirmationDialog(
+              "The server may keep its registration until Apple rejects it.",
+              isPresented: $localOff, titleVisibility: .visible
+            ) {
+              Button("Unregister on iPhone", role: .destructive) {
+                UIApplication.shared.unregisterForRemoteNotifications()
+                enabled = false
+                pushError = ""
+                UserDefaults.standard.removeObject(forKey: "pendingUpdates")
+              }
+            }
+        }
+      }
+      if showChat { Button("Open Assistant Updates") { Task { await session.openUpdates() } } }
+    } header: {
+      Text("Assistant Updates")
+    } footer: {
+      Text("Alerts contain no message text. Tap one to open the updates chat.")
+    }
+  }
   private func alerts() async {
     guard let c = session.connection else { return }
     busy = true
     defer { busy = false }
     do {
-      if enabled {
+      if enabled && !showChat {
+        enabled = false
+      } else if enabled {
         try await PushRegistration.remove {
           let _: PushState = try await c.fetch("push", method: "DELETE")
           enabled = false
@@ -167,7 +184,9 @@ struct PersonalSettings: View {
         }
         guard c == session.connection else { return }
         enabled = true
-        UIApplication.shared.registerForRemoteNotifications()
+        if c == PushRegistration.activeConnection {
+          UIApplication.shared.registerForRemoteNotifications()
+        }
       }
       pushError = ""
     } catch { pushError = error.localizedDescription }
