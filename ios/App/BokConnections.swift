@@ -3,8 +3,6 @@ import SwiftUI
 struct AccountSections: View {
   let setup: BokSetup
   let state: SetupState
-  @Environment(\.scenePhase) private var phase
-  private var pending: Bool { state.connections.contains { $0.waiting } && phase == .active }
 
   var body: some View {
     Section {
@@ -13,12 +11,6 @@ struct AccountSections: View {
       Text("Mail")
     } footer: {
       Text("Open iCloud to choose calendars and an address book.")
-    }
-    .task(id: pending) {
-      while pending && !Task.isCancelled {
-        do { try await Task.sleep(for: .seconds(2)) } catch { return }
-        await setup.request()
-      }
     }
     Section {
       accounts(messaging: true)
@@ -51,14 +43,16 @@ struct AccountSections: View {
             } else if account.connected {
               Text(account.account ?? "Connected").font(TypeStyle.caption).foregroundStyle(
                 Ink.secondary)
-            } else if account.stage != "idle" {
-              Text("Continue sign-in").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+            } else if account.waiting {
+              Text(account.progress).font(TypeStyle.caption).foregroundStyle(Ink.secondary)
             }
           }
           Spacer()
           if account.connected {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(Ink.success)
               .accessibilityLabel("Connected")
+          } else if account.waiting {
+            ProgressView().accessibilityHidden(true)
           }
         }.frame(minHeight: Measure.hit)
       }
@@ -80,7 +74,6 @@ struct AccountSections: View {
 struct ProviderSettings: View {
   let setup: BokSetup
   let id: String
-  @Environment(\.scenePhase) private var phase
   @Environment(\.dismiss) private var dismiss
   @State private var address = ""
   @State private var password = ""
@@ -92,10 +85,11 @@ struct ProviderSettings: View {
   @State private var copied = false
   private var account: SetupState.Account? { setup.state?.connections.first { $0.id == id } }
   private var route: String { "setup/" + id }
-  private var pending: Bool { account?.waiting == true && phase == .active }
   private var needsAPI: Bool { id == "telegram" && setup.state?.telegramRegistered == false }
-  private var number: String { phone.filter { $0.isNumber || $0 == "+" } }
+  private var number: String { phone.filter { !$0.isWhitespace && !"()-".contains($0) } }
+  private var validNumber: Bool { number.wholeMatch(of: /\+[1-9][0-9]{6,14}/) != nil }
   private var needsPassword: Bool { id == "icloud" || id == "gmail" }
+  private var emailAddress: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
 
   var body: some View {
     Form {
@@ -124,7 +118,7 @@ struct ProviderSettings: View {
               Text("iCloud Calendar")
             } footer: {
               Text(
-                "Use your everyday calendar for plans. Optionally give Bok a separate calendar for context you can hide."
+                "Use your everyday calendar for plans. Bok’s notes can go on a separate calendar you can hide. These choices save automatically."
               )
             }
             Section {
@@ -136,6 +130,7 @@ struct ProviderSettings: View {
             } header: {
               Text("iCloud Contacts")
             } footer: {
+              Text("Your address book choice saves automatically.")
               if state.complete {
                 Text(
                   "If you change your calendar or address book, allow updates again in Automation.")
@@ -150,7 +145,7 @@ struct ProviderSettings: View {
           challenge(account)
           Section {
             Button("Cancel sign-in", role: .destructive) {
-              Task { await setup.request(route, "DELETE") }
+              Task { await setup.request(route, "DELETE", params: ["cancel_only": "true"]) }
             }
           }
         } else if account.messaging {
@@ -176,12 +171,6 @@ struct ProviderSettings: View {
         "Bok stops syncing and removes its credentials and synced copies. Drafts, saves, memory, history and the originals remain. Revoke access separately with the provider."
       )
     }
-    .task(id: pending) {
-      while pending && !Task.isCancelled {
-        do { try await Task.sleep(for: .seconds(2)) } catch { return }
-        await setup.request()
-      }
-    }
     .onChange(of: account?.code) { copied = false }
   }
 
@@ -205,42 +194,66 @@ struct ProviderSettings: View {
   }
 
   private var email: some View {
-    Section {
-      TextField(id == "icloud" ? "Primary iCloud Mail address" : "Email address", text: $address)
-        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.emailAddress)
-        .textContentType(.username)
+    Group {
       if needsPassword {
-        SecureField("App password", text: $password).textContentType(.password)
-      }
-      Button(id == "outlook" ? "Continue with Microsoft" : "Connect account") {
-        var body = ["address": address.trimmingCharacters(in: .whitespacesAndNewlines)]
-        if needsPassword { body["password"] = password }
-        password = ""
-        Task { await setup.request(route + "/connect", "POST", body) }
-      }.disabled(address.isEmpty || (needsPassword && password.isEmpty))
-      if needsPassword,
-        let url = URL(
-          string: id == "icloud"
-            ? "https://account.apple.com/" : "https://myaccount.google.com/apppasswords")
-      {
-        Link(destination: url) {
-          Label("Create an app password", systemImage: "arrow.up.forward.square")
+        Section {
+          if id == "icloud" {
+            Text(
+              "Sign in to your Apple Account. Under Sign-In and Security, open App-Specific Passwords. Generate one for Bok and copy it here."
+            )
+          } else {
+            Text(
+              "Sign in to Google with two-step verification on. Enter Bok as the app name, create the password and copy it here."
+            )
+          }
+          if let url = URL(
+            string: id == "icloud"
+              ? "https://account.apple.com/" : "https://myaccount.google.com/apppasswords")
+          {
+            Link(destination: url) {
+              Label(
+                id == "icloud" ? "Open Apple Account" : "Create a Google app password",
+                systemImage: "arrow.up.forward.square")
+            }
+          }
+        } header: {
+          Text("Create a password just for Bok")
+        } footer: {
+          Text("You can revoke this password separately. Keep your usual account password private.")
         }
       }
-    } footer: {
-      switch id {
-      case "icloud":
-        Text(
-          "In your Apple Account, open Sign-In and Security → App-Specific Passwords. Create one for Bok and paste it here."
-        ).tint(Ink.accent)
-      case "gmail":
-        Text(
-          "Use a Google app password for Bok. Google requires two-step verification."
-        ).tint(Ink.accent)
-      default:
-        Text(
-          "Enable IMAP for your personal Outlook account. Microsoft will ask you to sign in with a one-time device code."
-        )
+      Section {
+        TextField(id == "icloud" ? "Primary iCloud Mail address" : "Email address", text: $address)
+          .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.emailAddress)
+          .textContentType(.emailAddress)
+        if needsPassword {
+          SecureField("App password", text: $password).textContentType(.password)
+        }
+        Button(id == "outlook" ? "Continue with Microsoft" : "Connect account") {
+          var body = ["address": emailAddress]
+          if needsPassword { body["password"] = password }
+          password = ""
+          Task { await setup.request(route + "/connect", "POST", body) }
+        }.disabled(
+          emailAddress.isEmpty
+            || (needsPassword && password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+      } header: {
+        Text(id == "outlook" ? "Personal Outlook account" : "Connect your mailbox")
+      } footer: {
+        switch id {
+        case "icloud":
+          Text(
+            "Enter your primary iCloud Mail address, usually ending in @icloud.com. You can add your custom domain address or other aliases after signing in."
+          )
+        case "gmail":
+          Text(
+            "Use the email address for the same Google account that created the app password."
+          )
+        default:
+          Text(
+            "Enable IMAP in Outlook so Bok can read mail. Next, you’ll get a one-time code to enter on Microsoft’s website."
+          )
+        }
       }
     }
   }
@@ -248,8 +261,16 @@ struct ProviderSettings: View {
   private var messaging: some View {
     Group {
       Section {
-        TextField("Phone number", text: $phone).keyboardType(.phonePad).textContentType(
-          .telephoneNumber)
+        TextField("Phone number", text: $phone, prompt: Text("+ country code and number"))
+          .keyboardType(.phonePad).textContentType(.telephoneNumber)
+        if !phone.isEmpty && !validNumber {
+          Text(
+            number.hasPrefix("+")
+              ? "Check the country code and number. Use 7 to 15 digits."
+              : "Start with + and your country code."
+          )
+          .font(TypeStyle.detail).foregroundStyle(Ink.warning)
+        }
         if needsAPI {
           TextField("API ID", text: $apiID).keyboardType(.numberPad)
           SecureField("API hash", text: $apiHash)
@@ -262,9 +283,11 @@ struct ProviderSettings: View {
           }
           apiHash = ""
           Task { await setup.request(route + "/connect", "POST", body) }
-        }.disabled(number.isEmpty || (needsAPI && (apiID.isEmpty || apiHash.isEmpty)))
+        }.disabled(!validNumber || (needsAPI && (apiID.isEmpty || apiHash.isEmpty)))
+      } header: {
+        Text("International phone number")
       } footer: {
-        Text("Include the country code, beginning with +.")
+        Text("Hold 0 to type +. For a UK mobile, replace the first 0 with +44.")
         if needsAPI {
           Text(
             "Use API development tools at [Telegram](https://my.telegram.org/) to register an app."
@@ -307,7 +330,9 @@ struct ProviderSettings: View {
         }
       } footer: {
         if id == "outlook" {
-          Text("Copy the code, open Microsoft and enter it there. Return here after signing in.")
+          Text(
+            "Copy the code, open Microsoft and enter it there, even if you’re already signed in. Approve access, then return to Bok."
+          )
         } else if account.qr != nil {
           Text("In WhatsApp, open Settings → Linked Devices → Link a Device and scan the code.")
         } else {
@@ -335,10 +360,26 @@ struct ProviderSettings: View {
           Task { await setup.request(route + "/confirm", "POST", ["password": value]) }
         }.disabled(password.isEmpty)
       }
-    default:
-      HStack {
-        ProgressView()
-        Text("Connecting…")
+    default: EmptyView()
+    }
+    if account.stage == "connecting" || account.stage == "link" {
+      Section {
+        HStack {
+          ProgressView().accessibilityHidden(true)
+          Text(account.progress)
+        }
+      } footer: {
+        if id == "whatsapp" {
+          Text(
+            "After linking, leave the device connected in WhatsApp. Setup can take a moment. You can continue with other accounts while Bok checks automatically."
+          )
+        } else if id == "outlook" {
+          Text(
+            "After approval, allow a few seconds for Microsoft to respond. Bok checks automatically, even if you go back to Connections."
+          )
+        } else {
+          Text("You can go back to Connections. Bok checks automatically.")
+        }
       }
     }
   }
@@ -370,6 +411,7 @@ private struct MailSettings: View {
       || entries(unsubscribe) != account.unsubscribeHosts
   }
   private var missing: Bool { folderKeys.contains { roles[$0, default: ""].isEmpty } }
+  private var duplicate: Bool { Set(roles.values).count != roles.count }
 
   var body: some View {
     Section {
@@ -389,34 +431,60 @@ private struct MailSettings: View {
     } footer: {
       if missing {
         Text("Choose all four folders before finishing setup.").foregroundStyle(Ink.warning)
+      } else if duplicate {
+        Text("Choose a different folder for each purpose.").foregroundStyle(Ink.warning)
+      } else {
+        Text(
+          "Bok uses these folders for sent mail, drafts, archiving and deleted mail. Keep the suggested choices if they look right."
+        )
       }
     }
-    Section("Drafts") {
+    Section {
       TextField("Aliases, separated by commas", text: $aliases, axis: .vertical)
         .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
       TextField("Signature", text: $signature, axis: .vertical).lineLimit(2...8)
-    }
-    Section {
-      TextField("Allowed hosts, separated by commas", text: $unsubscribe, axis: .vertical)
-        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
     } header: {
-      Text("One-click unsubscribe")
+      Text("Drafts · Optional")
     } footer: {
       Text(
-        "Only for signed mail with an HTTPS link on an exact host you list. Leave blank to keep this off."
+        "Aliases are other addresses you send from with this mailbox. A signature is the sign-off Bok adds to your drafts."
       )
     }
     Section {
-      Button("Save mailbox settings") {
-        Task {
-          await setup.request(
-            "setup/" + account.id, "PUT",
-            [
-              "aliases": entries(aliases), "signature": signature, "roles": roles,
-              "unsubscribe_hosts": entries(unsubscribe),
-            ])
-        }
-      }.disabled(!changed || missing)
+      TextField("Allowed domains, separated by commas", text: $unsubscribe, axis: .vertical)
+        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+    } header: {
+      Text("One-click unsubscribe · Optional")
+    } footer: {
+      Text(
+        "Leave blank to keep this off. With mailbox changes enabled, Bok may use a signed unsubscribe link only if its exact domain is listed here."
+      )
+    }
+    if changed {
+      Section {
+        Button("Save mailbox settings") {
+          Task {
+            guard
+              await setup.request(
+                "setup/" + account.id, "PUT",
+                [
+                  "aliases": entries(aliases), "signature": signature, "roles": roles,
+                  "unsubscribe_hosts": entries(unsubscribe),
+                ]),
+              let saved = setup.state?.connections.first(where: { $0.id == account.id })
+            else { return }
+            aliases = saved.aliases.joined(separator: ", ")
+            unsubscribe = saved.unsubscribeHosts.joined(separator: ", ")
+          }
+        }.disabled(missing || duplicate)
+      } footer: {
+        Text("Save mailbox changes before leaving this screen.")
+      }
+    } else if !missing {
+      Section {
+        Label("Mailbox settings saved", systemImage: "checkmark.circle")
+          .foregroundStyle(Ink.success)
+      }
     }
   }
 }

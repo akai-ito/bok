@@ -24,6 +24,14 @@ struct SetupState: Decodable, Sendable {
     }
     var messaging: Bool { ["whatsapp", "telegram"].contains(id) }
     var waiting: Bool { ["connecting", "link", "code", "password"].contains(stage) }
+    var progress: String {
+      switch stage {
+      case "link": id == "outlook" ? "Waiting for Microsoft" : "Waiting for WhatsApp"
+      case "code": "Enter your Telegram code"
+      case "password": "Enter your Telegram password"
+      default: messaging ? "Connecting to \(title)…" : "Checking your account…"
+      }
+    }
   }
   let complete, background, chatFull, backgroundFull: Bool
   let autoCalendar, autoExternal, autoContacts: Bool
@@ -46,7 +54,10 @@ struct SetupState: Decodable, Sendable {
 
   // A slow pairing poll must never replace a newer save or disconnect.
   @discardableResult
-  func request(_ path: String = "setup", _ method: String = "GET", _ values: [String: Any] = [:])
+  func request(
+    _ path: String = "setup", _ method: String = "GET", _ values: [String: Any] = [:],
+    params: [String: String] = [:]
+  )
     async -> Bool
   {
     guard !saving else { return false }
@@ -59,7 +70,7 @@ struct SetupState: Decodable, Sendable {
       let body =
         ["PUT", "POST"].contains(method) ? try JSONSerialization.data(withJSONObject: values) : nil
       let (data, response) = try await Connection.session.data(
-        for: connection.request(path, method, body))
+        for: connection.request(path, method, body, params: params))
       guard id == latest else { return false }
       if let http = response as? HTTPURLResponse, (400...499).contains(http.statusCode),
         let reason = try? JSONDecoder().decode([String: String].self, from: data)["detail"]
@@ -311,6 +322,7 @@ private struct SetupPage: View {
             } label: {
               ContinueLabel(setup.saving ? "Saving…" : "Start Bok")
             }
+            .disabled(setup.state?.connections.contains(where: \.waiting) == true)
           }
         }.padding(.horizontal, Measure.gutter).padding(.vertical, Measure.inset).background(
           Ink.canvas)
@@ -329,7 +341,27 @@ private struct SetupPage: View {
 
 extension View {
   func setupStatus(_ setup: BokSetup) -> some View {
-    disabled(setup.saving)
+    modifier(SetupStatus(setup: setup))
+  }
+}
+
+private struct SetupStatus: ViewModifier {
+  let setup: BokSetup
+  @Environment(\.scenePhase) private var phase
+  private var pending: Bool {
+    phase == .active && setup.problem == nil
+      && setup.state?.connections.contains(where: \.waiting) == true
+  }
+
+  func body(content: Content) -> some View {
+    content.disabled(setup.saving)
+      .task(id: pending) {
+        // Check immediately on returning from the provider, even on a different setup page.
+        while pending && !Task.isCancelled {
+          await setup.request()
+          do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        }
+      }
       .safeAreaInset(edge: .bottom) {
         if let error = setup.problem {
           HStack {
@@ -360,8 +392,13 @@ private struct LearningSections: View {
     } header: {
       Text("Connected accounts")
     } footer: {
-      Text(
-        "Bok can learn from older conversations after setup, even when background actions are off.")
+      if state.history == "none" {
+        Text("Bok skips learning from past activity. You can still import notebook pages below.")
+      } else {
+        Text(
+          "After setup, Bok studies excerpts from your connected accounts to learn your writing style and filing habits. Older mail stays where it is. Learning can run even when background actions are off."
+        )
+      }
     }
     NotebookSection(connection: setup.connection)
   }
@@ -460,6 +497,20 @@ private struct ActivationSections: View {
   }
 
   var body: some View {
+    let pending = state.connections.filter(\.waiting)
+    if !pending.isEmpty {
+      Section {
+        ForEach(pending) { account in
+          NavigationLink {
+            ProviderSettings(setup: setup, id: account.id)
+          } label: {
+            LabeledContent(account.title, value: account.progress)
+          }
+        }
+      } header: {
+        Text("Finish or cancel sign-in")
+      }
+    }
     Section {
       if state.chatFull || state.backgroundFull {
         Label(
@@ -472,7 +523,8 @@ private struct ActivationSections: View {
       if let error = state.workerError { Text(error).foregroundStyle(Ink.warning) }
     } footer: {
       Text(
-        "Turn this on to let Bok act on new activity. Connected accounts sync even when it’s off.")
+        "Bok can act on new mail and messages, including your replies. Connected accounts still sync when this is off."
+      )
     }
     if state.connections.contains(where: { $0.connected && !$0.messaging }) {
       Section {
@@ -512,6 +564,10 @@ private struct ActivationSections: View {
         }
       } header: {
         Text("iCloud changes")
+      } footer: {
+        Text(
+          "Existing bookings include personal events you created outside Bok. Invitations with other participants stay read-only."
+        )
       }
     }
     PushAlerts(showChat: state.complete)

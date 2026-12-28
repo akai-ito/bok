@@ -31,8 +31,10 @@ struct NotebookSection: View {
     } header: {
       Text("Notebook")
     } footer: {
-      if archive?.isEmpty == false {
-        Text("Import only what you want to keep. You can edit each page later.")
+      if let archive, !archive.isEmpty {
+        Text(
+          "Your Bok server has a private archive prepared for import. Choose what to copy into your notebook. Open My memory pages to read and edit saved notes."
+        )
       } else {
         Text("Review and edit the pages Bok keeps for context.")
       }
@@ -79,7 +81,7 @@ private struct MemoryImport: View {
           Button("Clear selection") { chosen.removeAll() }
         } footer: {
           Text(
-            "Review previews below. Import copies selected pages to Bok’s private notebook immediately. Existing pages stay as they are."
+            "These pages come from the private archive on your Bok server. Import copies the selected pages immediately. Existing notebook pages stay as they are."
           )
         }
         ForEach(pages.filter { $0.matches(query) }) { page in

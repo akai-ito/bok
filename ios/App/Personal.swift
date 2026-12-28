@@ -133,7 +133,7 @@ struct PushAlerts: View {
 
   var body: some View {
     Section {
-      Button(enabled ? "Turn off server alerts" : "Enable server alerts") {
+      Button(enabled ? "Turn off notifications" : "Enable notifications") {
         Task { await alerts() }
       }.disabled(busy)
       if !pushError.isEmpty {
@@ -157,7 +157,7 @@ struct PushAlerts: View {
     } header: {
       Text("Assistant Updates")
     } footer: {
-      Text("Alerts contain no message text. Tap one to open the updates chat.")
+      Text("Bok notifies this iPhone when there’s a new Assistant Update. Tap to open the chat. The notification keeps the details private.")
     }
   }
   private func alerts() async {
