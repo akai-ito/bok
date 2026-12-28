@@ -14,7 +14,7 @@ from fastapi.responses import Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from . import agent, conversations, discoveries, mail_routes, mailbox, personal, routing, setup
+from . import agent, conversations, discoveries, mail_routes, mailbox, personal, practice, routing, setup
 from . import memory as notebook
 from .answers import LIST_RULES, RULES, ChecklistOutput, Output, checklist_request
 from .engine import ModelError, available_models
@@ -81,6 +81,7 @@ def make_app(home, key, *, runner=routing.run):
         task.add_done_callback(background.discard)
 
     conversations.install(app, db)
+    practice.install(app, db, runner)
     mail_routes.install(app, home, db)
     personal.install(app, home, db)
     agent.install(app, home)
@@ -122,7 +123,7 @@ def make_app(home, key, *, runner=routing.run):
         if int(req.headers.get("content-length", "0")) > limit:
             return Response(status_code=413)
         if (
-            req.url.path.startswith(("/v1/mail/", "/v1/chat", "/v1/discoveries"))
+            req.url.path.startswith(("/v1/mail/", "/v1/chat", "/v1/discoveries", "/v1/practice"))
             and (home / "setup.json").exists()
             and not setup.load(home)["complete"]
         ):

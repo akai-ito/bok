@@ -85,6 +85,21 @@ The separate `in_reply_to` contains the original speaker and text. The `reply` I
 available only for an original in the same source and chat. With only a quoted excerpt,
 the original speaker is `unknown`.
 
+## Mot juste
+
+`POST /v1/practice` accepts either a short `thought` (3–400 characters after trimming) or
+a list of `sources` from questions, messages, mail and reading. Optional `avoid` excludes
+up to 50 known expressions. On demand, the server samples at most five excerpts from
+the local records of each selected source and asks Studio for one exercise. No web tools
+or downloads are involved. `source` names the selected input type. `card` contains a
+paraphrased thought, phrase, meaning, clue, two alternatives with their meanings, challenge
+and example. A null card means no suitable exercise was selected.
+
+`POST /v1/practice/check` sends the phrase, meaning, challenge and learner’s sentence
+to Studio and returns a boolean `fits` and a short `note`. Failures return 502. The server
+records only aggregate usage. The iPhone keeps the chosen cards and their next review
+dates locally and clears them on account change. Temporary chats are excluded.
+
 ## Discoveries in context
 
 When background work is enabled, the Studio can select public subjects from a new message

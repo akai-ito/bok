@@ -76,7 +76,7 @@ async def decision(request):
     )
 
 
-async def local(prompt, *, assistant=None):
+async def local(prompt, *, structured=False, assistant=None):
     payload = {
         "model": LOCAL,
         "messages": [
@@ -88,6 +88,9 @@ async def local(prompt, *, assistant=None):
         ],
         "stream": True,
     }
+    # Reduce variation when copying data into a structured answer.
+    if structured:
+        payload["options"] = {"temperature": 0.2}
     if assistant:
         payload["tools"] = [
             {"type": "function", "function": tool} for tool in assistant.catalog(studio=True)
@@ -161,7 +164,7 @@ def defaults(db):
     return {task: saved.get(task, DEFAULT_MODEL) for task in PURPOSES}
 
 
-async def run(mode, query, prompt, *, model, search, effort=None, assistant=None):
+async def run(mode, query, prompt, *, model, search, effort=None, structured=False, assistant=None):
     if mode in ("auto", "studio") and not STUDIO:
         raise ModelError("Configure the Studio endpoint first.")
     if mode == "auto":
@@ -190,7 +193,7 @@ async def run(mode, query, prompt, *, model, search, effort=None, assistant=None
         }
     label = mode
     generator = (
-        local(prompt, **({"assistant": assistant} if assistant else {}))
+        local(prompt, structured=structured, **({"assistant": assistant} if assistant else {}))
         if label == "studio"
         else codex(
             prompt,

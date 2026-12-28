@@ -137,7 +137,6 @@ struct Destination: View {
           }
         case .passage:
           ScrollView { DailyPassage().padding(Measure.gutter) }.frame(maxWidth: .infinity)
-        case .words: Practice()
         default: IndexPage(page: page)
         }
       }.background(Ink.canvas).navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)
@@ -1123,37 +1122,6 @@ struct SettingsView: View {
     } catch {
       if !Task.isCancelled { problem = error.localizedDescription }
     }
-  }
-}
-
-struct Practice: View {
-  @Environment(\.reducedMotion) private var reduce
-  private var practice = PracticeWords()
-  @State private var term = ""
-  var body: some View {
-    VStack(spacing: 32) {
-      Spacer()
-      if let word = practice.current {
-        Text(word).font(.largeTitle.weight(.medium)).contentTransition(
-          reduce ? .identity : .opacity)
-        Text("Use it in a sentence.").foregroundStyle(.secondary)
-        if practice.words.count > 1 {
-          Button("Next word") { practice.next() }.buttonStyle(.glass)
-            .sensoryFeedback(Feedback.selection, trigger: word)
-        }
-      } else {
-        Text("Which word keeps slipping away?").font(.title2)
-      }
-      Spacer()
-      HStack {
-        TextField("Add a word", text: $term)
-        Button("Add") {
-          let word = term.trimmingCharacters(in: .whitespacesAndNewlines)
-          practice.add(word)
-          term = ""
-        }.disabled(term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-      }.padding().glass()
-    }.multilineTextAlignment(.center).padding(22)
   }
 }
 

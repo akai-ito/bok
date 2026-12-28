@@ -46,7 +46,7 @@ enum Area: String, CaseIterable, Identifiable {
 }
 enum Sheet: String, Identifiable {
   case chats, passage, finding, settings, usage, search, saved, mail, message, draft, train, attach,
-    workout, words, plans
+    workout, plans
   var id: String { rawValue }
   var title: String {
     switch self {
@@ -60,7 +60,6 @@ enum Sheet: String, Identifiable {
     case .train: "Discoveries"
     case .attach: "Attach"
     case .workout: "Log training"
-    case .words: "Word practice"
     default: rawValue.capitalized
     }
   }
@@ -291,6 +290,7 @@ struct Exchange: Identifiable {
   var checks: [UUID: Set<Int>] = [:]
   func resetAccount() {
     notebookLinks.clear()
+    UserDefaults.standard.removeObject(forKey: "motJuste")
     visibleChat = nil
     chatActivity = ChatActivity()
     TodayReading.shared.clear()

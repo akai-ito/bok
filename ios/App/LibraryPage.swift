@@ -8,6 +8,7 @@ enum LibrarySection: String, Hashable {
   case notebook = "Notebook"
   case saved = "Saved"
   case drafts = "Drafts"
+  case practice = "Mot juste"
 
   @MainActor @ViewBuilder func page(for session: Session) -> some View {
     switch self {
@@ -18,6 +19,7 @@ enum LibrarySection: String, Hashable {
       if let connection = session.connection { MemoryPages(connection: connection) }
       else { ContentUnavailableView("Connect to open Notebook", systemImage: "wifi.slash") }
     case .saved: IndexPage(page: .saved)
+    case .practice: MotJuste()
     case .drafts: IndexPage(page: .draft)
     }
   }
@@ -46,6 +48,19 @@ struct LibraryPage: View {
           if !m.drafts.isEmpty { drafts }
         }
         saved
+        Button { section = .practice } label: {
+          HStack(spacing: Measure.inset) {
+            Image(systemName: "text.quote").font(.title3).foregroundStyle(Ink.Data.water)
+            VStack(alignment: .leading, spacing: Measure.tight) {
+              Text("Mot juste").font(.system(.title3, design: .serif))
+              Text("A minute with words").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+            }
+            Spacer()
+            arrow
+          }.padding(Measure.content).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Ink.Data.water.opacity(0.10), in: .rect(cornerRadius: Measure.cardRadius))
+            .contentShape(Rectangle())
+        }.accessibilityLabel("Mot juste")
         diagnostics
       }
       .padding(.horizontal, Measure.gutter).padding(.top, 76).padding(.bottom, Measure.gutter)
@@ -246,29 +261,5 @@ struct LibraryPage: View {
     let result = await counts
     guard !Task.isCancelled, request == id, m.connection == connection else { return }
     unreadChats = result?["chats"] ?? 0
-  }
-}
-
-struct PracticeWords: DynamicProperty {
-  @AppStorage("practice") private var terms = ""
-  @AppStorage("practiceIndex") private var index = 0
-  @Environment(\.reducedMotion) private var reduce
-  var words: [String] { terms.split(separator: "\n").map(String.init) }
-  var current: String? { words.isEmpty ? nil : words[index % words.count] }
-
-  func next() {
-    guard words.count > 1 else { return }
-    withAnimation(Rhythm.tap(reduce)) { index = (index + 1) % words.count }
-  }
-
-  func add(_ word: String) {
-    if let existing = words.firstIndex(where: {
-      $0.localizedCaseInsensitiveCompare(word) == .orderedSame
-    }) {
-      index = existing
-    } else {
-      index = words.count
-      terms += word + "\n"
-    }
   }
 }
