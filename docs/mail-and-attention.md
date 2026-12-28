@@ -68,8 +68,8 @@ If verification fails, inspect Drafts before retrying. A changed mailbox copy is
 mail item or a burst of messages starts a reasoning turn. The model can read additional sources,
 make multiple tool calls, inspect results and stop. Changes take effect when each tool succeeds.
 The worker records the exchange, model, calls, outcome and optional shadow result. It does not
-replay an interrupted write. A useful response becomes an Assistant Updates entry. APNs alerts
-contain a generic notification and open this thread. A quiet response produces no push.
+replay an interrupted write. A useful response becomes an Assistant Updates entry. An alert
+opens this thread and can include a file count. A quiet response produces no push.
 
 - Chat starts with recent turns and selected records. A temporary chat has no notebook or
   automatic personal tools. Its explicitly selected context still goes to the selected model.

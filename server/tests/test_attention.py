@@ -203,7 +203,7 @@ async def test_mail_topic_is_current_private_and_original_is_not_a_model_excerpt
     assert "Show replies in full." not in str(logs(db))
     update = db.history(db.recent_chats(1)[0]["id"])[0]["answer"]
     assert update == f"````email\nCurrent subject\n{original}\n````\n\nSeparate explanation."
-    notify.assert_called_once_with(db)
+    notify.assert_called_once_with(db, result={"status": "complete", "update": True, "files": []})
 
 
 @pytest.mark.parametrize("incomplete", [None, {"meta": {"complete": True, "truncated": True}}])

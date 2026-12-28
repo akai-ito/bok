@@ -157,7 +157,7 @@ struct PushAlerts: View {
     } header: {
       Text("Assistant Updates")
     } footer: {
-      Text("Bok notifies this iPhone when there’s a new Assistant Update. Tap to open the chat. The notification keeps the details private.")
+      Text("Get alerts for completed answers and Assistant Updates. Alerts can show timing, answer format and counts of sources or files. Chat names and text stay private. Tap to open the chat.")
     }
   }
   private func alerts() async {

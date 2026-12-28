@@ -106,7 +106,45 @@ def install(app, home, db):
         }
 
 
-def notify(db, thread=None):
+def alert_body(thread, result):
+    """Only fixed labels and numeric summaries may leave the server in an alert."""
+    summary = "Your answer is ready" if thread else "New assistant update"
+    if not result or result.get("status") != "complete":
+        return summary
+    details = []
+    if thread:
+        elapsed = result.get("elapsed")
+        if type(elapsed) in (int, float) and 0 <= elapsed < 86400:
+            minutes, seconds = divmod(round(elapsed), 60)
+            duration = f"{minutes}m" if minutes else ""
+            if seconds:
+                duration = f"{duration} {seconds}s".strip()
+            summary = "Answered in " + (duration or "under a second")
+        panel = result.get("panel")
+        if panel:
+            names = {
+                "Checklist": "Checklist",
+                "Chart": "Chart",
+                "VegaChart": "Chart",
+                "Timeline": "Timeline",
+                "Comparison": "Comparison",
+            }
+            for node in panel.get("createSurface", {}).get("components", []):
+                label = names.get(node.get("component"))
+                if label and label not in details:
+                    details.append(label)
+                if len(details) == 2:
+                    break
+        links = result.get("citations")
+        if isinstance(links, list) and links:
+            details.append("1 source" if len(links) == 1 else f"{len(links)} sources")
+    files = result.get("files")
+    if isinstance(files, (list, tuple)) and files:
+        details.append("1 file" if len(files) == 1 else f"{len(files)} files")
+    return " · ".join([summary, *details])
+
+
+def notify(db, thread=None, *, result=None):
     with db.db() as c:
         rec = c.execute("SELECT value FROM preferences WHERE key='personal.push'").fetchone()
     if not rec:
@@ -122,7 +160,7 @@ def notify(db, thread=None):
             headers={"kid": cfg["key_id"]},
         )
         with httpx.Client(http2=True, timeout=8, trust_env=False) as client:
-            result = client.post(
+            response = client.post(
                 "https://" + host + "/3/device/" + device["token"],
                 headers={
                     "authorization": "bearer " + auth,
@@ -134,19 +172,19 @@ def notify(db, thread=None):
                     "aps": {
                         "alert": {
                             "title": "Bok",
-                            "body": "Your answer is ready" if thread else "New assistant update",
+                            "body": alert_body(thread, result),
                         }
                     },
                     **({"bok_thread": thread} if thread else {"bok_updates": True}),
                 },
             )
-        if result.status_code == 410:
+        if response.status_code == 410:
             with db.db() as c:
                 c.execute(
                     "DELETE FROM preferences WHERE key='personal.push' AND value=?", (rec[0],)
                 )
-        if result.status_code != 200:
-            db.stopped("Push", "Apple response " + str(result.status_code))
+        if response.status_code != 200:
+            db.stopped("Push", "Apple response " + str(response.status_code))
             return
         db.status("Push", 1, "Accepted by Apple")
     except Exception as e:  # noqa: BLE001 - delivery is independent of the committed update

@@ -61,6 +61,12 @@ Use `kind=attach` for a source picker. Ineligible records are excluded before pa
 attachment or global search omits future events. Type a query to include future plans. The model
 boundary independently checks every selected record and its provenance.
 
+WhatsApp and Telegram searches exclude quoted reply text from matching. In model tools
+and attachments, `speaker` identifies the sender of `body` and `title` names the conversation.
+The separate `in_reply_to` contains the original speaker and text. The `reply` ID is
+available only for an original in the same source and chat. With only a quoted excerpt,
+the original speaker is `unknown`.
+
 ## Discoveries in context
 
 When background work is enabled, the Studio can select public subjects from a new message
@@ -77,6 +83,15 @@ Dismissed findings stay hidden. Automatic findings never trigger alerts or featu
 On iPhone, **Remind me** in a discovery schedules one local notification only after Schedule
 is tapped. The device stores the record ID and chosen time. Tapping the notification reopens
 the record. Rescheduling replaces it, and dismissal cancels it. No calendar entry is created.
+
+## Notifications
+
+After registration, a completed regular chat can send an APNs alert with `bok_thread`
+set to its UUID. Assistant Updates use `bok_updates: true` instead. Tapping opens that
+destination. An answer alert can include elapsed time, fixed labels for answer formats,
+and counts of cited sources and files. An update alert can include a file count.
+Neither payload contains chat titles, excerpts, filenames, links, or tool arguments.
+Temporary chats, draft generation and quiet updates do not trigger these alerts.
 
 ## Streaming
 

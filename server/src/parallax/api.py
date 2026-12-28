@@ -73,6 +73,13 @@ def make_app(home, key, *, runner=routing.run):
     db = Store(home)
     db.recover()
     app.state.store = db
+    background = set()
+
+    def schedule(coro):
+        task = asyncio.create_task(coro)
+        background.add(task)
+        task.add_done_callback(background.discard)
+
     mail_routes.install(app, home, db)
     personal.install(app, home, db)
     agent.install(app, home)
@@ -493,6 +500,11 @@ def make_app(home, key, *, runner=routing.run):
                 raise HTTPException(422, "Open the original. Incomplete emails cannot be drafted.")
             if ref == chat.draft_for and item["kind"] != "mail":
                 raise HTTPException(422)
+            if assistant and item["kind"] == "message":
+                from . import tools
+
+                docs.append(await asyncio.to_thread(tools.message_document, db, item))
+                continue
             doc = {
                 k: item[k][: 120000 if chat.draft_for else 12000]
                 for k in ("id", "title", "body", "date", "source")
@@ -507,21 +519,12 @@ def make_app(home, key, *, runner=routing.run):
                             "speaker",
                             "outgoing",
                             "isDraft",
-                            "reply",
-                            "quote",
                             "discovery",
                             "link",
                         )
                         if k in item["meta"]
                     }
                 )
-            if assistant and item["kind"] == "message":
-                from . import tools
-
-                history = await asyncio.to_thread(tools.chat_thread, db, item, 0)
-                doc["earlier"] = [
-                    tools.brief(entry, 500) for entry in history if entry["id"] != ref
-                ]
             docs.append(doc)
         task = chat.question
         if chat.draft_for:
@@ -636,6 +639,8 @@ def make_app(home, key, *, runner=routing.run):
                         )
                         result["draft"] = draft["id"]
                     db.finish(turn, out.text, result | {"binding": binding}, draft)
+                    if assistant and not draft and runner is routing.run:
+                        schedule(asyncio.to_thread(personal.notify, db, thread, result=result))
                 outcome = "success"
                 yield {"type": "done", **result}
             except Exception as e:  # noqa: BLE001 - redact provider errors at the transport boundary

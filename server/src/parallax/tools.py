@@ -115,11 +115,11 @@ class Contact(Args):
 SPECS = {
     "search_sources": (
         Search,
-        "Search all sources in parallel including live mail (sent and received), calendar, contacts, synced WhatsApp and Telegram, notebook memory, past Bok chats, saves and discoveries. Narrow with source, a single name or list (e.g. [\"memory\",\"calendar\"] in one call). Do not mix all with named sources. Use simple literal text or empty query. Optional YYYY-MM-DD start inclusive, end exclusive. Memory dates are edits. Default calendar window -90 to +366 days. Use returned ids and check errors and sync freshness. For another page use exactly next_offset. Stop at null. Messaging matches text, chat, sender, quote and media type. Try image for photos. History can be partial.",
+        'Search all sources in parallel including live mail (sent and received), calendar, contacts, synced WhatsApp and Telegram, notebook memory, past Bok chats, saves and discoveries. Narrow with source, a single name or list (e.g. ["memory","calendar"] in one call). Do not mix all with named sources. Use simple literal text or empty query. Optional YYYY-MM-DD start inclusive, end exclusive. Memory dates are edits. Default calendar window -90 to +366 days. Use returned ids and check errors and sync freshness. For another page use exactly next_offset. Stop at null. Messaging matches body, chat, sender and media type. Quoted replies are context only. Try image for photos. History can be partial.',
     ),
     "open_item": (
         Open,
-        "Open a result or trigger id. thread=true follows actual email headers or nearby chat messages. part exports an original mail attachment to the workspace, or 0 for a contact photo. offset pages body characters or thread items. Opening one message with media also checks other chats for matching files or similar photos.",
+        "Open a result or trigger id. thread=true follows actual email headers or earlier chat messages. For messages, speaker wrote body. The nested in_reply_to has its own speaker. part exports an original mail attachment to the workspace, or 0 for a contact photo. offset pages body characters or thread items. Opening one message with media also checks other chats for matching files or similar photos.",
     ),
     "mailbox_info": (Info, "List live folders, addresses, aliases and change access."),
     "change_mail": (
@@ -304,7 +304,6 @@ def messages(db, service, query, start, end, count):
             coalesce(json_extract(meta,'$.conversation_phone'),'') || ' ' ||
             coalesce(json_extract(meta,'$.conversation_username'),'') || ' ' ||
             coalesce(json_extract(meta,'$.contact_name'),'') || ' ' ||
-            coalesce(json_extract(meta,'$.quote'),'') || ' ' ||
             coalesce(json_extract(meta,'$.media.mime'),''))""")
     if start:
         filters.append("date>=?")
@@ -432,7 +431,38 @@ def page(rows, limit, offset, query):
     return rows[offset : offset + limit]
 
 
-def brief(row, chars=320, offset=0):
+def reply_parents(db, rows):
+    """Resolve only the replies on this page, with one indexed lookup per distinct id."""
+    keys = {r["meta"]["reply"] for r in rows if r["kind"] == "message" and r["meta"].get("reply")}
+    if not keys:
+        return {}
+    with db.db() as conn:
+        return {
+            r["id"]: db.unpack(r)
+            for r in conn.execute(
+                "SELECT * FROM records WHERE kind='message' AND id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(keys)),),
+            )
+        }
+
+
+def same_conversation(row, parent):
+    return (
+        parent is not None
+        and parent["kind"] == "message"
+        and parent["source"] == row["source"]
+        and bool(row["meta"].get("chat"))
+        and parent["meta"].get("chat") == row["meta"]["chat"]
+    )
+
+
+def speaker(meta):
+    return (
+        "me" if meta.get("outgoing") or meta.get("self_chat") else meta.get("speaker") or "unknown"
+    )
+
+
+def brief(row, chars=320, offset=0, *, parents=None):
     meta = row["meta"]
     public = (
         "provider",
@@ -454,8 +484,6 @@ def brief(row, chars=320, offset=0):
         "people",
         "invitation",
         "recurrence",
-        "reply",
-        "quote",
         "speaker",
         "sender_phone",
         "conversation_phone",
@@ -472,7 +500,16 @@ def brief(row, chars=320, offset=0):
     result = {k: row[k] for k in ("id", "kind", "title", "source", "date")}
     result.update({k: meta[k] for k in public if meta.get(k) is not None})
     if row["kind"] == "message":
-        result["speaker"] = "me" if meta.get("outgoing") else meta.get("speaker") or "unknown"
+        result["speaker"] = speaker(meta)
+        parent = (parents or {}).get(meta.get("reply"))
+        if same_conversation(row, parent):
+            result["reply"] = parent["id"]
+            result["in_reply_to"] = {
+                "speaker": speaker(parent["meta"]),
+                "text": parent["body"][: min(chars, 4000)],
+            }
+        elif quote := meta.get("quote"):
+            result["in_reply_to"] = {"speaker": "unknown", "text": quote[: min(chars, 4000)]}
         if meta.get("media"):
             result["media"] = {
                 k: v for k, v in meta["media"].items() if k not in ("sha256", "visual")
@@ -544,8 +581,9 @@ def search(
     )
     items = page(rows, limit, offset, query)
     remember(db, items)
+    parents = reply_parents(db, items)
     return {
-        "items": [brief(row) for row in items],
+        "items": [brief(row, parents=parents) for row in items],
         "next_offset": offset + limit if len(rows) > offset + limit else None,
         "errors": errors + warnings,
         "sync": sync,
@@ -745,14 +783,19 @@ def chat_thread(db, row, offset):
     history.reverse()
     if not offset and meta.get("reply") and not any(r["id"] == meta["reply"] for r in history):
         parent = db.get(meta["reply"])
-        if (
-            parent
-            and parent["kind"] == "message"
-            and parent["source"] == row["source"]
-            and parent["meta"].get("chat") == meta["chat"]
-        ):
+        if same_conversation(row, parent):
             history.insert(0, parent)
     return history
+
+
+def message_document(db, row):
+    history = chat_thread(db, row, 0)
+    parents = reply_parents(db, [row, *history])
+    doc = brief(row, 12000, parents=parents)
+    doc["earlier"] = [
+        brief(entry, 500, parents=parents) for entry in history if entry["id"] != row["id"]
+    ]
+    return doc
 
 
 def media_matches(db, row):
@@ -779,11 +822,13 @@ def media_matches(db, row):
                 label = "Possible visual match, verify both originals"
             else:
                 continue
-            hits.append({"match": label, **brief(other)})
-    hits.sort(key=lambda x: x["match"] != "Same file")
+            hits.append((label, other))
+    hits.sort(key=lambda hit: hit[0] != "Same file")
+    hits = hits[:10]
+    parents = reply_parents(db, [row for _, row in hits])
     return {
         "status": "Only fingerprinted attachments compared. Sender may have forwarded it.",
-        "items": hits[:10],
+        "items": [{"match": label, **brief(hit, parents=parents)} for label, hit in hits],
     }
 
 
@@ -823,8 +868,9 @@ def open_item(home, db, id, thread=False, part=None, offset=0):
             remember(db, rows)
         else:
             raise MailError("Only messages and mail have threads.")
+        parents = reply_parents(db, rows)
         return {
-            "items": [brief(r, 1200) for r in rows],
+            "items": [brief(r, 1200, parents=parents) for r in rows],
             "next_offset": offset + 20 if len(rows) >= 20 else None,
         }
     if part is not None:
@@ -838,7 +884,7 @@ def open_item(home, db, id, thread=False, part=None, offset=0):
                 return tools_contacts.read_card(home, client, cfg, ref, photo=True)
         raise MailError("Choose a listed attachment.")
     row = fetch(home, ref, full=True)
-    result = brief(row, 16000, offset)
+    result = brief(row, 16000, offset, parents=reply_parents(db, [row]))
     if row["kind"] == "message" and row["meta"].get("media"):
         result["media_matches"] = media_matches(db, row)
     if row["kind"] == "contact":

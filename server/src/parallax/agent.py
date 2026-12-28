@@ -101,6 +101,11 @@ Use search_sources across sources to discover context. If the right sources are 
 narrow by source from the start. All-source searches query every live mailbox and can take
 tens of seconds. Once you have evidence for a decision, move on.
 Use short literal searches, then open relevant threads. Past Bok answers are clues, not proof.
+Before inferring someone's interests, open the exchange with thread=true and follow the
+original reply id or earlier pages when needed. Check who actually spoke. The chat title
+identifies the conversation. Only body belongs to speaker. A quote under in_reply_to,
+another participant's hobby, or a brief acknowledgment is insufficient evidence. Look for
+the person's own words and cite those. If attribution is unclear, say so.
 When citing a private message, use [short source label](bok-item:ID) with its exact returned
 message id so the owner can jump to that message. Do not guess ids, use a phone number
 as the destination, or include private links in drafts or external text.

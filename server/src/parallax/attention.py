@@ -98,9 +98,10 @@ def post_update(db, body, files=(), *, push=True):
         tid = conn.execute("SELECT value FROM preferences WHERE key='updates.thread'").fetchone()[0]
     turn = str(uuid4())
     db.begin(turn, tid, "Assistant Updates")
-    db.finish(turn, body, {"status": "complete", "update": True, "files": files})
+    result = {"status": "complete", "update": True, "files": files}
+    db.finish(turn, body, result)
     if push:
-        personal.notify(db)
+        personal.notify(db, result=result)
 
 
 INSTRUCTIONS = """
@@ -193,27 +194,15 @@ def claim(db):
     return jobs
 
 
-def excerpt(db, row, limit):
-    meta = row["meta"]
-    result = tools.brief(row, limit)
-    result["speaker"] = (
-        "me" if meta.get("outgoing") else meta.get("speaker") or meta.get("sender") or "unknown"
-    )
-    if parent := meta.get("reply"):
-        quoted = db.get(parent)
-        if (
-            quoted
-            and quoted["source"] == row["source"]
-            and meta.get("chat") == quoted["meta"].get("chat")
-        ):
-            result["in_reply_to"] = {
-                "speaker": "me"
-                if quoted["meta"].get("outgoing")
-                else quoted["meta"].get("speaker") or "unknown",
-                "text": quoted["body"][:4000],
-            }
-        elif meta.get("quote"):
-            result["in_reply_to"] = {"text": meta["quote"][:4000]}
+def excerpt(db, row, limit, parents=None):
+    if parents is None:
+        parents = tools.reply_parents(db, [row])
+    result = tools.brief(row, limit, parents=parents)
+    if row["kind"] != "message":
+        meta = row["meta"]
+        result["speaker"] = (
+            "me" if meta.get("outgoing") else meta.get("speaker") or meta.get("sender") or "unknown"
+        )
     return result
 
 
@@ -251,11 +240,12 @@ def context(home, db, rows, zone):
                 (first["source"], meta["chat"], first["date"], first["id"]),
             ).fetchall()
         earlier = [db.unpack(r) for r in reversed(recent)]
+    parents = tools.reply_parents(db, [*earlier, *rows])
     return {
         "timezone": str(zone),
         **info,
-        "earlier": [excerpt(db, r, 36000 // max(1, len(earlier))) for r in earlier],
-        "new": [excerpt(db, r, 40000 // len(rows)) for r in rows],
+        "earlier": [excerpt(db, r, 36000 // max(1, len(earlier)), parents) for r in earlier],
+        "new": [excerpt(db, r, 40000 // len(rows), parents) for r in rows],
     }, original
 
 

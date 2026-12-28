@@ -3,15 +3,17 @@
 import asyncio
 import hashlib
 import io
+import json
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 
 import pytest
+from fastapi.testclient import TestClient
 from neonize.proto import Neonize_pb2 as wa
 from PIL import Image
 
-from parallax import setup_workers, sources, tools
+from parallax import api, attention, setup, setup_workers, sources, tools
 from parallax.store import Store
 
 GROUP = "team@g.us"
@@ -61,11 +63,13 @@ def test_owner_direct_group_and_unknown_sender_are_distinct(tmp_path):
     assert mine["meta"]["self_chat"] and mine["meta"]["speaker"] == "me"
     assert mine["title"] == "Message yourself"
     db.status("WhatsApp", 5, "Receiving")
-    result = tools.search(tmp_path, db, "ANDRÉ hiking lake", source="whatsapp")
+    assert not tools.search(tmp_path, db, "ANDRÉ hiking lake", source="whatsapp")["items"]
+    result = tools.search(tmp_path, db, "ANDRÉ hiking", source="whatsapp")
     assert result["sync"]["whatsapp"]["history_available"]["messages"] == 5
     [found] = result["items"]
     assert found["title"] == "Hiking" and found["speaker"] == "André" and found["group"]
     assert found["contact_name"] == "Alex Example"
+    assert found["in_reply_to"] == {"speaker": "unknown", "text": "near lake"}
     assert found["id"] == group["id"]
     assert tools.messages(db, "WhatsApp", "Alex Hiking", None, None, 5)[0]["id"] == group["id"]
     with db.db() as conn:
@@ -147,3 +151,67 @@ async def test_quiet_watcher_updates_only_on_confirmed_connection(tmp_path, monk
         with pytest.raises(ConnectionError):
             await sources.monitor_connection(db, "WhatsApp", [], lambda: ok)
     assert (db.statuses()[0]["last"] != "2001-01-01") is ok
+
+
+@pytest.mark.parametrize(
+    "service,session", [("Telegram", "telegram.session"), ("WhatsApp", "whatsapp.db")]
+)
+def test_quote_does_not_transfer_an_interest_to_another_speaker(tmp_path, service, session):
+    db = Store(tmp_path)
+    (tmp_path / session).touch()
+    db.status(service, 3, "Receiving")
+    now = datetime.now(UTC)
+    original = sources.record(service, GROUP, 1, now, "Team", "I enjoy archery", False)
+    original["meta"].update(group=True, speaker="Alex")
+    reply = sources.record(service, GROUP, 2, now, "Team", "Interesting", False)
+    reply["meta"].update(group=True, speaker="Morgan", reply=original["id"], quote=original["body"])
+    latest = sources.record(service, GROUP, 3, now, "Team", "Thanks", True)
+    latest["meta"].update(group=True, reply=reply["id"], quote=reply["body"])
+    db.put([original, reply, latest])
+
+    def search(query):
+        return tools.search(tmp_path, db, query, source=service.lower())["items"]
+
+    assert [item["id"] for item in search("archery")] == [original["id"]]
+    assert not search("Morgan archery")
+    assert tools.library_search(tmp_path, db, "archery", "message", 10, 0) == [original]
+    [hit] = search("Morgan")
+    opened = tools.open_item(tmp_path, db, reply["id"])
+    _, nearby, last = tools.open_item(tmp_path, db, latest["id"], thread=True)["items"]
+    for item in (hit, opened, nearby, attention.excerpt(db, reply, 500)):
+        assert (item["speaker"], item["body"]) == ("Morgan", "Interesting")
+        assert item["reply"] == original["id"] and "quote" not in item
+        assert item["in_reply_to"] == {"speaker": "Alex", "text": "I enjoy archery"}
+    assert last["speaker"] == "me" and last["in_reply_to"]["speaker"] == "Morgan"
+
+
+def test_attachment_separates_quotes_and_rejects_another_chats_reply_id(tmp_path):
+    setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
+    docs = []
+
+    async def respond(mode, task, prompt, **kwargs):
+        docs.extend(json.loads(prompt.splitlines()[-1])["sources"])
+        yield {"type": "delta", "text": "Test."}
+
+    app = api.make_app(tmp_path, "x" * 40, runner=respond)
+    other = message("another@g.us", "external", "Other")
+    other["body"] = "Unrelated information"
+    other["meta"]["speaker"] = "Jordan"
+    earlier = message(GROUP, "first", "Team")
+    earlier["meta"].update(speaker="Morgan", group=True, reply=other["id"], quote="I enjoy archery")
+    attached = message(GROUP, "last", "Team", mine=True)
+    attached["meta"].update(group=True, reply=earlier["id"], quote=earlier["body"])
+    app.state.store.put([other, earlier, attached])
+    with TestClient(app, headers={"Authorization": "Bearer " + "x" * 40}) as client:
+        assert client.get("/v1/conversations/search?q=archery").json() == []
+        answer = client.post(
+            "/v1/chat", json={"question": "Who said that?", "attach": [attached["id"]]}
+        )
+        assert answer.status_code == 200
+    [doc] = docs
+    assert doc["speaker"] == "me" and "quote" not in doc
+    assert doc["in_reply_to"] == {"speaker": "Morgan", "text": earlier["body"]}
+    [entry] = doc["earlier"]
+    assert entry["speaker"] == "Morgan" and "quote" not in entry and "reply" not in entry
+    assert entry["in_reply_to"] == {"speaker": "unknown", "text": "I enjoy archery"}
+    assert "Jordan" not in str(doc) and other["body"] not in str(doc)
