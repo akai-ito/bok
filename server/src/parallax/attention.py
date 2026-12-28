@@ -104,6 +104,8 @@ def post_update(db, body, files=()):
 INSTRUCTIONS = """
 This is a background turn. Consider all new items together. Earlier messages are context only.
 They may explain a short confirmation, a change of mind, humour or the intended recipient.
+Don't repeat a task from an earlier message or an update already delivered. Report only what
+this turn established. Never say the rest of the day is clear based on a few messages.
 Read relevant memory, contact cards, calendars and other conversations across connected sources
 when they could change the decision. Use tools directly to do the useful work. Do nothing for noise.
 Use your judgment across languages. Handle confirmed plans, reschedules, cancellations, reminders

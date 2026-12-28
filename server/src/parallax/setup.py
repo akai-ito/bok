@@ -494,9 +494,11 @@ def install(app, home, db):
             return snapshot(home, db, logins)
 
     @app.delete("/v1/setup/{provider}")
-    async def disconnect(provider: str):
+    async def disconnect(provider: str, cancel_only: bool = False):
         check(provider in PROVIDERS, "Unknown provider.", 404)
         async with lock:
+            if cancel_only and provider not in logins:
+                return snapshot(home, db, logins)
             login = logins.pop(provider, None)
             if login:
                 login.task.cancel()

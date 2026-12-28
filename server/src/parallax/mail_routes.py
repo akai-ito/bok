@@ -1,6 +1,7 @@
 """Owner-only mailbox operations. Reading a message cannot write to a provider."""
 
 import base64
+import json
 import mimetypes
 from contextlib import contextmanager
 from datetime import datetime
@@ -81,6 +82,50 @@ def install(app, home, db):
         if row["meta"].get("movedTo") and not allow_moved:
             raise HTTPException(409, "This message moved. Find it in its new folder.")
         return row
+
+    @app.get("/v1/mail/activity")
+    def activity():
+        with db.db() as conn:
+            enabled = bool(
+                conn.execute("SELECT 1 FROM preferences WHERE key='attention.start'").fetchone()
+            )
+            rows = conn.execute("""SELECT a.created,a.status,a.summary,r.title,r.source FROM attention a
+                LEFT JOIN records r ON r.id=a.record WHERE r.kind='mail'
+                OR json_extract(a.summary,'$.exchange.new[0].kind')='mail'
+                ORDER BY a.created DESC LIMIT 30""").fetchall()
+        reviews = []
+        for row in rows:
+            log = json.loads(row["summary"] or "{}")
+            message = (log.get("exchange", {}).get("new") or [{}])[0]
+            changes = []
+            for action in log.get("actions", []):
+                if action.get("name") not in ("save_draft", "change_mail"):
+                    continue
+                if not action.get("ok"):
+                    changes.append("Couldn’t verify a mailbox action")
+                    continue
+                if action["name"] == "save_draft":
+                    changes.append("Saved draft")
+                    continue
+                args = action.get("arguments", {})
+                if args.get("read") is not None:
+                    changes.append("Marked read" if args["read"] else "Marked unread")
+                if args.get("flagged") is not None:
+                    changes.append("Flagged" if args["flagged"] else "Unflagged")
+                if dest := args.get("destination"):
+                    changes.append("Moved to " + dest)
+                if sender := args.get("sender_action"):
+                    changes.append("Sender action · " + sender)
+            reviews.append(
+                {
+                    "date": row["created"],
+                    "status": row["status"],
+                    "title": message.get("title") or row["title"] or "Mail",
+                    "source": message.get("source") or row["source"] or "Mailbox",
+                    "actions": changes,
+                }
+            )
+        return {"enabled": enabled, "reviews": reviews}
 
     @app.get("/v1/mail/accounts")
     def accounts():

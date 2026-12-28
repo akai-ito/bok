@@ -34,6 +34,13 @@ struct Item: Decodable, Identifiable, Sendable {
   var meta: Meta?
 }
 struct Status: Decodable {
+    var speaker, quote, sender, chat: String?
+    var sender_phone, conversation_phone, conversation_username: String?
+    var group, self_chat: Bool?
+    struct Media: Decodable, Sendable {
+      let name, mime, status: String?
+    }
+    var media: Media?
   struct Source: Decodable {
     let source, status: String
     let last: String?
@@ -45,6 +52,10 @@ struct Status: Decodable {
 }
 struct Failure: LocalizedError {
   let message: String
+struct SearchPage: Decodable, Sendable {
+  let items: [Item]
+  let pending, errors: [String]
+}
   init(_ message: String) { self.message = message }
   var errorDescription: String? { message }
 }

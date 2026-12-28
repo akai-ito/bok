@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+import traceback
 from collections import deque
 from contextlib import closing
 from datetime import datetime
@@ -16,7 +17,14 @@ from .mail import identifier
 
 STATUS = "WhatsApp history"
 KEY = "whatsapp.history"
-PAGE_SIZE = 50
+PAGE_SIZE = 1000
+
+
+def failure(exc):
+    if isinstance(exc, sqlite3.OperationalError):
+        frame = traceback.extract_tb(exc.__traceback__)[-1]
+        return f"{getattr(exc, 'sqlite_errorname', 'SQLite')} at {frame.name} {frame.lineno}"
+    return type(exc).__name__
 
 
 class Anchor(NamedTuple):
@@ -24,6 +32,45 @@ class Anchor(NamedTuple):
     mid: str
     mine: bool
     timestamp: int
+
+
+CURSOR = "whatsapp.cursor."
+
+
+def remember(db, anchors):
+    # Keep only one real provider cursor per conversation. No private routing
+    # identifiers belong in library items, model payloads or logs.
+    with db.db() as conn:
+        for anchor in anchors:
+            if not anchor.mid or not anchor.chat.endswith(("@s.whatsapp.net", "@lid", "@g.us")):
+                continue
+            conn.execute(
+                """INSERT INTO preferences VALUES(?,?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                WHERE json_extract(excluded.value,'$[3]') < json_extract(preferences.value,'$[3]')""",
+                (CURSOR + identifier("WhatsApp", anchor.chat), json.dumps(anchor)),
+            )
+
+
+def imported(db, data, entries):
+    known = {row["id"] for row, _ in entries}
+    if not known:
+        return
+    cursors = []
+    for chat in data.conversations:
+        candidates = [
+            Anchor(
+                chat.ID,
+                m.key.ID,
+                m.key.fromMe,
+                int(m.messageTimestamp // (1000 if m.messageTimestamp > 10**11 else 1)),
+            )
+            for wrapper in chat.messages
+            if (m := wrapper.message).key.ID and identifier("WhatsApp", chat.ID, m.key.ID) in known
+        ]
+        if candidates:
+            cursors.append(min(candidates, key=lambda a: a.timestamp))
+    remember(db, cursors)
 
 
 def anchors(db):
@@ -57,7 +104,15 @@ def anchors(db):
             if fields.get("media") and not fields["media"].get("path"):
                 missing_media.add(jid)
     # A page immediately before a newer message can restore a previously lost file reference.
-    return deque(latest[j] if j in missing_media else earliest[j] for j in latest), len(chats)
+    plan = {j: latest[j] if j in missing_media else earliest[j] for j in latest}
+    with db.db() as conn:
+        for row in conn.execute("SELECT value FROM preferences WHERE key GLOB 'whatsapp.cursor.*'"):
+            cursor = Anchor(*json.loads(row[0]))
+            if identifier("WhatsApp", cursor.chat) in chats and (
+                cursor.chat not in plan or cursor.timestamp <= plan[cursor.chat].timestamp
+            ):
+                plan[cursor.chat] = cursor
+    return deque(plan.values()), len(chats)
 
 
 class History:
@@ -153,7 +208,9 @@ class History:
             a for a in pending if completed.get(identifier("WhatsApp", a.chat)) != setting
         )
         done = total - unanchored - len(pending)
-        pages = unanswered = limited = consecutive_timeouts = 0
+        retries = set()
+        pages = unanswered = limited = consecutive_timeouts = largest = 0
+        visited = set()
         while pending:
             config = setup.load(self.home)
             if not config["complete"] or config["history"] != setting:
@@ -165,12 +222,16 @@ class History:
             self.db.status(
                 STATUS,
                 pages,
-                f"Requesting older messages · {done}/{total} chats finished · {pages} pages",
+                f"Loading earlier messages · {done}/{total} chats finished · {pages} batches · largest {largest}",
             )
             try:
                 chat = await self.previous(anchor)
             except TimeoutError:
-                unanswered += 1
+                if anchor in retries:
+                    unanswered += 1
+                else:
+                    retries.add(anchor)
+                    pending.append(anchor)
                 consecutive_timeouts += 1
                 if consecutive_timeouts >= 3 and pending:
                     self.db.status(
@@ -183,12 +244,15 @@ class History:
                 continue
             consecutive_timeouts = 0
             pages += 1
+            largest = max(largest, len(chat.messages))
+            visited.add((anchor.chat, anchor.mid))
             end = chat.endOfHistoryTransferType
             older = [
                 Anchor(chat.ID, m.key.ID, m.key.fromMe, when)
                 for wrapper in chat.messages
                 if (m := wrapper.message).key.ID
-                and 0 < (when := int(instant(m.messageTimestamp).timestamp())) < anchor.timestamp
+                and 0 < (when := int(instant(m.messageTimestamp).timestamp())) <= anchor.timestamp
+                and (chat.ID, m.key.ID) not in visited
             ]
             oldest = min(older, key=lambda a: a.timestamp, default=None)
             if end == chat.COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS:
@@ -204,6 +268,7 @@ class History:
                         (KEY, json.dumps(completed)),
                     )
             elif oldest and not chat.ephemeralExpiration:
+                remember(self.db, [oldest])
                 pending.append(oldest)
             else:
                 limited += 1
@@ -231,7 +296,12 @@ class History:
                     else:
                         await self.recover(scope)
             except Exception as exc:  # noqa: BLE001 - never expose provider payloads or stop live delivery
-                self.db.stopped(STATUS, type(exc).__name__)
+                if getattr(exc, "sqlite_errorcode", None) in (
+                    sqlite3.SQLITE_BUSY,
+                    sqlite3.SQLITE_LOCKED,
+                ):
+                    previous = None
+                self.db.stopped(STATUS, failure(exc))
             await asyncio.sleep(30)
 
 
@@ -250,7 +320,7 @@ class WatchClient:
             self.tasks.discard(task)
             if not task.cancelled() and (error := task.exception()):
                 source = STATUS if callback.__name__ == "history" else "WhatsApp"
-                self.history.db.stopped(source, type(error).__name__)
+                self.history.db.stopped(source, failure(error))
 
         def schedule(*args):
             if not self.closed:

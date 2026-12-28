@@ -1,8 +1,18 @@
+import ParallaxLogic
 import SwiftUI
 
 private struct PageSummary: Identifiable, Decodable, Sendable {
   let id, title, preview: String
   let selected, imported: Bool?
+  let folder: String?
+
+  var section: String {
+    let name = (folder ?? "").replacingOccurrences(of: "-", with: " ")
+      .replacingOccurrences(of: "_", with: " ")
+    return name.isEmpty ? "General" : name.capitalized
+  }
+
+  var journal: Bool { section == "Journal" || section == "Journals" }
 
   func matches(_ query: String) -> Bool {
     query.isEmpty || title.localizedCaseInsensitiveContains(query)
@@ -21,8 +31,9 @@ struct NotebookSection: View {
         Text(problem).foregroundStyle(Ink.warning)
         Button("Check for pages again") { Task { await check() } }
       } else if let archive, !archive.isEmpty {
+        LabeledContent("Imported", value: "\(archive.filter { $0.imported == true }.count) of \(archive.count) pages")
         NavigationLink("Choose pages to import") {
-          MemoryImport(connection: connection, pages: archive)
+          MemoryImport(connection: connection, pages: archive, didImport: check)
         }
       } else if archive == nil {
         ProgressView("Checking for pages")
@@ -61,7 +72,10 @@ private struct MemoryImport: View {
   @State private var confirming = false
   @Environment(\.dismiss) private var dismiss
 
-  init(connection: Connection, pages: [PageSummary]) {
+  let didImport: () async -> Void
+
+  init(connection: Connection, pages: [PageSummary], didImport: @escaping () async -> Void) {
+    self.didImport = didImport
     self.connection = connection
     self.pages = pages
     _chosen = State(
@@ -81,13 +95,13 @@ private struct MemoryImport: View {
           Button("Clear selection") { chosen.removeAll() }
         } footer: {
           Text(
-            "These pages come from the private archive on your Bok server. Import copies the selected pages immediately. Existing notebook pages stay as they are."
+            "These pages come from the private archive on your Bok server. After selecting pages, tap Import selected and confirm to copy them. Existing notebook pages stay as they are."
           )
         }
         ForEach(pages.filter { $0.matches(query) }) { page in
           VStack(alignment: .leading, spacing: Measure.gap) {
             if page.imported == true {
-              Label(page.title, systemImage: "checkmark.circle.fill")
+              Label(LibraryMarkdown.preview(page.title), systemImage: "checkmark.circle.fill")
                 .foregroundStyle(Ink.secondary)
               Text("Already imported").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
             } else {
@@ -97,11 +111,11 @@ private struct MemoryImport: View {
                   set: { selected in
                     if selected { chosen.insert(page.id) } else { chosen.remove(page.id) }
                   })
-              ) { Text(page.title).font(TypeStyle.label) }.tint(Ink.success)
+              ) { Text(LibraryMarkdown.preview(page.title)).font(TypeStyle.label) }.tint(Ink.success)
             }
             if !page.preview.isEmpty {
               DisclosureGroup("Preview") {
-                Text(page.preview).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+                Text(LibraryMarkdown.preview(page.preview)).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
                   .textSelection(.enabled)
               }
             }
@@ -149,6 +163,7 @@ private struct MemoryImport: View {
     do {
       let result: Imported = try await connection.fetch(
         "memory", method: "PUT", json: JSONEncoder().encode(["ids": chosen.sorted()]))
+      await didImport()
       count = result.count
     } catch { problem = error.localizedDescription }
   }
@@ -160,43 +175,159 @@ struct MemoryPages: View {
   @State private var busy = true
   @State private var problem: String?
   @State private var query = ""
+  @State private var showJournal = false
+  @State private var request = UUID()
+  @State private var displayedTerm: String?
+  private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
   var body: some View {
-    List {
-      if let problem {
-        Text(problem).foregroundStyle(Ink.warning)
-        Button("Try again") { Task { await load() } }
-      } else if busy {
-        ProgressView()
-      } else if pages.isEmpty {
-        ContentUnavailableView("No memory pages yet", systemImage: "book.closed")
-      } else {
-        ForEach(pages.filter { $0.matches(query) }) { page in
-          NavigationLink {
-            PageEditor(connection: connection, id: page.id)
-          } label: {
-            VStack(alignment: .leading, spacing: Measure.tight) {
-              Text(page.title).font(TypeStyle.label)
-              Text(page.preview).lineLimit(2).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+    let folders = Dictionary(grouping: pages.filter { !$0.journal }, by: \.section)
+    let names = folders.keys.sorted()
+    let journal = Array(pages.filter(\.journal).reversed())
+    ScrollViewReader { reader in
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          if let problem {
+            Text(problem).foregroundStyle(Ink.warning)
+            Button("Try again") { Task { await load() } }.frame(minHeight: Measure.hit)
+          } else if busy && displayedTerm != term {
+            NotebookProgress(title: term.isEmpty ? "Opening notebook" : "Searching pages")
+          } else if pages.isEmpty {
+            if term.isEmpty {
+              ContentUnavailableView("No memory pages yet", systemImage: "book.closed")
+            } else {
+              ContentUnavailableView.search(text: term)
+            }
+          } else {
+            ForEach(names, id: \.self) { folder in
+              let group = folders[folder] ?? []
+              heading(folder, count: group.count).id(folder)
+              rows(group)
+            }
+            if !journal.isEmpty {
+              if term.isEmpty {
+                Button {
+                  showJournal.toggle()
+                } label: {
+                  heading("Journal archive", count: journal.count, expanded: showJournal)
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showJournal ? "Expanded" : "Collapsed")
+                .id("archive")
+              } else {
+                heading("Journal archive", count: journal.count)
+              }
+              if !term.isEmpty || showJournal { rows(journal) }
+            }
+          }
+        }
+        .padding(.horizontal, Measure.gutter)
+        .padding(.bottom, Measure.gutter)
+      }
+      .toolbar {
+        if term.isEmpty && displayedTerm == term && !pages.isEmpty && problem == nil {
+          ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+              ForEach(names, id: \.self) { folder in
+                Button(folder) { reader.scrollTo(folder, anchor: .top) }
+              }
+              if !journal.isEmpty {
+                Button("Journal archive") {
+                  showJournal = true
+                  reader.scrollTo("archive", anchor: .top)
+                }
+              }
+            } label: {
+              Label("Jump to section", systemImage: "list.bullet")
             }
           }
         }
       }
     }
+    .background(Ink.canvas)
     .navigationTitle("Memory pages")
-    .searchable(text: $query, prompt: "Titles and previews")
+    .searchable(text: $query, prompt: "Search all pages and journal entries")
+    .scrollDismissesKeyboard(.interactively)
     .refreshable { await load() }
-    .task { await load() }
+    .task(id: term) { await load(debounce: !term.isEmpty) }
   }
-  private func load() async {
+
+  private func heading(_ title: String, count: Int, expanded: Bool? = nil) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: Measure.gap) {
+      Text(title).font(TypeStyle.caption.weight(.semibold)).tracking(1.1)
+        .textCase(.uppercase).foregroundStyle(Ink.Figure.highlight)
+      Text(count.formatted()).font(TypeStyle.caption.monospacedDigit()).foregroundStyle(Ink.secondary)
+      if let expanded {
+        Spacer()
+        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(TypeStyle.caption)
+          .foregroundStyle(Ink.secondary).accessibilityHidden(true)
+      }
+    }
+    .padding(.top, Measure.inset)
+    .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+  }
+
+  private func rows(_ group: [PageSummary]) -> some View {
+    ForEach(group) { page in
+      NavigationLink {
+        MemoryPage(connection: connection, id: page.id)
+      } label: {
+        VStack(alignment: .leading, spacing: Measure.tight) {
+          Text(verbatim: LibraryMarkdown.preview(page.title))
+            .font(.system(.title3, design: .serif, weight: .medium))
+            .foregroundStyle(Ink.primary)
+          if !page.preview.isEmpty {
+            Text(verbatim: LibraryMarkdown.preview(page.preview, matching: term))
+              .lineLimit(2).font(TypeStyle.detail).lineSpacing(2).foregroundStyle(Ink.secondary)
+          }
+        }
+        .multilineTextAlignment(.leading)
+        .padding(.vertical, Measure.inset)
+        .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+        .contentShape(Rectangle())
+      }.buttonStyle(.plain)
+    }
+  }
+
+  private func load(debounce: Bool = false) async {
+    let key = UUID()
+    let search = term
+    request = key
     problem = nil
-    defer { busy = false }
-    do { pages = try await connection.fetch("memory/pages") } catch {
-      if !Task.isCancelled { problem = error.localizedDescription }
+    busy = true
+    defer { if request == key { busy = false } }
+    do {
+      if debounce { try await Task.sleep(for: .milliseconds(160)) }
+      let matches: [PageSummary] = try await connection.fetch("memory/pages", params: ["q": search])
+      if !Task.isCancelled && key == request && term == search {
+        pages = matches
+        displayedTerm = search
+      }
+    } catch {
+      if !Task.isCancelled && key == request && term == search { problem = error.localizedDescription }
     }
   }
 }
 
-private struct PageEditor: View {
+/// Quietly skip the loading label for fast reads and while typing.
+private struct NotebookProgress: View {
+  let title: String
+  @State private var visible = false
+  var body: some View {
+    WorkingLabel(title: title)
+      .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+      .opacity(visible ? 1 : 0)
+      .task(id: title) {
+        visible = false
+        try? await Task.sleep(for: .milliseconds(280))
+        if !Task.isCancelled { visible = true }
+      }
+  }
+}
+
+struct MemoryPage: View {
   private struct Page: Codable, Equatable, Sendable {
     var title = ""
     var body = ""
@@ -208,36 +339,70 @@ private struct PageEditor: View {
   @State private var page = Page()
   @State private var problem: String?
   @State private var saving = false
+  @State private var editing = false
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
-    Form {
-      if let problem { Text(problem).foregroundStyle(Ink.warning) }
-      if original != nil {
-        Section("Title") {
-          TextField("Title", text: $page.title, axis: .vertical).accessibilityLabel("Page title")
+    Group {
+      if editing {
+        VStack(alignment: .leading, spacing: Measure.content) {
+          if let problem { Text(problem).foregroundStyle(Ink.warning) }
+          TextField("Title", text: $page.title, axis: .vertical)
+            .font(.system(.title, design: .serif, weight: .medium))
+            .lineLimit(1...2)
+            .accessibilityLabel("Page title")
+          TextEditor(text: $page.body)
+            .font(TypeStyle.body).lineSpacing(4).scrollContentBackground(.hidden)
+            .padding(.horizontal, -5)
+            .accessibilityLabel("Markdown")
         }
-        Section("Markdown") {
-          TextEditor(text: $page.body).frame(minHeight: 360)
+        .padding(Measure.gutter).disabled(saving)
+      } else if original != nil {
+        ScrollView {
+          VStack(alignment: .leading, spacing: Measure.gutter) {
+            Text(LibraryMarkdown.inline(page.title))
+              .font(.system(.title, design: .serif, weight: .medium))
+              .tint(Ink.Data.water).accessibilityAddTraits(.isHeader)
+            LibraryReading(page.body)
+          }.frame(maxWidth: .infinity, alignment: .leading).padding(Measure.gutter)
         }
-      } else if problem == nil {
-        ProgressView()
+      } else if let problem {
+        VStack(spacing: Measure.inset) {
+          Text(problem).foregroundStyle(Ink.warning)
+          Button("Try again") { Task { await load() } }.frame(minHeight: Measure.hit)
+        }.padding(Measure.gutter)
+      } else {
+        NotebookProgress(title: "Opening page").padding(Measure.gutter)
       }
     }
-    .navigationTitle("Edit memory").navigationBarTitleDisplayMode(.inline)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(Ink.canvas)
+    .navigationTitle(editing ? "Edit memory" : "Notebook").navigationBarTitleDisplayMode(.inline)
     .scrollDismissesKeyboard(.interactively)
     .toolbar {
-      Button("Save") { Task { await save() } }
-        .disabled(
-          original == nil || page == original || saving
-            || page.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      if editing {
+        Button("Cancel") {
+          if let original { page = original }
+          problem = nil
+          editing = false
+        }.disabled(saving)
+        Button("Save") { Task { await save() } }
+          .disabled(
+            page == original || saving
+              || page.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      } else if original != nil {
+        Button("Edit") { editing = true }
+      }
     }
-    .task {
-      do {
-        page = try await connection.fetch("memory/pages/" + id)
-        original = page
-      } catch { if !Task.isCancelled { problem = error.localizedDescription } }
-    }
+    .task { if original == nil { await load() } }
+  }
+
+  private func load() async {
+    problem = nil
+    do {
+      page = try await connection.fetch("memory/pages/" + id)
+      original = page
+    } catch { if !Task.isCancelled { problem = error.localizedDescription } }
   }
 
   private func save() async {

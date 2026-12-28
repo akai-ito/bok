@@ -94,6 +94,11 @@ def forget_cache(db, provider, cfg):
     with db.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM preferences WHERE key=?", ("history.start." + provider,))
+        if provider == "whatsapp":
+            conn.execute(
+                "DELETE FROM preferences WHERE key='whatsapp.history' OR key GLOB 'whatsapp.cursor.*'"
+            )
+            conn.execute("DELETE FROM sync WHERE source='WhatsApp history'")
         if provider == "telegram":
             conn.execute("DELETE FROM preferences WHERE key GLOB 'telegram.history.*'")
         if provider in setup_auth.SESSIONS:

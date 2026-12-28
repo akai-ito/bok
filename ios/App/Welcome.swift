@@ -157,6 +157,21 @@ struct Welcome: View {
 }
 
 struct DailyPassage: View {
+  @Environment(Session.self) private var session
+
+  var body: some View {
+    if let connection = session.connection {
+      // BokLaunch only mounts connected Home after setup is complete.
+      TimelineView(.everyMinute) { time in
+        PersonalQuote(connection: connection, date: time.date)
+      }
+    } else {
+      SamplePassage()
+    }
+  }
+}
+
+private struct SamplePassage: View {
   @State private var showSource = false
   @Environment(\.reducedMotion) private var reduce
   var body: some View {

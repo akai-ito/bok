@@ -8,7 +8,8 @@ checks account permissions, identity, input types and the provider's response.
 ## Search and open
 
 - **search_sources** takes literal text, an optional source, a page limit and offset.
-  Sources are mail, calendar, contacts, whatsapp, telegram or all. A mail provider or
+  By default one request checks each service in parallel. Use mail, calendar, contacts,
+  whatsapp, telegram, memory, chat, saved or discovery to narrow it. A mail provider or
   folder limits the request to mail. Dates use YYYY-MM-DD, with an exclusive end.
   Results include item IDs and source errors. A failed source says nothing about matches.
 - Mail searches query IMAP, including Sent. Drafts require choosing their folder explicitly.
@@ -29,6 +30,12 @@ checks account permissions, identity, input types and the provider's response.
 Search stores up to 5,000 recent provider locators for reopening results. The app stores
 opened mail for manual actions and retains separate watcher records for background work.
 Library search joins provider results with local chats, messaging history and app records.
+A text search includes the private Markdown notebook. Use kind=memory to search it alone.
+A broad text query ranks exact titles first and shows one leading result per category
+(with separate WhatsApp and Telegram leads) before the remaining matches. A blank
+query stays chronological. A memory result links to the current page with meta.linked. Open the page before editing to
+get its complete text and revision. The phone opens a matched message at that point in the
+conversation. Use Latest messages to return to the newest messages in that chat.
 It never searches the mail or calendar watcher snapshots. Onboarding separately reads mail
 snippets and folder information across selectable folders, excluding drafts, trash and marked
 junk. Onboarding history does not enter the incoming work queue.
@@ -61,3 +68,62 @@ mail download and draft size limit is 30 MiB. Workspace attachments total at mos
 For iCloud edits the server checks the current object and version, uses conditional writes
 and reads back the result. If a write fails or confirmation is missing, recheck the live
 record before retrying. IMAP changes are separate operations and can partially succeed.
+
+## Inspecting a turn on iPhone
+
+The authenticated search route accepts `progressive=true`. It returns newline-delimited
+JSON. Every line replaces the requested page and contains `items`, `pending` source names
+and `errors`. Only a final empty pending list signifies completion. Keep the query and
+page offset fixed until then. The order can change when another source returns. Mail
+queries still run against IMAP. iCloud folder work shares up to two additional read-only
+sessions in a process. Cancellation stops new work, though an IMAP operation can finish.
+
+`GET /v1/conversations` groups synced messages by chat. Pass `source=WhatsApp` or
+`source=Telegram` to limit the list. The combined list joins direct chats only for
+one unique pair with the same provider-supplied international phone number. Group,
+self and name-only matches stay separate. `GET /v1/conversations/{key}` uses the
+returned ID and an optional `before` message ID for earlier pages. Every message
+retains its original source. `GET /v1/conversations/search` takes `q`, optional
+`source`, `offset` and `limit` and returns matching individual messages.
+
+`GET /v1/messages/{key}/context` returns up to 20 items in the same chat, including the
+selection, plus a retained quoted parent when necessary. Optional metadata separates
+`speaker`, `sender_phone`, `conversation_phone` and `conversation_username`. A group
+title is never a contact match. The contact viewer asks the owner to select a candidate
+for name-only or ambiguous matches. Opening a message with a file can return exact
+matches or possible visual matches. Neither establishes the original author.
+
+The linked WhatsApp watcher asks the phone for earlier history within the chosen range.
+It requests up to 1,000 messages per chat per batch. WhatsApp can return fewer, limit
+access, or show a sync notification on the phone for each batch. A request needs an
+actual provider message ID. Continuation positions stay on the private server and are
+cleared when disconnecting. Older records are inserted without running new-message
+actions. The history status describes message batches. Attachment downloads can still
+be incomplete, even for a conversation that has reached the beginning.
+
+`GET /v1/mail/activity` reports whether automatic review is enabled and the latest
+30 background mail reviews. Each review has a date, title, source, status and list of
+mailbox action summaries. These are recorded outcomes. To check current folder or
+flag state, open the provider. Learning from historical mail does not file it.
+
+Tool events can include `detail`, `outcome`, `failed`, `startedAt` (Unix seconds) and
+`elapsed` (seconds). Use the latest event per ref. Shell descriptions omit raw
+commands. After the stream advertises `steerable`, send a text correction as
+`POST /v1/turns/{turn}/steer` with a unique `id` and `text`. The response, stream event
+`steer` and saved reply include the accepted `steers`. Codex uses the active native turn ID.
+Studio incorporates changes at the next response or tool boundary. A `revision` event
+replaces provisional output while preserving the same tool history. Completed actions remain in effect.
+A queued question waits for the current reply. Regular queues use protected storage on
+the phone. Restored questions wait for confirmation after reconciliation with server
+history. Temporary questions stay in memory.
+
+## Daily quote
+
+After setup, `GET /v1/quote` chooses a reading for the configured local date on first
+request. `POST /v1/quote` requests another. Both return `day`, `text`, `author`, `source`
+and a private `reason`. The server uses the configured chat model with recent question
+excerpts, upcoming event titles, saved titles, profile and recent selections. There are
+no assistant action tools in this call. Codex can search for the public text. Attribution
+is model checked and can be wrong. The server retains the most recent 30 choices and
+keeps the prior one when a replacement fails. Saving to Library is a separate action.
+The standalone widget continues to use bundled text.

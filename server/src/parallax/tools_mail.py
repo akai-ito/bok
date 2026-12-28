@@ -2,8 +2,11 @@
 
 import json
 import mimetypes
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import BoundedSemaphore
 
 from . import mail_drafts as drafts
 from . import mailbox as imap
@@ -29,8 +32,8 @@ def mailbox_info(home, provider=None):
     return result
 
 
-def selections(client, cfg, query, folder, start, end, count):
-    """Select matching UIDs, with their mailbox version. None count means onboarding."""
+def folder_plan(client, cfg, query, folder, start, end, count, *, recent=False):
+    """Discover the folder order once. None count means onboarding."""
     listing = imap.folders(client)
     sent = imap.special(cfg, listing, "sent")
     drafts_folder = imap.special(cfg, listing, "drafts")
@@ -55,27 +58,47 @@ def selections(client, cfg, query, folder, start, end, count):
     for name in sorted(
         listing, key=lambda n: (n != sent, n.upper() != "INBOX", b"\\all" in listing[n], n)
     ):
+        if recent and name != sent and name.upper() != "INBOX":
+            continue
         if folder and name != folder:
             continue
         if not folder and (name in excluded or b"\\drafts" in listing[name]):
             continue
         if count is None and (b"\\junk" in listing[name] or b"\\trash" in listing[name]):
             continue
+        yield name, name == sent, name == drafts_folder, criteria or ["ALL"]
+
+
+def selections(client, plan, query, count, *, recent=False, cancelled=None):
+    """The same connection must select, search and fetch each folder."""
+    for name, sent, drafts_folder, criteria in plan:
+        if cancelled and cancelled.is_set():
+            return
         selected = client.select_folder(name, readonly=True)
+        if cancelled and cancelled.is_set():
+            return
         if not selected[b"EXISTS"]:
             continue
-        ids = client.search(criteria or ["ALL"], charset=None if query.isascii() else "UTF-8")
+        if recent:
+            n = selected[b"EXISTS"]
+            ids = client.search([f"{max(1, n - count + 1)}:{n}"])
+        else:
+            ids = client.search(criteria, charset=None if query.isascii() else "UTF-8")
+        if cancelled and cancelled.is_set():
+            return
         yield (
             name,
             selected[b"UIDVALIDITY"],
             sorted(ids, reverse=True)[:count],
-            name == sent,
-            name == drafts_folder,
+            sent,
+            drafts_folder,
         )
 
 
-def rows(client, cfg, seen, name, validity, ids, sent, drafts_folder):
+def rows(client, cfg, seen, name, validity, ids, sent, drafts_folder, *, cancelled=None):
     for i in range(0, len(ids), 40):
+        if cancelled and cancelled.is_set():
+            return
         batch = imap.fetch_rows(
             client, cfg, name, validity, ids[i : i + 40], sent=sent, preview=16384
         )
@@ -85,20 +108,83 @@ def rows(client, cfg, seen, name, validity, ids, sent, drafts_folder):
                 m["isDraft"] = True
             elif m["isDraft"]:
                 continue
-            mid = m["messageID"]
-            if mid and mid in seen:
-                continue
-            if mid:
-                seen.add(mid)
-            yield row
+            if unique(row, seen):
+                yield row
 
 
-def scan(home, provider, query, folder, start, end, count):
+def unique(row, seen):
+    mid = row["meta"]["messageID"]
+    if not mid:
+        return True
+    if mid in seen:
+        return False
+    seen.add(mid)
+    return True
+
+
+# Keep a process-wide limit on additional iCloud connections, even while typing.
+_icloud_helpers = BoundedSemaphore(2)
+
+
+def scan(home, provider, query, folder, start, end, count, *, recent=False, cancelled=None):
+    if cancelled and cancelled.is_set():
+        return
     cfg = imap.account(home, provider)
     seen = set()
     with imap.session(home, cfg) as client:
-        for selection in selections(client, cfg, query, folder, start, end, count):
-            yield from rows(client, cfg, seen, *selection)
+        if cancelled and cancelled.is_set():
+            return
+        plan = list(folder_plan(client, cfg, query, folder, start, end, count, recent=recent))
+        if provider != "icloud" or len(plan) < 2:
+            for selection in selections(
+                client, plan, query, count, recent=recent, cancelled=cancelled
+            ):
+                yield from rows(client, cfg, seen, *selection, cancelled=cancelled)
+            return
+
+        # iCloud spends most of a search waiting for individual folders. Reuse
+        # each session across folders, but never share a selected IMAP connection.
+        pending = SimpleQueue()
+        for item in plan:
+            pending.put(item)
+        matches = {}
+
+        def jobs():
+            while True:
+                try:
+                    yield pending.get_nowait()
+                except Empty:
+                    return
+
+        def read(session):
+            for selection in selections(
+                session, jobs(), query, count, recent=recent, cancelled=cancelled
+            ):
+                matches[selection[0]] = list(
+                    rows(session, cfg, set(), *selection, cancelled=cancelled)
+                )
+
+        def assist():
+            if pending.empty() or (cancelled and cancelled.is_set()):
+                return
+            if not _icloud_helpers.acquire(blocking=False):
+                return
+            try:
+                with imap.session(home, cfg) as other:
+                    read(other)
+            finally:
+                _icloud_helpers.release()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            helpers = [pool.submit(assist) for _ in range(min(2, len(plan) - 1))]
+            read(client)
+            for future in helpers:
+                future.result()
+        # Match the original serial search's priority for duplicate Message-IDs.
+        for name, *_ in plan:
+            for row in matches.get(name, ()):
+                if unique(row, seen):
+                    yield row
 
 
 def mail_history(home, provider, days):
@@ -106,7 +192,8 @@ def mail_history(home, provider, days):
     cfg = imap.account(home, provider)
     since = datetime.now(UTC).date() - timedelta(days=days) if days is not None else None
     with imap.session(home, cfg) as client:
-        plan = list(selections(client, cfg, "", None, since, None, None))
+        folders = folder_plan(client, cfg, "", None, since, None, None)
+        plan = list(selections(client, folders, "", None))
     seen = set()
     for name, validity, ids, sent, drafts_folder in plan:
         for offset in range(0, len(ids), 500):

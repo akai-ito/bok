@@ -82,8 +82,8 @@ async def test_known_anchors_and_paging_without_repeating_finished_chat(tmp_path
     job = history.History(tmp_path, db, SimpleNamespace(request_history_sync=request))
     await asyncio.wait_for(job.recover("all"), timeout=2)
     assert requests == [
-        ("club", "g.us", "current", True, TS, 50),
-        ("club", "g.us", "older", False, TS - 20, 50),
+        ("club", "g.us", "current", True, TS, 1000),
+        ("club", "g.us", "older", False, TS - 20, 1000),
     ]
     assert "1/2 chats" in db.statuses()[0]["status"]
     await job.recover("all")
@@ -192,3 +192,57 @@ async def test_real_watcher_bridge_uses_one_existing_session(tmp_path, monkeypat
     assert len(db.search("", "message", 10, 0)) == 2
     with db.db() as conn:
         assert conn.execute("SELECT count(*) FROM attention").fetchone()[0] == 0
+
+
+async def test_older_cursor_survives_missing_provider_index_and_new_activity(tmp_path):
+    db = seed(tmp_path)
+    event = packet("before", TS - 10)
+    entries = list(sources.history_entries(event))
+    db.put([r for r, _ in entries], insert_only=True)
+    history.imported(db, event.Data, entries)
+    history.remember(db, [history.Anchor(JID, "after", False, TS + 10)])
+    with closing(sqlite3.connect(tmp_path / "whatsapp.db")) as conn, conn:
+        conn.execute("delete from whatsmeow_message_secrets")
+    assert history.anchors(db)[0][0].mid == "before"
+    setup_workers.forget_cache(db, "whatsapp", {})
+    with db.db() as conn:
+        assert not conn.execute(
+            "SELECT 1 FROM preferences WHERE key GLOB 'whatsapp.cursor.*'"
+        ).fetchone()
+
+
+async def test_transient_timeout_and_same_second_page(tmp_path, monkeypatch):
+    db = seed(tmp_path)
+    job = history.History(tmp_path, db, None)
+    seen = []
+
+    async def previous(anchor):
+        seen.append(anchor.mid)
+        if len(seen) == 1:
+            raise TimeoutError
+        return packet("earlier", TS, end=anchor.mid == "earlier").Data.conversations[0]
+
+    async def no_pause(_):
+        pass
+
+    monkeypatch.setattr(history.asyncio, "sleep", no_pause)
+    job.previous = previous
+    await job.recover("all")
+    assert seen == ["current", "current", "earlier"]
+
+
+def test_existing_file_can_match_across_chats(tmp_path):
+    from parallax import tools, tools_files
+
+    db = seed(tmp_path)
+    rows = []
+    for i, jid in enumerate(["one@g.us", "two@g.us"]):
+        r = sources.record(
+            "WhatsApp", jid, str(i), datetime.now(UTC), "Club", "[Attachment]", False
+        )
+        r["meta"]["media"] = tools_files.export(tmp_path, b"example", "a.txt", "text/plain")
+        rows.append(r)
+    db.put(rows)
+    sources.fingerprint_downloads(db)
+    matches = tools.media_matches(db, db.get(rows[0]["id"]))
+    assert matches["items"][0]["match"] == "Same file"

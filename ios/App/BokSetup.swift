@@ -317,7 +317,7 @@ private struct SetupPage: View {
                 guard await setup.request("setup/finish", "POST"),
                   let state = setup.state, state.complete, session.connection == setup.connection
                 else { return }
-                if let mode = AnswerMode(rawValue: state.chatModel) { session.mode = mode }
+                if let mode = AnswerMode(rawValue: state.chatModel) { session.setChatDefault(mode) }
               }
             } label: {
               ContinueLabel(setup.saving ? "Saving…" : "Start Bok")
@@ -467,7 +467,7 @@ private struct ModelSections: View {
               session.connection == setup.connection
             else { return }
             if key == "chat_model", state.complete, let mode = AnswerMode(rawValue: choice) {
-              session.mode = mode
+              session.setChatDefault(mode)
             }
           }
         })

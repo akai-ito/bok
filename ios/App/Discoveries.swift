@@ -1,3 +1,4 @@
+import ParallaxLogic
 import SwiftUI
 
 struct Shelf: Decodable, Sendable {
@@ -76,7 +77,7 @@ struct DiscoveryArt: View {
 struct FindingPreview: View {
   let item: Item
   var body: some View {
-    PreviewRow(title: item.title, detail: item.meta?.hook ?? item.source) {
+    PreviewRow(title: item.displayTitle, detail: LibraryMarkdown.preview(item.meta?.hook ?? item.source)) {
       DiscoveryArt(item: item)
     }
   }
@@ -167,19 +168,21 @@ struct FindingPage: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 23) {
-        Text(item.title).font(.largeTitle.weight(.medium)).tracking(-0.8)
+        item.readingTitle.font(.largeTitle.weight(.medium)).tracking(-0.8)
         if let hook = item.meta?.hook {
-          Text(hook).font(.title3).foregroundStyle(Ink.accent).lineSpacing(3)
+          Text(LibraryMarkdown.inline(hook)).tint(Ink.Data.water).font(.title3).foregroundStyle(Ink.accent).lineSpacing(3)
         }
-        Text(item.body).lineSpacing(5).textSelection(.enabled)
-        if let link = item.meta?.link, let url = URL(string: link), url.scheme == "https" {
+        item.readingBody
+        if let link = item.meta?.link, let url = URL(string: link), url.scheme == "https",
+          AnswerMedia.webLink(url)
+        {
           Link(destination: url) {
             Label(item.source, systemImage: "arrow.up.right").font(TypeStyle.cardTitle)
           }
         }
         if let why = item.meta?.why {
           DisclosureGroup("Why this?") {
-            Text(why).font(.callout).foregroundStyle(Ink.secondary).padding(.vertical, 10)
+            LibraryReading(why).font(.callout).foregroundStyle(Ink.secondary).padding(.vertical, 10)
           }
         }
         HStack {

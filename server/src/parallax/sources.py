@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import logging
+import re
 import socket
 import sqlite3
 from contextlib import closing
@@ -131,7 +132,25 @@ def expires(msg):
     return msg.ttl_period or getattr(msg.media, "ttl_seconds", None)
 
 
-def telegram_row(msg, channel, title):
+def international_phone(value):
+    if value and re.fullmatch(r"\+?[1-9][0-9]{6,14}", value):
+        return "+" + value.removeprefix("+")
+
+
+def telegram_chat(entity):
+    from telethon import types
+
+    if isinstance(entity, types.User) and entity.is_self:
+        return {"self_chat": True}
+    routing = {}
+    if username := getattr(entity, "username", None):
+        routing["conversation_username"] = username
+    if isinstance(entity, types.User) and (phone := international_phone(entity.phone)):
+        routing["conversation_phone"] = phone
+    return routing
+
+
+def telegram_row(msg, channel, title, routing=None):
     from telethon import types, utils
 
     if expires(msg) or msg.date is None:
@@ -152,6 +171,12 @@ def telegram_row(msg, channel, title):
         return None
     row = record("Telegram", channel, msg.id, msg.date, title, text, msg.out)
     meta = row["meta"]
+    meta.update(routing or {})
+    meta["group"] = channel < 0
+    if not msg.out and not meta.get("self_chat"):
+        phone = international_phone(getattr(msg.sender, "phone", None))
+        if phone or meta.get("conversation_phone"):
+            meta["sender_phone"] = phone or meta["conversation_phone"]
     if attachment:
         meta["media"] = attachment
     name = "me" if msg.out else utils.get_display_name(msg.sender)
@@ -167,8 +192,36 @@ def telegram_row(msg, channel, title):
 async def import_dialog(db, client, dialog, cutoff, choice, linked):
     # After a complete scan, read only newer history on reconnect. Live updates win races.
     key = "telegram.history." + identifier(dialog.id)
+    routing = telegram_chat(dialog.entity)
     with db.db() as conn:
         saved = conn.execute("SELECT value FROM preferences WHERE key=?", (key,)).fetchone()
+        # Align previously imported direct chats and public links without replaying messages.
+        patch = {
+            "conversation_username": None,
+            "conversation_phone": None,
+            "group": not dialog.is_user,
+            "self_chat": None,
+            **routing,
+        }
+        conn.execute(
+            """UPDATE records SET meta=json_patch(meta, CASE
+                WHEN ? AND NOT json_extract(meta,'$.outgoing') THEN ? ELSE ? END)
+               WHERE kind='message' AND source='Telegram' AND json_extract(meta,'$.chat')=?
+               AND (json_extract(meta,'$.group') IS NOT ?
+                    OR json_extract(meta,'$.self_chat') IS NOT ?
+                    OR json_extract(meta,'$.conversation_username') IS NOT ?
+                    OR json_extract(meta,'$.conversation_phone') IS NOT ?)""",
+            (
+                dialog.is_user,
+                json.dumps({**patch, "sender_phone": patch["conversation_phone"]}),
+                json.dumps(patch),
+                identifier("Telegram", dialog.id),
+                patch["group"],
+                patch["self_chat"],
+                patch["conversation_username"],
+                patch["conversation_phone"],
+            ),
+        )
     last = 0
     if saved:
         previous, watermark = json.loads(saved[0])
@@ -181,7 +234,7 @@ async def import_dialog(db, client, dialog, cutoff, choice, linked):
         if msg.date and msg.date < cutoff:
             break
         newest = max(newest, msg.id)
-        row = telegram_row(msg, dialog.id, dialog.name)
+        row = telegram_row(msg, dialog.id, dialog.name, routing)
         if row:
             if dialog.is_user and dialog.name:
                 row["meta"].setdefault("speaker", dialog.name)
@@ -212,7 +265,11 @@ async def telegram_live(db, msg, row, *, catchup=False):
     if not meta.get("speaker") and msg.sender_id is not None:
         try:
             async with asyncio.timeout(12):
-                name = utils.get_display_name(await msg.get_sender())
+                sender = await msg.get_sender()
+                name = utils.get_display_name(sender)
+            phone = international_phone(getattr(sender, "phone", None))
+            if phone and not meta["outgoing"] and not meta.get("self_chat"):
+                meta["sender_phone"] = phone
             if name:
                 meta["speaker"] = name
         except (errors.RPCError, OSError, ValueError):
@@ -264,7 +321,7 @@ async def read_telegram(db, watch=False):
         if expires(msg) or event.chat_id is None:
             return
         chat = await event.get_chat()
-        row = telegram_row(msg, event.chat_id, utils.get_display_name(chat))
+        row = telegram_row(msg, event.chat_id, utils.get_display_name(chat), telegram_chat(chat))
         if not row:
             return
         if linked and msg.date < linked:
@@ -402,16 +459,27 @@ def wa_details(message):
     return text, meta, context
 
 
+def wa_phone(jid):
+    user, _, server = jid.partition("@")
+    if server == "s.whatsapp.net":
+        return international_phone(user.partition(":")[0])
+
+
 def wa_item(channel, mid, ts, name, message, mine, speaker=None):
     details = wa_details(message)
     if not (mid and channel and details and ts):
         return None
     text, meta, context = details
-    row = record(
-        "WhatsApp", channel, mid, instant(ts), name or channel.partition("@")[0], text, mine
-    )
+    phone = wa_phone(channel)
+    group = channel.endswith("@g.us")
+    title = name or phone or ("WhatsApp group" if group else "WhatsApp chat")
+    row = record("WhatsApp", channel, mid, instant(ts), title, text, mine)
     row["meta"].update(meta)
-    row["meta"]["group"] = channel.endswith("@g.us")
+    row["meta"]["group"] = group
+    if phone:
+        row["meta"]["conversation_phone"] = phone
+        if not mine:
+            row["meta"]["sender_phone"] = phone
     if mine or speaker:
         row["meta"]["speaker"] = "me" if mine else speaker
     if context.stanzaID:
@@ -454,6 +522,8 @@ def history_entries(event):
             if row:
                 if participant and not m.key.fromMe:
                     row["meta"]["participant"] = identifier("WhatsApp", participant)
+                    if phone := wa_phone(participant):
+                        row["meta"]["sender_phone"] = phone
                 yield row, m.message
 
 
@@ -471,33 +541,66 @@ def wa_directory(home):
             for jid, saved, profile, business in conn.execute(
                 "SELECT their_jid,full_name,push_name,business_name FROM whatsmeow_contacts"
             ):
-                names[identifier("WhatsApp", jid)] = (saved, profile or business)
+                names[identifier("WhatsApp", jid)] = (saved, profile or business, wa_phone(jid))
             for lid, phone in conn.execute("SELECT lid,pn FROM whatsmeow_lid_map"):
                 key = identifier("WhatsApp", lid + "@lid")
                 number = identifier("WhatsApp", phone + "@s.whatsapp.net")
-                saved, profile = names.get(number, (None, None))
-                alias, display = names.get(key, (None, None))
-                names[key] = (saved or alias, display or profile)
-                names[number] = (saved or alias, profile or display)
+                saved, profile, _ = names.get(number, (None, None, None))
+                alias, display, _ = names.get(key, (None, None, None))
+                phone = international_phone(phone)
+                names[key] = (saved or alias, display or profile, phone)
+                names[number] = (saved or alias, profile or display, phone)
+                if number in own or key in own:
+                    own.update((number, key))
     return names, own
+
+
+def missing_sender(meta, directory):
+    # An older page can introduce a participant whose phone mapping arrived
+    # after the linked device first connected.
+    participant = meta.get("participant")
+    if not participant or meta.get("outgoing") or meta.get("sender_phone"):
+        return False
+    contact = directory[0].get(participant)
+    return not contact or not contact[2]
 
 
 def identify_whatsapp(row, directory):
     names, own = directory
     meta = row["meta"]
     chat = meta["chat"]
-    saved, display = names.get(chat, (None, None))
+    saved, display, phone = names.get(chat, (None, None, None))
+    # Earlier imports used a bare routing ID as a title. Only restore a phone if
+    # the stored chat hash proves this was a phone JID.
+    title = row["title"]
+    if title.isascii() and title.isdigit():
+        if chat == identifier("WhatsApp", title + "@s.whatsapp.net"):
+            phone = international_phone(title)
+        elif chat == identifier("WhatsApp", title + "@lid"):
+            row["title"] = "WhatsApp chat"
+        elif chat == identifier("WhatsApp", title + "@g.us"):
+            meta["group"] = True
+            row["title"] = "WhatsApp group"
     if chat in own:
         meta["self_chat"] = True
         row["title"] = "Message yourself"
-    elif chat in names and not meta.get("group"):
-        row["title"] = saved or display or row["title"]
+    elif (chat in names or phone) and not meta.get("group"):
+        row["title"] = saved or display or phone or row["title"]
         meta["group"] = False
-    if meta["outgoing"]:
+        if phone:
+            meta["conversation_phone"] = phone
+    if meta["outgoing"] or meta.get("self_chat"):
         meta["speaker"] = "me"
+        meta.pop("sender_phone", None)
+        if meta.get("self_chat"):
+            meta.pop("conversation_phone", None)
         return
     sender = meta.get("participant") or (chat if chat in names and not meta.get("group") else None)
-    saved, display = names.get(sender, (None, None))
+    saved, display, phone = names.get(sender, (None, None, None))
+    if phone or meta.get("conversation_phone"):
+        meta.setdefault("sender_phone", phone or meta["conversation_phone"])
+    if meta.get("group") is False and meta.get("sender_phone"):
+        meta.setdefault("conversation_phone", meta["sender_phone"])
     name = meta.get("speaker") or display or saved
     if name:
         meta["speaker"] = name
@@ -507,11 +610,34 @@ def identify_whatsapp(row, directory):
         meta.pop("contact_name", None)
 
 
+def fingerprint_downloads(db):
+    # Files received before cross-chat matching shipped have no hashes yet.
+    with db.db() as conn:
+        files = conn.execute("""SELECT id,json_extract(meta,'$.media.path'),json_extract(meta,'$.media.mime')
+            FROM records WHERE kind='message' AND json_extract(meta,'$.media.path') IS NOT NULL
+            AND json_extract(meta,'$.media.sha256') IS NULL""").fetchall()
+    for mid, path, mime in files:
+        try:
+            data = tools_files.load(db.path.parent, path, MEDIA_LIMIT)
+        except tools_files.MailError:
+            continue
+        patch = {"sha256": hashlib.sha256(data).hexdigest()}
+        if (mime or "").startswith("image/") and (signature := image_signature(data)):
+            patch["visual"] = signature
+        with db.db() as conn:
+            conn.execute(
+                """UPDATE records SET meta=json_patch(meta,?) WHERE id=?
+                AND json_extract(meta,'$.media.path')=? AND json_extract(meta,'$.media.sha256') IS NULL""",
+                (json.dumps({"media": patch}), mid, path),
+            )
+
+
 def refresh_whatsapp(db):
     """Repair names on older imports without replaying history or replacing a newer message."""
     home = db.path.parent
     directory = wa_directory(home)
-    if not directory[0]:
+    fingerprint_downloads(db)
+    if not (home / "whatsapp.db").is_file():
         return directory
     # Older imports lost the sender. Match the exact chat and message ID on the paired
     # device. Only the routing columns are needed, no message content or key material.
@@ -519,7 +645,7 @@ def refresh_whatsapp(db):
         sqlite3.connect((home / "whatsapp.db").resolve().as_uri() + "?mode=ro", uri=True)
     ) as device:
         senders = {
-            identifier("WhatsApp", chat, mid): identifier("WhatsApp", sender)
+            identifier("WhatsApp", chat, mid): (identifier("WhatsApp", sender), wa_phone(sender))
             for chat, mid, sender in device.execute(
                 "SELECT chat_jid,message_id,sender_jid FROM whatsmeow_message_secrets WHERE chat_jid LIKE '%@g.us'"
             )
@@ -534,7 +660,9 @@ def refresh_whatsapp(db):
             if sender := senders.get(row["id"]):
                 meta["group"] = True
                 if not meta["outgoing"]:
-                    meta["participant"] = sender
+                    meta["participant"], phone = sender
+                    if phone:
+                        meta["sender_phone"] = phone
             identify_whatsapp(row, directory)
             if row["title"] != current["title"] or meta != json.loads(current["meta"]):
                 conn.execute(
@@ -548,7 +676,8 @@ def known_title(db, jid):
     with db.db() as conn:
         known = conn.execute(
             """SELECT title FROM records WHERE source='WhatsApp' AND kind='message'
-            AND json_extract(meta,'$.chat')=? AND title<>? ORDER BY date DESC LIMIT 1""",
+            AND json_extract(meta,'$.chat')=? AND title NOT IN (?, 'WhatsApp chat', 'WhatsApp group')
+            ORDER BY date DESC LIMIT 1""",
             (identifier("WhatsApp", jid), jid.partition("@")[0]),
         ).fetchone()
         return known[0] if known else None
@@ -570,6 +699,10 @@ def live_message(event, db=None):
         row["meta"]["participant"] = identifier(
             "WhatsApp", source.Sender.User + "@" + source.Sender.Server
         )
+        for sender in (source.Sender, source.SenderAlt):
+            if phone := wa_phone(sender.User + "@" + sender.Server):
+                row["meta"]["sender_phone"] = phone
+                break
     return row
 
 
@@ -586,7 +719,7 @@ async def read_whatsapp(home, db, seconds):
     from neonize.exc import NeonizeError
     from neonize.proto.Neonize_pb2 import ConnectFailureReason
 
-    from .whatsapp_history import WatchClient
+    from .whatsapp_history import Anchor, WatchClient, imported, remember
 
     # A bounded sync collects deliveries only. The long-running watcher is the sole
     # owner of the linked session and the only process permitted to ask for history.
@@ -642,12 +775,18 @@ async def read_whatsapp(home, db, seconds):
                 for chat in event.Data.conversations
                 if chat.ID.endswith("@g.us") and not chat.name
             }
-            directory = wa_directory(home)
+            if (
+                event.Data.syncType != event.Data.ON_DEMAND
+                or not directory[0]
+                or any(missing_sender(row["meta"], directory) for row, _ in entries)
+            ):
+                directory = await asyncio.to_thread(wa_directory, home)
             for row, _ in entries:
                 if title := titles.get(row["meta"]["chat"]):
                     row["title"] = title
                 identify_whatsapp(row, directory)
             db.put([r for r, _ in entries], insert_only=True)
+            imported(db, event.Data, entries)
             count += len(entries)
         if watch:
             client.history.received(event.Data)
@@ -655,10 +794,24 @@ async def read_whatsapp(home, db, seconds):
 
     @client.event(MessageEv)
     async def incoming(_, event):
-        nonlocal count
+        nonlocal count, directory
         row = live_message(event, db)
         if row:
+            if missing_sender(row["meta"], directory):
+                directory = await asyncio.to_thread(wa_directory, home)
             identify_whatsapp(row, directory)
+            chat = event.Info.MessageSource.Chat
+            remember(
+                db,
+                [
+                    Anchor(
+                        chat.User + "@" + chat.Server,
+                        event.Info.ID,
+                        row["meta"]["outgoing"],
+                        int(instant(event.Info.Timestamp).timestamp()),
+                    )
+                ],
+            )
             if linked and row["date"] < linked.isoformat():
                 if row["date"] >= history_cutoff(setup.load(home)["history"]).isoformat():
                     db.put([row], insert_only=True)

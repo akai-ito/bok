@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -40,14 +41,22 @@ def paths(root):
     }
 
 
-def parse(path):
+def parse(path, *, with_revision=False):
     text = path.read_text()
+    revision = {"revision": key(text)} if with_revision else {}
     title = path.stem.replace("-", " ").capitalize()
     if text.startswith("# "):
         heading, _, text = text.partition("\n")
         title = heading[2:].strip() or title
         text = text.removeprefix("\n")
-    return {"title": title, "body": text}
+    return {"title": title, "body": text, **revision}
+
+
+def details(root, p):
+    return {
+        "folder": p.parts[0] if len(p.parts) > 1 else "",
+        "date": datetime.fromtimestamp((root / p).stat().st_mtime, UTC).isoformat(),
+    }
 
 
 def listing(root, query=""):
@@ -62,7 +71,12 @@ def listing(root, query=""):
         ):
             continue
         start = max(0, index - 150)
-        yield {"id": i, "title": page["title"], "preview": body[start : start + 500]}
+        yield {
+            "id": i,
+            "title": page["title"],
+            "preview": body[start : start + 500],
+            **details(root, p),
+        }
 
 
 @contextmanager
@@ -145,7 +159,7 @@ def read(home, id):
     rel = paths(root).get(id)
     if not rel:
         raise ValueError("Page not found.")
-    return dict(parse(root / rel), revision=key((root / rel).read_text()))
+    return dict(parse(root / rel, with_revision=True), **details(root, rel))
 
 
 def install(app, home):
@@ -176,8 +190,8 @@ def install(app, home):
             return {"count": len(changes)}
 
     @app.get("/v1/memory/pages")
-    def pages():
-        return list(listing(current))
+    def pages(q: str = ""):
+        return list(listing(current, q.strip()))
 
     @app.get("/v1/memory/pages/{id}")
     def details(id: str):

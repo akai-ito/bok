@@ -4,6 +4,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import attention, mail, mailbox, memory, setup, tools, tools_contacts
 from .store import stamp
@@ -23,6 +24,13 @@ def calendar(cfg, days):
     with httpx.Client(auth=(cfg["apple_id"], cfg["app_password"]), timeout=120) as client:
         for cal in cfg["calendars"]:
             _, data = mail.dav(client, "REPORT", mail.url(mail.BASE, cal["url"]), report, 1)
+            # iCloud also reports the collection itself for an unbounded query.
+            # It has no event payload. A failed child resource still stops learning.
+            collection = urlsplit(cal["url"]).path.rstrip("/")
+            for node in data.findall(mail.DAV + "response"):
+                href = node.findtext(mail.DAV + "href")
+                if href and urlsplit(href).path.rstrip("/") == collection:
+                    data.remove(node)
             for res in mail.checked_responses(data, mail.CAL + "calendar-data"):
                 for event in mail.Calendar.from_ical(
                     res.findtext(".//" + mail.CAL + "calendar-data")
@@ -124,7 +132,9 @@ async def study(home, db, provider, cfg):
     path = Path("patterns") / (provider + ".md")
     root = home / "memory"
     page = root / path
-    total = 0
+    with db.db() as c:
+        total = c.execute("SELECT count(*) FROM learned WHERE source=?", (provider,)).fetchone()[0]
+    db.status("Learning · " + provider, total, "Checking history")
     while batch := await asyncio.to_thread(next, stream, None):
         if setup.load(home) != cfg or provider not in available(home, db):
             return False
@@ -185,7 +195,7 @@ async def learn(home, db):
         if cfg["complete"] and cfg["history"] != "none":
             sources = available(home, db)
             checked = {p: v for p, v in checked.items() if p in sources}
-            for provider in sorted(sources):
+            for provider in sorted(sources, key=lambda name: (name != "calendar", name)):
                 rev = cfg["history"] + str(cfg["addressbook"]) + str(cfg["calendar"])
                 if provider in ("WhatsApp", "Telegram"):
                     with db.db() as c:

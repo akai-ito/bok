@@ -1,14 +1,16 @@
 """Shared source tools. A search caches locators, never a searchable mail replica."""
 
+import asyncio
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Literal, get_args
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import mail, mailbox, organize, tools_contacts, tools_mail
+from . import mail, mailbox, memory, organize, tools_contacts, tools_mail
 from .mailbox import MailError
 from .tools_mail import mail_history
 
@@ -23,6 +25,18 @@ __all__ = [
 ]
 
 Provider = Literal["icloud", "outlook", "gmail"]
+Source = Literal[
+    "all",
+    "mail",
+    "calendar",
+    "contacts",
+    "whatsapp",
+    "telegram",
+    "memory",
+    "chat",
+    "saved",
+    "discovery",
+]
 
 
 class Args(BaseModel):
@@ -31,7 +45,7 @@ class Args(BaseModel):
 
 class Search(Args):
     query: str = Field(default="", max_length=500)
-    source: Literal["all", "mail", "calendar", "contacts", "whatsapp", "telegram"] = "all"
+    source: Source = "all"
     provider: Provider | None = None
     folder: str | None = None
     start: str | None = None
@@ -101,11 +115,11 @@ class Contact(Args):
 SPECS = {
     "search_sources": (
         Search,
-        "Search connected sources live, including IMAP sent and received, or synced WhatsApp and Telegram. Use simple literal text or empty query. Optional YYYY-MM-DD start inclusive, end exclusive. Default calendar window -90 to +366 days. Use returned ids and check errors and sync freshness. Messaging searches stored history.",
+        "Search all sources in parallel including live mail (sent and received), calendar, contacts, synced WhatsApp and Telegram, notebook memory, past Bok chats, saves and discoveries. Narrow with source if needed. Use simple literal text or empty query. Optional YYYY-MM-DD start inclusive, end exclusive. Memory dates are edits. Default calendar window -90 to +366 days. Use returned ids and check errors and sync freshness. For another page use exactly next_offset. Stop at null. Messaging matches text, chat, sender, quote and media type. Try image for photos. History can be partial.",
     ),
     "open_item": (
         Open,
-        "Open a result or trigger id. thread=true follows actual email headers or nearby chat messages. part exports an original mail attachment to the workspace, or 0 for a contact photo. offset pages body characters or thread items.",
+        "Open a result or trigger id. thread=true follows actual email headers or nearby chat messages. part exports an original mail attachment to the workspace, or 0 for a contact photo. offset pages body characters or thread items. Opening one message with media also checks other chats for matching files or similar photos.",
     ),
     "mailbox_info": (Info, "List live folders, addresses, aliases and change access."),
     "change_mail": (
@@ -242,6 +256,16 @@ def message_sync(home, db, sources):
         connected = config(home, key) is not None
         with db.db() as conn:
             row = conn.execute("SELECT last,status FROM sync WHERE source=?", (service,)).fetchone()
+            recovery = conn.execute(
+                "SELECT status FROM sync WHERE source=?", (service + " history",)
+            ).fetchone()
+            coverage = conn.execute(
+                """SELECT count(*) AS messages, min(date) AS earliest, max(date) AS newest,
+                   count(json_extract(meta,'$.media')) AS attachments,
+                   count(json_extract(meta,'$.media.path')) AS downloaded
+                   FROM records WHERE kind='message' AND source=?""",
+                (service,),
+            ).fetchone()
         last, status = row if row else (None, "No sync recorded")
         stale = (
             not connected
@@ -254,7 +278,10 @@ def message_sync(home, db, sources):
             "status": status if connected else "Disconnected",
             "last_sync": last,
             "stale": stale,
+            "history_available": dict(coverage) if connected else None,
         }
+        if connected and recovery:
+            sync[key]["history_recovery"] = recovery[0]
         if not connected:
             if len(sources) == 1:
                 warnings.append(service + " is disconnected. Connect it in setup.")
@@ -265,12 +292,19 @@ def message_sync(home, db, sources):
 
 
 def messages(db, service, query, start, end, count):
-    filters = [
-        "kind='message'",
-        "source=?",
-        "instr(lower(title||' '||body||' '||coalesce(json_extract(meta,'$.speaker'),'')),lower(?))>0",
-    ]
-    values = [service, query]
+    filters = ["kind='message'", "source=?"]
+    values = [service]
+    if query.strip():
+        # Match across sender, group, caption and attachment. SQLite lower() is ASCII-only.
+        words = query.casefold().split()
+        filters.append("""matches(title || ' ' || body || ' ' ||
+            coalesce(json_extract(meta,'$.speaker'),'') || ' ' ||
+            coalesce(json_extract(meta,'$.sender_phone'),'') || ' ' ||
+            coalesce(json_extract(meta,'$.conversation_phone'),'') || ' ' ||
+            coalesce(json_extract(meta,'$.conversation_username'),'') || ' ' ||
+            coalesce(json_extract(meta,'$.contact_name'),'') || ' ' ||
+            coalesce(json_extract(meta,'$.quote'),'') || ' ' ||
+            coalesce(json_extract(meta,'$.media.mime'),''))""")
     if start:
         filters.append("date>=?")
         values.append(start.isoformat())
@@ -278,6 +312,13 @@ def messages(db, service, query, start, end, count):
         filters.append("date<?")
         values.append(end.isoformat())
     with db.db() as conn:
+        if query.strip():
+
+            def matches(text):
+                content = text.casefold()
+                return all(word in content for word in words)
+
+            conn.create_function("matches", 1, matches)
         return [
             db.unpack(row)
             for row in conn.execute(
@@ -289,8 +330,46 @@ def messages(db, service, query, start, end, count):
         ]
 
 
+def memory_row(key, data):
+    return {
+        "id": "memory-" + key,
+        "kind": "memory",
+        "source": "Notebook",
+        "title": data["title"],
+        "date": data["date"],
+        "body": data["body"] if "body" in data else data["preview"],
+        "meta": {"linked": key, "folder": data["folder"], "revision": data.get("revision")},
+    }
+
+
+def notebook(home, query, start=None, end=None):
+    for page_data in memory.listing(home / "memory", query.strip()):
+        if start and page_data["date"] < start.isoformat():
+            continue
+        if end and page_data["date"] >= end.isoformat():
+            continue
+        yield memory_row(page_data["id"], page_data)
+
+
+def bok_matches(db, query, sources, start, end, count):
+    for kind in sorted(sources):
+        yield from db.search(
+            query,
+            kind,
+            count,
+            0,
+            model=True,
+            start=start and start.isoformat(),
+            end=end and end.isoformat(),
+        )
+
+
 def remote(home, db, query, sources, provider, folder, start, end, count):
     jobs = {}
+    if "memory" in sources:
+        jobs["Notebook"] = (notebook, home, query, start, end)
+    if local := sources.intersection({"chat", "saved", "discovery"}):
+        jobs["Bok"] = (bok_matches, db, query, local, start, end, count)
     providers = mailbox.configured(home)
     if "mail" in sources:
         for name in [provider] if provider else providers:
@@ -313,7 +392,7 @@ def remote(home, db, query, sources, provider, folder, start, end, count):
 
     items = []
     errors = []
-    with ThreadPoolExecutor(max_workers=min(len(jobs), 7)) as pool:
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         futures = {source: pool.submit(run, job) for source, job in jobs.items()}
         for name, future in futures.items():
             try:
@@ -328,8 +407,27 @@ def remote(home, db, query, sources, provider, folder, start, end, count):
     return items, errors
 
 
-def page(rows, limit, offset):
-    rows.sort(key=lambda row: (row["date"], row["id"]), reverse=True)
+def page(rows, limit, offset, query):
+    term = query.strip().casefold()
+    rows.sort(
+        key=lambda row: (
+            # A chat name repeats on every message. Don't let it flood the first page.
+            bool(term) and row["kind"] != "message" and row["title"].strip().casefold() == term,
+            row["date"],
+            row["id"],
+        ),
+        reverse=True,
+    )
+    if term and len({row["kind"] for row in rows}) > 1:
+        # Keep one lead per source on broad searches, even after a busy inbox returns.
+        leads, rest = {}, []
+        for row in rows:
+            key = (row["kind"], row["source"] if row["kind"] == "message" else "")
+            if key in leads:
+                rest.append(row)
+            else:
+                leads[key] = row
+        rows = [*leads.values(), *rest]
     return rows[offset : offset + limit]
 
 
@@ -358,10 +456,26 @@ def brief(row, chars=320, offset=0):
         "reply",
         "quote",
         "speaker",
+        "sender_phone",
+        "conversation_phone",
+        "conversation_username",
+        "contact_name",
+        "self_chat",
+        "group",
         "media",
+        "revision",
+        "link",
+        "hook",
+        "why",
     )
     result = {k: row[k] for k in ("id", "kind", "title", "source", "date")}
     result.update({k: meta[k] for k in public if meta.get(k) is not None})
+    if row["kind"] == "message":
+        result["speaker"] = "me" if meta.get("outgoing") else meta.get("speaker") or "unknown"
+        if meta.get("media"):
+            result["media"] = {
+                k: v for k, v in meta["media"].items() if k not in ("sha256", "visual")
+            }
     text = row["body"]
     if meta.get("notes"):
         text += "\n" + meta["notes"]
@@ -383,27 +497,55 @@ def search(
     limit=10,
     offset=0,
 ):
-    sources = (
-        {"mail", "calendar", "contacts", "whatsapp", "telegram"} if source == "all" else {source}
-    )
+    sources = set(get_args(Source)) - {"all"} if source == "all" else {source}
     if provider or folder:
         if "mail" not in sources:
             raise MailError("Provider and folder are for mail only.")
         sources = {"mail"}
-    first = date.fromisoformat(start) if start else None
-    last = date.fromisoformat(end) if end else None
+
+    def boundary(value):
+        if not value:
+            return None
+        try:
+            if len(value) == 10:
+                return date.fromisoformat(value)
+            if sources <= {"whatsapp", "telegram"}:
+                instant = datetime.fromisoformat(value)
+                if instant.tzinfo is None:
+                    from . import setup
+
+                    instant = instant.replace(tzinfo=ZoneInfo(setup.load(home)["timezone"]))
+                return instant.astimezone(UTC)
+        except ValueError:
+            pass
+        raise MailError("Use YYYY-MM-DD dates, with end the day after the last day. Omit times.")
+
+    first, last = boundary(start), boundary(end)
+    if isinstance(first, datetime) or isinstance(last, datetime):
+
+        def instant(value):
+            return (
+                datetime.combine(value, datetime.min.time(), UTC) if type(value) is date else value
+            )
+
+        first, last = instant(first), instant(last)
     if first and last and first >= last:
         raise MailError("End must be after start.")
     sync, warnings = message_sync(home, db, sources)
     sources.difference_update(key for key, state in sync.items() if not state["connected"])
     rows, errors = (
-        remote(home, db, query, sources, provider, folder, first, last, limit + offset)
+        remote(home, db, query, sources, provider, folder, first, last, limit + offset + 1)
         if sources
         else ([], [])
     )
-    items = page(rows, limit, offset)
+    items = page(rows, limit, offset, query)
     remember(db, items)
-    return {"items": [brief(row) for row in items], "errors": errors + warnings, "sync": sync}
+    return {
+        "items": [brief(row) for row in items],
+        "next_offset": offset + limit if len(rows) > offset + limit else None,
+        "errors": errors + warnings,
+        "sync": sync,
+    }
 
 
 def library_dates(home, db, start, end):
@@ -420,43 +562,118 @@ def library_dates(home, db, start, end):
     return sorted(rows, key=lambda r: r["date"])
 
 
-def library_search(home, db, query, kind, limit, offset):
-    """Mix live results with the app’s own records after owner setup."""
-    if kind not in ("", "mail", "event", "contact", "attach"):
-        return db.search(query, kind, limit, offset)
-    count = limit + offset
-    configured = mailbox.configured(home)
-    sources = set()
-    if configured and kind in ("", "mail", "attach"):
-        sources.add("mail")
-    if "icloud" in configured:
-        if kind in ("", "event", "attach"):
-            sources.add("calendar")
-        if kind == "contact" or query and kind == "":
-            sources.add("contacts")
-    rows = []
-    if sources:
-        rows, errors = remote(home, db, query, sources, None, None, None, None, count)
-        if errors:
-            raise MailError(" ".join(errors))
-    if kind in ("", "attach") and not query:
-        rows = [
-            r
-            for r in rows
-            if r["kind"] != "event" or r["date"][:10] <= datetime.now(UTC).date().isoformat()
-        ]
-    if not kind or kind == "attach":
+def local_matches(db, query, kind, count):
+    if kind in ("", "attach", "message"):
+        rows = []
+        for service in ("WhatsApp", "Telegram"):
+            rows.extend(messages(db, service, query, None, None, count))
+        if kind == "message":
+            return rows
         with db.db() as conn:
             kinds = {x[0] for x in conn.execute("SELECT DISTINCT kind FROM records")}
-        kinds = kinds & {"saved", "discovery", "workout", "message"} if kind else kinds | {"chat"}
-        for category in sorted(kinds - LOCATION.keys()):
-            batch = db.search(query, category, count, 0)
+        kinds = kinds & {"saved", "discovery", "workout"} if kind else kinds | {"chat"}
+        for category in sorted(kinds - LOCATION.keys() - {"message"}):
             rows.extend(
                 r
-                for r in batch
+                for r in db.search(query, category, count, 0)
                 if not (category == "discovery" and r["meta"].get("state") == "saved")
             )
-    results = page(rows, limit, offset)
+        return rows
+    return db.search(query, kind, count, 0)
+
+
+def library_sources(home, kind, query):
+    configured = mailbox.configured(home)
+    sources = []
+    if kind == "memory" or (not kind and query.strip()):
+        sources.append("Notebook")
+    if kind not in ("mail", "event", "contact", "memory"):
+        sources.append("Bok")
+    if kind in ("", "mail", "attach"):
+        sources.extend(configured)
+    if "icloud" in configured:
+        if kind in ("", "event", "attach"):
+            sources.append("calendar")
+        if kind == "contact" or (query and not kind):
+            sources.append("contacts")
+    return sources
+
+
+def source_rows(home, db, query, kind, count, source, cancelled):
+    if source == "Notebook":
+        return list(notebook(home, query))
+    if source == "Bok":
+        return local_matches(db, query, kind, count)
+    if source in mailbox.HOSTS:
+        return list(
+            tools_mail.scan(
+                home, source, query, None, None, None, count, recent=not query, cancelled=cancelled
+            )
+        )
+    cfg = mailbox.account(home, "icloud")
+    if source == "contacts":
+        return list(tools_contacts.contacts(cfg, query))
+    return [
+        r
+        for r in event_rows(cfg, query, None, None)
+        if query or kind == "event" or r["date"][:10] <= datetime.now(UTC).date().isoformat()
+    ]
+
+
+async def search_pages(home, db, query, kind, limit, offset):
+    """Publish the merged top page again as each provider finishes."""
+    pending = library_sources(home, kind, query)
+    cancelled = threading.Event()
+
+    async def run(source):
+        try:
+            rows = await asyncio.to_thread(
+                source_rows, home, db, query, kind, limit + offset, source, cancelled
+            )
+            return source, rows, None
+        except Exception as exc:  # noqa: BLE001 - isolate and redact remote failures
+            return (
+                source,
+                [],
+                source
+                + " · "
+                + (
+                    str(exc)
+                    if isinstance(exc, MailError)
+                    else "Search failed. Check the connection."
+                ),
+            )
+
+    jobs = [asyncio.create_task(run(s)) for s in pending]
+    rows = []
+    errors = []
+    try:
+        if not jobs:
+            yield {"items": [], "pending": [], "errors": []}
+        for future in asyncio.as_completed(jobs):
+            source, items, error = await future
+            pending.remove(source)
+            rows.extend(items)
+            if error:
+                errors.append(error)
+            results = page(rows, limit, offset, query)
+            await asyncio.to_thread(remember, db, results)
+            yield {"items": results, "pending": list(pending), "errors": list(errors)}
+    finally:
+        cancelled.set()
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+
+
+def library_search(home, db, query, kind, limit, offset):
+    rows = []
+    for source in library_sources(home, kind, query):
+        try:
+            rows.extend(source_rows(home, db, query, kind, limit + offset, source, None))
+        except Exception:  # noqa: BLE001 - private transport diagnostics
+            raise MailError(source + " · Search failed. Check the connection.") from None
+    results = page(rows, limit, offset, query)
     remember(db, results)
     return results
 
@@ -516,8 +733,61 @@ def chat_thread(db, row, offset):
     return history
 
 
+def media_matches(db, row):
+    """Find identical files and likely visual matches. A match does not establish authorship."""
+    media = row["meta"]["media"]
+    if not (media.get("sha256") or media.get("visual")):
+        return {"status": "No content fingerprint available", "items": []}
+    hits = []
+    with db.db() as conn:
+        for record in conn.execute(
+            """SELECT * FROM records WHERE kind='message' AND id<>?
+            AND json_extract(meta,'$.media') IS NOT NULL ORDER BY date DESC""",
+            (row["id"],),
+        ):
+            other = db.unpack(record)
+            candidate = other["meta"]["media"]
+            if media.get("sha256") and media["sha256"] == candidate.get("sha256"):
+                label = "Same file"
+            elif (
+                media.get("visual")
+                and candidate.get("visual")
+                and (int(media["visual"], 16) ^ int(candidate["visual"], 16)).bit_count() <= 5
+            ):
+                label = "Possible visual match, verify both originals"
+            else:
+                continue
+            hits.append({"match": label, **brief(other)})
+    hits.sort(key=lambda x: x["match"] != "Same file")
+    return {
+        "status": "Only fingerprinted attachments compared. Sender may have forwarded it.",
+        "items": hits[:10],
+    }
+
+
+def readable(home, db, key):
+    if key.startswith("memory-"):
+        page_id = key.removeprefix("memory-")
+        try:
+            return memory_row(page_id, memory.read(home, page_id))
+        except ValueError:
+            raise MailError("Notebook page not found. Search again.") from None
+    if key.startswith("chat-"):
+        with db.db() as conn:
+            hit = next(db.matching_chats(conn, "", 1, model=True, turn=key[5:]), None)
+            if not hit:
+                raise MailError("Chat is no longer available.")
+            return db.unpack(hit)
+    ref = lookup(db, key)
+    if not ref or ref["kind"] not in {*LOCATION, "message", "saved", "discovery"}:
+        raise MailError("Search for the item again.")
+    if ref["kind"] == "discovery" and ref["meta"].get("state") in ("dismissed", "saved"):
+        raise MailError("Discovery is no longer available.")
+    return ref
+
+
 def open_item(home, db, id, thread=False, part=None, offset=0):
-    ref = item(db, id)
+    ref = readable(home, db, id)
     if part is not None and thread:
         raise MailError("Choose a thread or one attachment.")
     if thread:
@@ -547,6 +817,8 @@ def open_item(home, db, id, thread=False, part=None, offset=0):
         raise MailError("Choose a listed attachment.")
     row = fetch(home, ref, full=True)
     result = brief(row, 16000, offset)
+    if row["kind"] == "message" and row["meta"].get("media"):
+        result["media_matches"] = media_matches(db, row)
     if row["kind"] == "contact":
         result["fields"] = row["meta"]["fields"]
     return result

@@ -1,67 +1,161 @@
 import SwiftUI
+import ParallaxLogic
 
 struct LibraryPage: View {
   @Environment(Session.self) private var m
+  @Environment(\.dynamicTypeSize) private var size
   @State private var selection = LibrarySection.saved
   @State private var bookmarks: [Item]?
   @State private var problem: String?
   @State private var request = UUID()
+  @State private var notebook = false
   private var practice = PracticeWords()
+  #if DEBUG
+    @State private var lab = false
+  #endif
 
-  private var showingSaved: Bool {
-    m.area == .library && m.sheet == nil && selection == .saved
-  }
+  private var visible: Bool { m.area == .library && m.sheet == nil && !notebook }
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: Measure.gutter) {
+        if m.connection != nil {
+          if !m.drafts.isEmpty { drafts }
+          work
+        }
+        shortcuts
         LibraryPicker(selection: $selection)
         if selection == .saved {
           saved
         } else {
           discoveries
         }
-        LibraryShortcuts(
-          word: practice.current, draftCount: m.drafts.count,
-          practice: { m.sheet = .words },
-          next: practice.words.count > 1 ? { practice.next() } : nil,
-          mail: { m.sheet = .mail },
-          drafts: {
-            if m.drafts.count == 1, let draft = m.drafts.first {
-              Task { await m.review(draft.id) }
-            } else {
-              m.sheet = .draft
-            }
-          },
-          messages: { m.sheet = .message })
-      }.padding(.horizontal, 18).padding(.top, 76).padding(.bottom, Measure.gutter)
-        .buttonStyle(.plain)
+        words
+        diagnostics
+      }
+      .padding(.horizontal, Measure.gutter).padding(.top, 76).padding(.bottom, Measure.gutter)
+      .buttonStyle(.plain)
     }
-    .task(id: showingSaved) {
-      if showingSaved { await load() }
+    .task(id: visible) {
+      if visible {
+        async let home: Void = m.refresh()
+        await load()
+        await home
+      }
     }
     .refreshable {
       await m.refresh()
-      if showingSaved { await load() }
+      if visible { await load() }
+    }
+    .sheet(isPresented: $notebook) {
+      if let connection = m.connection {
+        NavigationStack {
+          MemoryPages(connection: connection)
+            .toolbar {
+              ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { notebook = false }
+              }
+            }
+        }
+      }
     }
   }
 
-  @ViewBuilder private var saved: some View {
+  private var work: some View {
+    let latest = m.latestUpdate
+    return Button {
+      Task { await m.openUpdates() }
+    } label: {
+      VStack(alignment: .leading, spacing: Measure.inset) {
+        HStack {
+          Label("Assistant Updates", systemImage: "sparkles")
+            .font(TypeStyle.filter).foregroundStyle(Ink.passage)
+          Spacer()
+          if let latest, let when = LibraryGroup.date(latest.date), !size.isAccessibilitySize {
+            Text(when, style: .relative).font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+          }
+          arrow
+        }
+        if let latest {
+          let text = latest.body.replacingOccurrences(
+            of: #"^(Assistant [Uu]pdates?[: ]*\s*)+"#, with: "", options: .regularExpression)
+          Text(verbatim: LibraryMarkdown.preview(text))
+            .font(.system(.title3, design: .serif)).lineSpacing(2).lineLimit(3)
+        } else {
+          Text("Updates from your connected accounts will appear here.")
+            .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        }
+      }.padding(Measure.content).frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+          RoundedRectangle(cornerRadius: Measure.cardRadius, style: .continuous)
+            .fill(LinearGradient(colors: [Ink.Figure.gold.opacity(0.16), Ink.underlay],
+                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+        }.contentShape(Rectangle()).multilineTextAlignment(.leading)
+    }.accessibilityLabel("Assistant Updates").accessibilityValue(LibraryMarkdown.preview(latest?.body ?? ""))
+  }
+
+  private var arrow: some View {
+    Image(systemName: "chevron.right").glyph(12).foregroundStyle(Ink.secondary)
+      .accessibilityHidden(true)
+  }
+
+  private var drafts: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text("Recently saved").font(TypeStyle.caption.weight(.medium))
-        .foregroundStyle(Ink.secondary).accessibilityAddTraits(.isHeader)
-        .padding(.bottom, Measure.tight)
+      Button {
+        m.sheet = .draft
+      } label: {
+        HStack(spacing: Measure.gap) {
+          Image(systemName: "square.and.pencil")
+          Text("Review drafts").font(TypeStyle.headline)
+          Text(m.drafts.count.formatted()).font(TypeStyle.filter)
+          Spacer()
+          arrow
+        }.foregroundStyle(Ink.review).frame(minHeight: Measure.hit).contentShape(Rectangle())
+      }.accessibilityLabel("Review drafts").accessibilityValue(m.drafts.count.formatted())
+      ForEach(m.drafts.prefix(2)) { draft in
+        if draft.id != m.drafts.first?.id { Divider() }
+        Button {
+          Task { await m.review(draft.id) }
+        } label: {
+          VStack(alignment: .leading, spacing: Measure.tight) {
+            Text(draft.title).font(TypeStyle.label).lineLimit(1)
+            Text(verbatim: m.localEdits[draft.id] ?? draft.body)
+              .font(TypeStyle.detail).foregroundStyle(Ink.secondary).lineLimit(2)
+          }.frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+            .padding(.vertical, Measure.inset).multilineTextAlignment(.leading)
+            .contentShape(Rectangle())
+        }
+      }
+    }
+  }
+
+  private var saved: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack {
+        Text("Recently saved").font(TypeStyle.headline).accessibilityAddTraits(.isHeader)
+        Spacer()
+        if m.connection != nil {
+          Button {
+            m.sheet = .saved
+          } label: {
+            HStack(spacing: Measure.tight) {
+              Text("All saved").font(TypeStyle.filter)
+              arrow
+            }.foregroundStyle(Ink.secondary).frame(minHeight: Measure.hit)
+          }
+        }
+      }
       if m.connection == nil {
-        Text("Connect in Settings to see saved items.").font(TypeStyle.detail)
-          .foregroundStyle(Ink.secondary).padding(.vertical, Measure.content)
+        Button("Connect in Settings") { m.sheet = .settings }
+          .font(TypeStyle.detail).frame(minHeight: Measure.hit)
       } else if let problem {
         Text(problem).font(TypeStyle.detail).foregroundStyle(Ink.warning)
         Button("Try again") { Task { await load() } }.frame(minHeight: Measure.hit)
       } else if let bookmarks {
         if bookmarks.isEmpty {
-          Text("Save a chat answer or a discovery to find it here.")
+          Text("Bookmark an answer, a quote or a discovery to keep it here.")
             .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-            .padding(.vertical, Measure.content)
+            .padding(.bottom, Measure.inset)
         }
         ForEach(bookmarks) { item in
           if item.id != bookmarks.first?.id { Divider() }
@@ -71,10 +165,8 @@ struct LibraryPage: View {
             m.sheet = .saved
           } label: {
             BookmarkLabel(
-              title: item.meta?.restricted == true ? "Private bookmark" : item.title,
-              source: discovery
-                ? "From Discoveries"
-                : item.meta?.from == "Conversation" ? "From a chat" : item.source,
+              title: item.meta?.restricted == true ? "Private bookmark" : item.displayTitle,
+              source: discovery ? "From Discoveries" : item.meta?.from ?? item.source,
               discovery: discovery)
           }
         }
@@ -82,11 +174,89 @@ struct LibraryPage: View {
         WorkingLabel(title: "Loading saved items").padding(.vertical, Measure.content)
       }
     }
-    if m.connection == nil {
-      action("Settings", symbol: "gearshape") { m.sheet = .settings }
-    } else {
-      action("All saved", symbol: "arrow.right") { m.sheet = .saved }
+  }
+
+  private var shortcuts: some View {
+    let layout = size.isAccessibilitySize
+      ? AnyLayout(VStackLayout(spacing: Measure.gap))
+      : AnyLayout(HStackLayout(spacing: Measure.gap))
+    return layout {
+      shortcut("Mail", symbol: "tray", colour: Ink.Figure.blue) { m.sheet = .mail }
+      shortcut("Messages", symbol: "bubble.left.and.bubble.right", colour: Ink.Figure.teal) {
+        m.sheet = .message
+      }
+      if m.connection != nil {
+        shortcut("Notebook", symbol: "book.closed", colour: Ink.Figure.gold) { notebook = true }
+      }
     }
+  }
+
+  private var words: some View {
+      HStack {
+        Button {
+          m.sheet = .words
+        } label: {
+          HStack(spacing: Measure.inset) {
+            Image(systemName: "character.book.closed").glyph()
+            Text("Word practice").font(TypeStyle.detail)
+            Spacer(minLength: 0)
+            if let word = practice.current {
+              Text(word).font(.system(.body, design: .serif)).foregroundStyle(Ink.passage)
+                .lineLimit(1).layoutPriority(-1)
+            }
+          }.frame(minHeight: Measure.hit).contentShape(Rectangle())
+        }.accessibilityLabel("Word practice").accessibilityValue(practice.current ?? "Add a word")
+        if practice.words.count > 1 {
+          Button {
+            practice.next()
+          } label: {
+            Image(systemName: "arrow.right").glyph(16)
+              .frame(width: Measure.hit, height: Measure.hit)
+          }.accessibilityLabel("Next word")
+        }
+      }
+  }
+
+  private func shortcut(_ title: String, symbol: String, colour: Color,
+                        open: @escaping () -> Void) -> some View {
+    Button(action: open) {
+      let layout = size.isAccessibilitySize
+        ? AnyLayout(HStackLayout(spacing: Measure.inset))
+        : AnyLayout(VStackLayout(spacing: Measure.gap))
+      layout {
+        Image(systemName: symbol).glyph(22).foregroundStyle(colour).frame(height: 28)
+        Text(title).font(TypeStyle.filter)
+      }
+      .frame(maxWidth: .infinity, minHeight: Measure.hit)
+      .padding(.vertical, Measure.inset).background(Ink.surface, in: .rect(cornerRadius: Measure.artRadius))
+      .contentShape(Rectangle())
+    }.accessibilityLabel(title)
+  }
+
+  private var diagnostics: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Divider().padding(.bottom, Measure.inset)
+      DisclosureGroup("Utilities") {
+      Button {
+        m.sheet = .usage
+      } label: {
+        Label("Server activity", systemImage: "chart.bar")
+          .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+          .contentShape(Rectangle())
+      }
+      #if DEBUG
+        Button {
+          lab = true
+        } label: {
+          Label("Design Lab", systemImage: "swatchpalette")
+            .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+            .contentShape(Rectangle())
+        }.fullScreenCover(isPresented: $lab) {
+          Specimens(embedded: true).preferredColorScheme(.dark)
+        }
+      #endif
+      }
+    }.font(TypeStyle.detail).foregroundStyle(Ink.secondary)
   }
 
   @ViewBuilder private var discoveries: some View {
@@ -99,8 +269,8 @@ struct LibraryPage: View {
           DiscoveryArt(item: item).frame(maxWidth: .infinity).frame(height: 142)
             .background(Ink.surface, in: .rect(cornerRadius: Measure.cardRadius))
             .clipShape(.rect(cornerRadius: Measure.cardRadius)).accessibilityHidden(true)
-          Text(item.title).font(.system(.title2, design: .serif))
-          Text(item.meta?.topic ?? item.source).font(TypeStyle.caption)
+          Text(item.displayTitle).font(.system(.title2, design: .serif))
+          Text(LibraryMarkdown.preview(item.meta?.topic ?? item.source)).font(TypeStyle.caption)
             .foregroundStyle(Ink.secondary)
         }.multilineTextAlignment(.leading).contentShape(Rectangle())
       }

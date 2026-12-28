@@ -109,6 +109,9 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
     Shell()
       .task { await model.refresh() }
       .task(id: model.connection) { await model.loadModels() }
+      .task(id: model.hasStudio && model.mode == .studio) {
+        if model.mode == .studio && model.hasStudio && model.studioModel == nil { await model.loadStudio() }
+      }
       .onChange(of: phase) { _, value in
         if value == .active, Date().timeIntervalSince(model.lastRefresh) > 60 {
           Task { await model.refresh() }
@@ -306,6 +309,7 @@ struct Shell: View {
             Image(systemName: "square.and.pencil").roundGlass()
           }.accessibilityLabel("New chat")
         }
+        if m.turns.isEmpty && m.thread == nil {
         Button {
           m.composerFocused = false
           m.sheet = .plans
@@ -321,6 +325,7 @@ struct Shell: View {
               }
           }.roundGlass()
         }.accessibilityLabel("Plans")
+        }
       } else if m.area == .health {
         Button {
           m.trainingDate = .now
@@ -373,7 +378,7 @@ struct Dock: View {
       ForEach(Area.allCases) { area in
         let here = m.area == area
         Button {
-          m.area = area
+          if area == .home && here { m.fresh() } else { m.area = area }
         } label: {
           Group {
             if area == .home {
