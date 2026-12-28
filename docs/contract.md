@@ -16,7 +16,8 @@ attachment previews, mailbox actions and saving a verified reply to Drafts.
 | PUT /v1/models/{purpose} | Save a valid model ID for chat, mail or discovery |
 | GET /v1/receipts | Whether routine receipt acknowledgements are enabled |
 | PUT /v1/receipts?enabled=true | Opt in for future complete requests, or pass false to disable |
-| GET /v1/discoveries | Available findings and at most one featured ID per UTC day |
+| GET /v1/discoveries | Up to 120 recent findings and at most one featured ID per UTC day |
+| GET /v1/discoveries?origins=id1,id2 | Findings for up to 60 incoming item IDs, with no featured item. A single ID can also use `?origin=id` |
 | POST /v1/discoveries | Research a public topic. The response indicates whether a new finding was stored |
 | POST /v1/discoveries/{id}/saved | Keep the source and its explanation in Saved |
 | POST /v1/discoveries/{id}/dismissed | Hide a finding and retain its identity for duplicate prevention |
@@ -35,7 +36,7 @@ attachment previews, mailbox actions and saving a verified reply to Drafts.
 | POST /v1/workouts | Store day, name, duration in seconds and sets |
 
 A searchable item has `id`, `kind`, `source`, `title`, `body`, `date` and `meta`. Kinds are
-`chat`, `mail`, `message`, `event`, `saved`, `draft`, `sleep`, `workout`, `discovery`, `mailbox` and `queued`. HealthKit reads
+`chat`, `mail`, `message`, `event`, `contact`, `memory`, `saved`, `draft`, `sleep`, `workout`, `discovery`, `mailbox` and `queued`. HealthKit reads
 are device-only. The server stores manually entered sets. The date is a local calendar day for
 all-day entries and an ISO timestamp for timed entries. Event metadata includes the provider UID.
 
@@ -59,6 +60,23 @@ exchange within the latest 100 turns.
 Use `kind=attach` for a source picker. Ineligible records are excluded before pagination. A blank
 attachment or global search omits future events. Type a query to include future plans. The model
 boundary independently checks every selected record and its provenance.
+
+## Discoveries in context
+
+When background work is enabled, the Studio can select public subjects from a new message
+or received mail. The private notebook page **Discovery preferences** guides selection.
+A hosted research turn receives only the selected public subject, category and date.
+A finding requires a public HTTPS primary source seen during completed search activity.
+
+The shelf returns `featured` and `items`. For an automatic finding, `meta.topic` names the
+subject, `meta.link` opens its primary source and `meta.why` explains its relevance.
+`meta.discovery` contains `origins` (incoming record IDs), `references` (title and URL),
+`images` (title, URL and source page) and `followUps` (editable questions). Discoveries
+can link to several messages without editing any of them. Routine repeats reuse an entry.
+Dismissed findings stay hidden. Automatic findings never trigger alerts or featured placement.
+On iPhone, **Remind me** in a discovery schedules one local notification only after Schedule
+is tapped. The device stores the record ID and chosen time. Tapping the notification reopens
+the record. Rescheduling replaces it, and dismissal cancels it. No calendar entry is created.
 
 ## Streaming
 

@@ -1,0 +1,211 @@
+"""Private contextual discovery. Local and web calls use scripted streams."""
+
+import asyncio
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from parallax import api, attention, discoveries, setup_auth
+from parallax.discovery_context import consider, evidence
+from parallax.store import Store, stamp
+
+BASE = "https://museum.example.org/"
+SUBJECT = "Paper Wheels"
+
+
+def topic(subject=SUBJECT, **values):
+    return {
+        "subject": subject,
+        "category": "book",
+        "item": 1,
+        "public": True,
+        "why": "A private local reason.",
+        **values,
+    }
+
+
+def entry(subject=SUBJECT):
+    return {
+        "title": subject,
+        "hook": "A simple optical experiment",
+        "publisher": "Workshop",
+        "body": "A wheel with narrow slits makes the successive drawings appear to move.",
+        "url": BASE + "wheel",
+        "references": [
+            {"title": "Instructions", "url": BASE + "guide"},
+            {"title": "Not read", "url": BASE + "unknown"},
+        ],
+        "images": [
+            {"title": "Wheel", "url": BASE + "image.jpg", "source": BASE + "wheel"},
+            {"title": "Unverified", "url": BASE + "unseen.jpg", "source": BASE + "wheel"},
+        ],
+        "followUps": ["How can I build one?"],
+    }
+
+
+def exchange(
+    db, key="one", body="Private conversation about Paper Wheels.", kind="message", **meta
+):
+    item = {
+        "id": key,
+        "kind": kind,
+        "title": "Private room",
+        "source": "Example",
+        "date": stamp(),
+        "body": body,
+        "meta": {"speaker": "Private visitor", "outgoing": False, **meta},
+    }
+    db.put([item])
+    return {"new": [attention.excerpt(db, item, 2000)]}
+
+
+class Research:
+    def __init__(self, *picks):
+        self.picks = picks
+        self.web = []
+        self.studio = []
+        self.links = [{"url": BASE + s} for s in ("wheel", "guide", "image.jpg")]
+
+    async def __call__(self, mode, query, prompt, **opts):
+        assert not opts.get("assistant")
+        if mode == "studio":
+            assert not opts["search"]
+            self.studio.append(prompt)
+            yield {"type": "delta", "text": json.dumps(self.picks)}
+            return
+        assert mode == "codex" and opts["search"]
+        assert "private" not in query.lower()
+        assert "Private conversation" not in prompt and "Private room" not in prompt
+        assert "Private visitor" not in prompt and "private local" not in prompt
+        assert "Private notebook" not in prompt
+        self.web.append(query)
+        yield {"type": "tool", "label": "Web search", "state": "finished", "links": self.links}
+        yield {"type": "delta", "text": json.dumps(entry(query))}
+
+
+@pytest.fixture
+def db(tmp_path):
+    setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
+    return Store(tmp_path)
+
+
+async def test_multiple_public_subjects_keep_private_context_and_sources(db, tmp_path):
+    directory = tmp_path / "memory"
+    directory.mkdir()
+    (directory / "guide.md").write_text("# Discovery preferences\n\nPrivate notebook")
+    runner = Research(topic(), topic("Paper Birds"))
+    state = exchange(db, body="Private conversation about Paper Wheels and Paper Birds")
+    before = db.get("one")
+    await consider(tmp_path, db, state, runner)
+    assert runner.web == [SUBJECT, "Paper Birds"]
+    assert "Private notebook" in runner.studio[0]
+    assert db.get("one") == before
+    result = discoveries.shelf(db)
+    assert not result["featured"] and len(result["items"]) == 2
+    for row in result["items"]:
+        context = row["meta"]["discovery"]
+        assert context["origins"] == ["one"] and row["meta"]["why"] == "A private local reason."
+        assert context["references"] == entry()["references"][:1]
+        assert context["images"] == entry()["images"][:1]
+        assert context["followUps"] == entry()["followUps"]
+    with db.db() as conn:
+        assert not conn.execute("SELECT 1 FROM attention").fetchone()
+        assert not conn.execute("SELECT 1 FROM turns").fetchone()
+
+
+async def test_repeats_reuse_context_without_resurfacing_and_dismissal_wins(db, tmp_path):
+    runner = Research(topic())
+    await consider(tmp_path, db, exchange(db), runner)
+    first = discoveries.shelf(db)["items"][0]
+    await consider(tmp_path, db, exchange(db, "two", kind="mail"), runner)
+    assert runner.web == [SUBJECT]
+    assert discoveries.shelf(db, ["two"])["items"][0]["date"] == first["date"]
+    assert discoveries.respond(db, first["id"], "dismissed")
+    runner.picks = (topic(changed=True),)
+    await consider(tmp_path, db, exchange(db, "three"), runner)
+    assert not discoveries.shelf(db, ["one", "two", "three"])["items"] and runner.web == [SUBJECT]
+
+
+async def test_nothing_sent_for_private_or_unrelated_text(db, tmp_path):
+    runner = Research(
+        topic("Missing Name"),
+        topic("Private visitor"),
+        topic("User@host"),
+        topic("123456"),
+        topic(public=False),
+        topic("OnlyInsideQuery"),
+    )
+    state = exchange(
+        db, body="Private visitor via User@host 123456 https://example.org/doc?q=OnlyInsideQuery"
+    )
+    await consider(tmp_path, db, state, runner)
+    assert not runner.web and not discoveries.shelf(db)["items"]
+    for fields in ({"outgoing": True}, {"self_chat": True}, {"blocked": True}, {"isDraft": True}):
+        await consider(tmp_path, db, exchange(db, **fields), runner)
+    state = exchange(db)
+    with db.db() as conn:
+        conn.execute("DELETE FROM records WHERE id='one'")
+    await consider(tmp_path, db, state, runner)
+    setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": False})
+    await consider(tmp_path, db, exchange(db), runner)
+    assert len(runner.studio) == 1
+
+
+async def test_worker_survives_malformed_request_and_suppresses_unverified_sources(
+    db, tmp_path, monkeypatch
+):
+    runner = Research(topic())
+    runner.links = []
+    monkeypatch.setattr(discoveries, "run", runner)
+    q = asyncio.Queue()
+    task = asyncio.create_task(discoveries.worker(tmp_path, db, q))
+    try:
+        q.put_nowait({})
+        q.put_nowait(exchange(db))
+        await asyncio.wait_for(q.join(), 2)
+        assert not discoveries.shelf(db)["items"]
+        runner.links = [{"url": BASE + "wheel"}]
+        q.put_nowait(exchange(db, "two"))
+        await asyncio.wait_for(q.join(), 2)
+        assert discoveries.shelf(db, ["two"])["items"]
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+def test_bad_media_and_embedded_links_rejected():
+    with pytest.raises(ValueError):
+        evidence(
+            json.dumps(
+                entry()
+                | {"body": "A factual description with an [unverified](https://example.org/) link."}
+            ),
+            [{"url": BASE + "wheel"}],
+        )
+    assert evidence("NONE", []) is None
+
+
+def test_origin_query_handles_multiple_ids_and_hidden_entries(db, tmp_path):
+    row = evidence(json.dumps(entry()), [{"url": BASE + "wheel"}])
+    row["id"] = "sample"
+    row["meta"]["discovery"]["origins"] = ["first", "second"]
+    row["meta"].update(why="Connection to the topic", topic=SUBJECT)
+    db.put([row])
+    with TestClient(
+        api.make_app(tmp_path, "s" * 40), headers={"Authorization": "Bearer " + "s" * 40}
+    ) as client:
+        assert client.get("/v1/discoveries?origins=first,second").json() == {
+            "featured": None,
+            "items": [row],
+        }
+        assert client.get("/v1/discoveries?origin=other").json()["items"] == []
+        assert (
+            client.get(
+                "/v1/discoveries", params={"origins": ",".join(str(i) for i in range(61))}
+            ).status_code
+            == 422
+        )
+        assert client.post("/v1/discoveries/sample/saved", json={}).status_code == 200
+        assert db.search("", "saved", 1, 0)[0]["meta"]["discovery"] == row["meta"]["discovery"]

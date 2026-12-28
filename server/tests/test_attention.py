@@ -154,3 +154,99 @@ async def test_mail_always_runs_without_classifier(tmp_path, monkeypatch, sent, 
         if enabled_changes and not sent
         else []
     )
+
+
+async def test_mail_topic_is_current_private_and_original_is_not_a_model_excerpt(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    from parallax import memory
+
+    db = enabled(tmp_path, mail_shadow=True)
+    topic = Path("topics/mail.md")
+    root = tmp_path / "memory"
+    (root / topic.parent).mkdir(parents=True)
+    (root / topic).write_text("# Mail\n\nShow notices in full.")
+    key = memory.key(topic)
+    assert a.owner_notes(tmp_path, db, "mail")["mail"] == "Show notices in full."
+    memory.edit(
+        tmp_path, "Mail", "Show replies in full.", key, memory.read(tmp_path, key)["revision"]
+    )
+    assert "mail" not in a.owner_notes(tmp_path, db, "messaging")
+
+    item = message(1, "Old preview")
+    item["kind"] = "mail"
+    item["meta"].update(provider="gmail", address="example@example.org", account="example")
+    db.put([item], live=True)
+    original = "From Example\n\n" + "Long text " * 4500 + "\n```\nFinal paragraph"
+    verified = item | {
+        "title": "Current subject",
+        "body": original,
+        "meta": item["meta"] | {"complete": True, "truncated": False},
+    }
+    fetch = Mock(return_value=verified)
+    notify = Mock()
+    model = AsyncMock(return_value="SHOW_ORIGINAL\n\nSeparate explanation.")
+    classifier = AsyncMock(return_value={})
+    monkeypatch.setattr(tools, "fetch", fetch)
+    monkeypatch.setattr(mailbox, "account", lambda *a: {"allow_changes": False})
+    monkeypatch.setattr(a, "generate", model)
+    monkeypatch.setattr(a, "classify", classifier)
+    monkeypatch.setattr(a.personal, "notify", notify)
+    assert await a.step(tmp_path, db, ZONE)
+    assert fetch.call_count == 1 and fetch.call_args.kwargs == {"full": True}
+    prompt = model.call_args.args[2]
+    assert "Show replies in full." in prompt and "Final paragraph" not in prompt
+    assert "Show replies in full." not in str(classifier.call_args)
+    assert "Show replies in full." not in str(logs(db))
+    update = db.history(db.recent_chats(1)[0]["id"])[0]["answer"]
+    assert update == f"````email\nCurrent subject\n{original}\n````\n\nSeparate explanation."
+    notify.assert_called_once_with(db)
+
+
+@pytest.mark.parametrize("incomplete", [None, {"meta": {"complete": True, "truncated": True}}])
+def test_original_requires_verified_complete_mail(incomplete):
+    text, push = a.mail_update("SHOW_ORIGINAL\nUnverified text", incomplete)
+    assert push and "Unverified text" not in text and "couldn’t verify" in text
+
+
+async def test_quiet_mail_note_appears_without_push(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    db = enabled(tmp_path)
+    item = message(1, "Schedule change")
+    item["kind"] = "mail"
+    item["meta"].update(provider="gmail", address="example@example.org", account="example")
+    db.put([item], live=True)
+    monkeypatch.setattr(tools, "fetch", lambda *a, **kw: item)
+    monkeypatch.setattr(mailbox, "account", lambda *a: {})
+    monkeypatch.setattr(a, "generate", AsyncMock(return_value="QUIET_NOTE\nThe schedule changed."))
+    notify = Mock()
+    monkeypatch.setattr(a.personal, "notify", notify)
+    assert await a.step(tmp_path, db, ZONE)
+    assert db.history(db.recent_chats(1)[0]["id"])[0]["answer"] == "The schedule changed."
+    notify.assert_not_called()
+
+
+@pytest.mark.parametrize("outgoing", [True, False])
+async def test_discovery_only_enqueues_current_incoming_after_success(tmp_path, monkeypatch, outgoing):
+    import asyncio
+
+    db = enabled(tmp_path, messaging_shadow=False)
+    queue = asyncio.Queue(maxsize=1)
+    queue.put_nowait("earlier")
+    example = message(60, "The lantern festival", mine=outgoing)
+    db.put([example], live=True)
+    age(db)
+    monkeypatch.setattr(a, "generate", AsyncMock(return_value="QUIET"))
+    assert await a.step(tmp_path, db, ZONE, discoveries_queue=queue)
+    entry = queue.get_nowait()
+    if outgoing:
+        assert entry == "earlier"
+    else:
+        assert [item["id"] for item in entry["new"]] == [example["id"]]
+    assert queue.empty()
+    assert not await a.step(tmp_path, db, ZONE, discoveries_queue=queue)
+    assert queue.empty()

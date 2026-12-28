@@ -1,7 +1,8 @@
-"""A single public research question, with a durable record of what was shown."""
+"""Public research and the owner’s private shelf, keyed by subject and origin."""
 
 import asyncio
 import json
+import logging
 import time
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
@@ -98,17 +99,36 @@ async def research(db, topic, runner=run):
         {"title": r["title"], "url": r["meta"]["link"]}
         for r in db.search("", "discovery", 60, 0, include_hidden=True)
     ]
-    prompt = research_prompt(topic, seen)
+    row = await generate(
+        db, topic, research_prompt(topic, seen), runner, lambda text, _: candidate(text, topic)
+    )
+    if (
+        not row
+        or db.get(row["id"])
+        or any(row["title"].casefold() == x["title"].casefold() for x in seen)
+    ):
+        return None
+    db.put([row], insert_only=True)
+    return row
+
+
+async def generate(db, topic, prompt, runner, parse, *, local=False):
     started = time.monotonic()
     usage = {}
     first = None
     outcome = "error"
     text = ""
     searched = False
+    sources = []
     try:
         async with asyncio.timeout(200):
             async for e in runner(
-                "codex", topic, prompt, model=defaults(db)["discovery"], search=True
+                "studio" if local else "codex",
+                topic,
+                prompt,
+                model=defaults(db)["discovery"],
+                search=not local,
+                **({"structured": True} if local else {}),
             ):
                 if (
                     e["type"] == "tool"
@@ -116,34 +136,57 @@ async def research(db, topic, runner=run):
                     and e.get("state") == "finished"
                 ):
                     searched = True
+                    sources.extend(e.get("links", []))
                 if e["type"] == "usage":
                     for metric in ("input", "output", "cached", "cost"):
                         if e.get(metric) is not None:
                             usage[metric] = usage.get(metric, 0) + e[metric]
+                if e["type"] == "revision":
+                    text = ""
                 if e["type"] == "delta":
                     if first is None:
                         first = time.monotonic() - started
                     text += e["text"]
-        if not searched:
+        if not local and not searched:
             raise ModelError("The research turn did not complete a web search.")
         try:
-            row = candidate(text, topic)
+            row = parse(text.strip().removeprefix("```json").removesuffix("```").strip(), sources)
         except ValueError as exc:
             raise ModelError("The answer could not be verified as a discovery.") from exc
         outcome = "success"
-        if (
-            not row
-            or db.get(row["id"])
-            or any(row["title"].casefold() == x["title"].casefold() for x in seen)
-        ):
-            return None
-        db.put([row], insert_only=True)
         return row
     finally:
-        db.meter("research", outcome, time.monotonic() - started, first, usage)
+        db.meter(
+            "studio" if local else "research", outcome, time.monotonic() - started, first, usage
+        )
 
 
-def shelf(db):
+async def worker(home, db, queue):
+    """A slow research turn must never delay or post a message to the owner."""
+    from .discovery_context import consider
+
+    while True:
+        state = await queue.get()
+        try:
+            await consider(home, db, state, run)
+        except Exception as exc:  # noqa: BLE001 - protect delivery and omit private diagnostics
+            logging.getLogger(__name__).warning("Discovery skipped (%s)", type(exc).__name__)
+        finally:
+            queue.task_done()
+
+
+def shelf(db, origins=None):
+    if origins is not None:
+        with db.db() as conn:
+            rows = conn.execute(
+                """SELECT * FROM records r WHERE kind='discovery'
+                   AND json_extract(meta,'$.state')!='dismissed'
+                   AND EXISTS (SELECT 1 FROM json_each(r.meta,'$.discovery.origins')
+                               WHERE value IN (SELECT value FROM json_each(?)))
+                   ORDER BY date DESC""",
+                (json.dumps(origins),),
+            )
+            return {"featured": None, "items": [db.unpack(row) for row in rows]}
     now = datetime.now(UTC)
     with db.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -167,6 +210,7 @@ def shelf(db):
                 meta = item["meta"]
                 if (
                     meta["state"] != "new"
+                    or meta.get("discovery")
                     or meta.get("shown")
                     or datetime.fromisoformat(item["date"]) < now - timedelta(days=7)
                 ):
@@ -211,6 +255,7 @@ def respond(db, key, action):
                             "link": meta["link"],
                             "why": meta["why"],
                             "publisher": row["source"],
+                            **({"discovery": meta["discovery"]} if "discovery" in meta else {}),
                         }
                     ),
                 ),

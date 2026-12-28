@@ -169,14 +169,36 @@ def make_app(home, key, *, runner=routing.run):
     def search(
         q: str = Query("", max_length=300),
         kind: str = "",
+        progressive: bool = False,
         limit: int = Query(50, ge=1, le=200),
         offset: int = Query(0, ge=0, le=100000),
     ):
+        if progressive:
+            from . import tools
+
+            async def batches():
+                if not setup.load(home)["complete"]:
+                    items = await asyncio.to_thread(db.search, q, kind, limit, offset)
+                    yield json.dumps({"items": items, "pending": [], "errors": []}) + "\n"
+                    return
+                async for batch in tools.search_pages(home, db, q, kind, limit, offset):
+                    yield json.dumps(batch, ensure_ascii=False) + "\n"
+
+            return StreamingResponse(batches(), media_type="application/x-ndjson")
         if setup.load(home)["complete"]:
             from . import tools
 
             return tools.library_search(home, db, q, kind, limit, offset)
         return db.search(q, kind, limit, offset)
+
+    @app.get("/v1/messages/{key}/context")
+    def message_context(key: str):
+        from . import tools
+
+        row = db.get(key)
+        if not row or row["kind"] != "message":
+            raise HTTPException(404)
+        return tools.chat_thread(db, row, 0)
 
     research_lock = asyncio.Lock()
 
@@ -184,16 +206,32 @@ def make_app(home, key, *, runner=routing.run):
     def home_screen():
         # One round trip. The sidebar only needs titles, never full chat transcripts.
         chats = db.recent_chats(25)
+        with db.db() as conn:
+            update = conn.execute("""SELECT substr(answer,1,300) AS body,date FROM turns
+                WHERE thread=(SELECT value FROM preferences WHERE key='updates.thread')
+                AND json_extract(result,'$.update')=1 AND answer!=''
+                ORDER BY date DESC LIMIT 1""").fetchone()
         return {
             "recent": chats,
+            "update": dict(update) if update else None,
             "drafts": db.search("", "draft", 200, 0),
             "shelf": discoveries.shelf(db),
             "studio": bool(routing.STUDIO),
         }
 
     @app.get("/v1/discoveries")
-    def discoveries_page():
-        return discoveries.shelf(db)
+    def discoveries_page(
+        origin: str | None = Query(None, max_length=250),
+        origins: str | None = Query(None, max_length=15000),
+    ):
+        if origin is None and origins is None:
+            return discoveries.shelf(db)
+        keys = list(
+            dict.fromkeys(([origin] if origin else []) + (origins.split(",") if origins else []))
+        )
+        if not 1 <= len(keys) <= 60 or any(not k.strip() or len(k) > 250 for k in keys):
+            raise HTTPException(422, "Choose up to 60 message IDs.")
+        return discoveries.shelf(db, keys)
 
     @app.post("/v1/discoveries")
     async def explore(brief: discoveries.Brief):
@@ -214,6 +252,25 @@ def make_app(home, key, *, runner=routing.run):
 
     @app.get("/v1/records/{key}")
     def record(key: str):
+        if key.startswith("chat-"):
+            with db.db() as conn:
+                hit = conn.execute(
+                    """SELECT t.thread, c.title, t.date FROM turns t
+                    JOIN chats c ON c.id=t.thread WHERE t.id=? AND c.archived=0
+                    AND json_extract(t.result,'$.status')='complete'""",
+                    (key[5:],),
+                ).fetchone()
+            if not hit:
+                raise HTTPException(404)
+            return {
+                "id": hit[0],
+                "title": hit[1] or "Bok",
+                "date": hit[2],
+                "kind": "chat",
+                "source": "Bok",
+                "body": "",
+                "meta": {"match": key[5:]},
+            }
         row = source_item(key)
         if not row:
             raise HTTPException(404)
