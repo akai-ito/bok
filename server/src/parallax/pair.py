@@ -28,10 +28,10 @@ def read_app():
     return int(app["api_id"]), app["api_hash"]
 
 
-def telegram():
+def telegram(home=None, app_credentials=None):
     return TelegramClient(
-        str(HOME / "telegram"),
-        *read_app(),
+        str((home or HOME) / "telegram"),
+        *(app_credentials or read_app()),
         device_model="Parallax",
         app_version="0.1",
         system_version="Linux",
