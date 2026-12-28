@@ -1,0 +1,46 @@
+import Foundation
+
+/// Research travels with its discovery. The source message stays unchanged.
+public struct DiscoveryDetails: Decodable, Sendable {
+  public struct Reference: Decodable, Sendable {
+    public let title, url: String
+    public let source: String?
+  }
+
+  public let origins: [String]
+  public let references: [Reference]
+  public let images: [Reference]
+  public let followUps: [String]
+
+  public var photos: [AnswerMedia] {
+    var seen = Set<URL>()
+    return images.compactMap { image in
+      guard let url = URL(string: image.url), AnswerMedia.canEmbed(url),
+        let credit = image.source.flatMap(URL.init(string:)), AnswerMedia.webLink(credit),
+        seen.insert(url).inserted else { return nil }
+      return AnswerMedia(url: url, caption: image.title, kind: .image)
+    }
+  }
+
+  public var credits: AttributedString? {
+    let urls = Set(photos.map(\.url))
+    var value = AttributedString()
+    var seen = Set<URL>()
+    for image in images {
+      guard let url = URL(string: image.url), urls.contains(url),
+        let credit = image.source.flatMap(URL.init(string:)), AnswerMedia.webLink(credit),
+        seen.insert(credit).inserted else { continue }
+      if !value.characters.isEmpty { value.append(AttributedString("  ·  ")) }
+      var link = AttributedString(credit.host ?? "Photo source")
+      link.link = credit
+      value.append(link)
+    }
+    return value.characters.isEmpty ? nil : value
+  }
+
+  public var prompts: [String] {
+    var seen = Set<String>()
+    return followUps.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty && seen.insert($0).inserted }
+  }
+}

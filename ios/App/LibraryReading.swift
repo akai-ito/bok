@@ -24,6 +24,12 @@ extension Item {
     return (String(body[..<breakAt]), String(body[breakAt...].drop(while: \.isWhitespace)))
   }
 
+  var attachmentLabel: String {
+    guard kind == "message", !body.isEmpty else { return displayTitle }
+    let excerpt = body.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(96)
+    return displayTitle + " · " + excerpt
+  }
+
   var displayTitle: String { formatted ? LibraryMarkdown.preview(title) : title }
 
   private var mailText: String {
@@ -44,7 +50,7 @@ extension Item {
 
   @ViewBuilder var readingTitle: some View {
     if let quote {
-      Text(verbatim: quote.line).textSelection(.enabled)
+      SelectablePassage(AttributedString(quote.line), style: .title3)
     } else if formatted {
       Text(LibraryMarkdown.inline(title)).tint(Ink.Data.water)
     } else {
@@ -52,19 +58,84 @@ extension Item {
     }
   }
 
-  @ViewBuilder var readingBody: some View {
+  @MainActor @ViewBuilder var readingBody: some View {
     if kind == "mail" {
-      MailText(content: mailText)
+      if let blocks = meta?.mailBlocks, !blocks.isEmpty {
+        MailBody(blocks: blocks)
+      } else {
+        MailText(content: mailText)
+      }
     } else if formatted {
       LibraryReading(quote?.details ?? body)
     } else {
-      Text(verbatim: body).lineSpacing(4).textSelection(.enabled)
+      SelectablePassage(AttributedString(body))
     }
   }
 }
 
+struct MailBlock: Decodable, Sendable {
+  struct Run: Decodable, Sendable {
+    let text, link: String?
+  }
+  let runs: [Run]?
+  let quoted, heading: Bool?
+  let image: Data?
+  let alt, link: String?
+}
+
+/// No web view, remote resources or sender-defined styling. Label links with their destination.
+private struct MailBody: View {
+  let blocks: [MailBlock]
+
+  var body: some View {
+    LazyVStack(alignment: .leading, spacing: Measure.inset) {
+      ForEach(blocks.indices, id: \.self) { index in
+        let block = blocks[index]
+        if let image = block.image, let picture = UIImage(data: image) {
+          Image(uiImage: picture).resizable().scaledToFit()
+            .frame(maxWidth: picture.size.width, alignment: .leading)
+            .clipShape(.rect(cornerRadius: Measure.gap)).accessibilityLabel(block.alt ?? "")
+          if let link = block.link, let url = URL(string: link), AnswerMedia.webLink(url) {
+            Link(url.host ?? link, destination: url).font(TypeStyle.detail)
+          }
+        } else if let runs = block.runs {
+          let quote = block.quoted == true
+          SelectablePassage(paragraph(runs), style: block.heading == true ? .headline : .body,
+                            color: quote ? Ink.secondary : Ink.passage)
+            .padding(.leading, quote ? Measure.inset : 0)
+            .overlay(alignment: .leading) {
+              if quote { Capsule().fill(Ink.secondary).frame(width: 2) }
+            }
+        }
+      }
+    }.tint(Ink.Data.water)
+  }
+
+  private func paragraph(_ runs: [MailBlock.Run]) -> AttributedString {
+    var result = AttributedString()
+    for (index, run) in runs.enumerated() {
+      let text = run.text ?? ""
+      if let link = run.link, let url = URL(string: link), AnswerMedia.webLink(url) {
+        var label = AttributedString(text == link ? (url.host ?? text) : text)
+        label.link = url
+        result.append(label)
+        if let host = url.host, text != link, text != host,
+           index + 1 == runs.count || runs[index + 1].link != link {
+          var destination = AttributedString(" ↗ " + host)
+          destination.font = TypeStyle.caption
+          destination.link = url
+          result.append(destination)
+        }
+      } else {
+        result.append(MailText.linked(text))
+      }
+    }
+    return result
+  }
+}
+
 /// Show the actual destination. Mail is plain text, never executable HTML.
-private struct MailText: View {
+struct MailText: View {
   let content: String
   private var paragraphs: [String] {
     content.components(separatedBy: "\n\n")
@@ -77,15 +148,13 @@ private struct MailText: View {
     LazyVStack(alignment: .leading, spacing: Measure.inset) {
       ForEach(parts.indices, id: \.self) { index in
         let part = parts[index]
-        Text(linked(part)).font(TypeStyle.body).lineSpacing(4).textSelection(.enabled)
-          .foregroundStyle(part.hasPrefix(">") ? Ink.secondary : Ink.primary)
-          .tint(Ink.Data.water)
+        SelectablePassage(Self.linked(part), color: part.hasPrefix(">") ? Ink.secondary : Ink.primary)
       }
     }
   }
 
   private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-  private func linked(_ text: String) -> AttributedString {
+  static func linked(_ text: String) -> AttributedString {
     let value = NSMutableAttributedString(string: text)
     let bounds = NSRange(location: 0, length: value.length)
     for match in Self.detector?.matches(in: text, range: bounds) ?? [] {

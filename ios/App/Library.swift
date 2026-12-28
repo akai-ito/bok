@@ -215,14 +215,13 @@ struct LibraryGroup: Identifiable {
 
 struct IndexPage: View {
   @Environment(Session.self) private var m
-  @State private var pending: [String] = []
   let page: Sheet
   @State private var query = ""
   @State private var requested = ""
   @State private var scope = ""
   private var requestKey: String { scope + "/" + term }
   private let sources = [
-    ("", "All"), ("chat", "Chats"), ("memory", "Notebook"), ("message", "Messages"),
+    ("", "All"), ("chat", "Bok chats"), ("memory", "Notebook"), ("message", "Messages"),
     ("mail", "Mail"), ("event", "Plans"), ("contact", "Contacts"), ("saved", "Saved"),
     ("discovery", "Discoveries"),
   ]
@@ -230,6 +229,7 @@ struct IndexPage: View {
   @State private var problem: String?
   @State private var loading = true
   @State private var loaded = false
+  @State private var pending: [String] = []
   @FocusState private var searchFocused: Bool
   @State private var nextOffset: Int?
   @State private var requestID = UUID()
@@ -247,8 +247,30 @@ struct IndexPage: View {
   var body: some View {
     hits
     .searchable(text: $query, prompt: prompt)
+    .onAppear {
+      if page == .search && requested.isEmpty { query = m.searchTerm; scope = m.searchScope }
+    }
+    .onChange(of: query) { _, value in if page == .search { m.searchTerm = value } }
+    .onChange(of: scope) { _, value in if page == .search { m.searchScope = value } }
+    .searchFocused($searchFocused)
+    .scrollDismissesKeyboard(.interactively)
+    .refreshable { await load(offset: 0) }
+    .task(id: requestKey) {
+      // A pop from a result should retain the page, scroll position and search.
+      guard !loaded || requestKey != requested else { return }
+      if page == .search && !loaded && m.connection != nil { searchFocused = true }
+      if !term.isEmpty {
+        do { try await Task.sleep(for: .milliseconds(170)) } catch { return }
+      }
+      await load(offset: 0)
+    }
+  }
+
   private var hits: some View {
     ScrollView {
+      if page == .attach && term.isEmpty {
+        AreaAttachment().padding(.horizontal, Measure.gutter)
+      }
       if page == .search && m.connection != nil {
         ScopeStrip(values: sources, selection: $scope)
           .padding(.leading, Measure.content).padding(.bottom, Measure.tight)
@@ -318,20 +340,6 @@ struct IndexPage: View {
     return page == .mail ? "Checking your inboxes" : "Finding recent items"
   }
 
-    .searchFocused($searchFocused)
-    .scrollDismissesKeyboard(.interactively)
-    .refreshable { await load(offset: 0) }
-    .task(id: requestKey) {
-      // A pop from a result should retain the page, scroll position and search.
-      guard !loaded || requestKey != requested else { return }
-      if page == .search && !loaded && m.connection != nil { searchFocused = true }
-      if !term.isEmpty {
-        do { try await Task.sleep(for: .milliseconds(170)) } catch { return }
-      }
-      await load(offset: 0)
-    }
-  }
-
   private var emptyTitle: String {
     switch page {
     case .draft: "No drafts to review"
@@ -339,14 +347,6 @@ struct IndexPage: View {
     case .attach: "Nothing to attach yet"
     default: "Nothing here yet"
     }
-    } else if item.kind == "message" {
-      NavigationLink { MessageMatch(item: item) } label: {
-        LibraryRow(item: item, query: term)
-      }.accessibilityIdentifier("Message result")
-    } else if item.kind == "memory", let connection = m.connection, let id = item.meta?.linked {
-      NavigationLink { MemoryPage(connection: connection, id: id) } label: {
-        LibraryRow(item: item, query: term)
-      }.accessibilityIdentifier("Notebook result")
   }
 
   @ViewBuilder private func result(_ item: Item) -> some View {
@@ -361,6 +361,14 @@ struct IndexPage: View {
           Image(systemName: "plus.circle").glyph(21).foregroundStyle(Ink.accent)
         }.contentShape(Rectangle())
       }.accessibilityHint("Adds this item to your question")
+    } else if item.kind == "message" {
+      NavigationLink { MessageMatch(item: item) } label: {
+        LibraryRow(item: item, query: term)
+      }.accessibilityIdentifier("Message result")
+    } else if item.kind == "memory", let connection = m.connection, let id = item.meta?.linked {
+      NavigationLink { MemoryPage(connection: connection, id: id) } label: {
+        LibraryRow(item: item, query: term)
+      }.accessibilityIdentifier("Notebook result")
     } else if item.kind == "chat" {
       Button {
         Task { await m.open(item) }
@@ -384,7 +392,6 @@ struct IndexPage: View {
           }
         }
       } label: {
-    loaded = false
         LibraryRow(item: item, query: term)
       }
     }
@@ -399,6 +406,7 @@ struct IndexPage: View {
     let key = UUID()
     let search = term
     let queryKey = requestKey
+    loaded = false
     requestID = key
     loading = true
     problem = nil
@@ -433,6 +441,20 @@ struct IndexPage: View {
         nextOffset = result.items.count == batch ? offset + result.items.count : nil
         requested = queryKey
         loaded = finished
+      }
+      if !finished { throw Failure("Search was interrupted. Try again.") }
+    } catch {
+      if key == requestID && !Task.isCancelled && requestKey == queryKey {
+        if queryKey != requested { replace([]) }
+        requested = queryKey
+        problem = error.localizedDescription
+      }
+    }
+  }
+}
+
+struct LibraryRow: View {
+  let item: Item
   var query = ""
 
   private var symbol: String {
@@ -449,17 +471,17 @@ struct IndexPage: View {
     }
   }
 
-      }
-      if !finished { throw Failure("Search was interrupted. Try again.") }
-    } catch {
-      if key == requestID && !Task.isCancelled && requestKey == queryKey {
-        if queryKey != requested { replace([]) }
-        requested = queryKey
-        problem = error.localizedDescription
-      }
+  private var source: String {
+    if item.kind == "message" {
+      let who = item.meta?.outgoing == true ? "You" : item.meta?.speaker
+      if let who, who != item.title { return item.source + " · " + who }
     }
+    if item.kind == "memory" { return "Notebook" }
+    if let name = item.meta?.publisher ?? item.meta?.name, !name.isEmpty, name != item.title {
+      return item.source + " · " + name
+    }
+    return item.source
   }
-}
 
   private var preview: String {
     if query.isEmpty { return item.displayPreview }
@@ -482,24 +504,14 @@ struct IndexPage: View {
     return Text(value)
   }
 
-
-struct LibraryRow: View {
-  let item: Item
-  private var source: String {
-    if item.kind == "message" {
-      let who = item.meta?.outgoing == true ? "You" : item.meta?.speaker
-      if let who, who != item.title { return item.source + " · " + who }
-    }
-    if item.kind == "memory" { return "Notebook" }
-    if let name = item.meta?.publisher ?? item.meta?.name, !name.isEmpty, name != item.title {
-      return item.source + " · " + name
-    }
-    return item.source
-  }
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: Measure.inset) {
-      Image(systemName: symbol).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-        .frame(width: Measure.glyph).accessibilityHidden(true)
+      if ["message", "contact", "mail"].contains(item.kind) {
+        ContactAvatar(item: item, diameter: 32)
+      } else {
+        Image(systemName: symbol).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+          .frame(width: 32).accessibilityHidden(true)
+      }
       VStack(alignment: .leading, spacing: Measure.tight) {
         HStack(alignment: .firstTextBaseline, spacing: Measure.gap) {
           marked(item.displayTitle).font(TypeStyle.cardTitle).foregroundStyle(Ink.primary).lineLimit(1)
@@ -530,6 +542,7 @@ struct ItemPage: View {
   private let initial: Item
   @State private var loaded: Item?
   @State private var loading = false
+  @State private var mailError: String?
   private var item: Item { loaded ?? initial }
   let onUpdate: ((Item?) -> Void)?
   @State private var queued: Bool
@@ -553,6 +566,7 @@ struct ItemPage: View {
   @State private var copied = false
   @State private var problem: String?
   @State private var showOriginal = false
+  @State private var discoveries = RelatedDiscoveries()
   @State private var leaveTemporary = false
 
   private var unsent: Bool { item.meta?.isDraft == true }
@@ -573,9 +587,14 @@ struct ItemPage: View {
           }
         }.font(TypeStyle.detail).foregroundStyle(Ink.secondary)
         item.readingTitle.font(.title2.weight(.medium)).tracking(-0.45)
-        if item.kind == "mail", let sender = item.meta?.sender, !sender.isEmpty {
-          Text(verbatim: sender).font(TypeStyle.detail).foregroundStyle(Ink.passage)
-            .textSelection(.enabled)
+        if item.kind == "mail" {
+          MailPeople(item: item)
+          DiscoveryCues(index: discoveries, origin: initial.id)
+          if discoveries.unavailable {
+            Button("Retry discoveries", systemImage: "arrow.clockwise") {
+              Task { await discoveries.load([initial.id], in: m) }
+            }.font(TypeStyle.caption).frame(minHeight: Measure.hit)
+          }
         }
         if let reason = item.meta?.reason, !reason.isEmpty {
           Text(LibraryMarkdown.inline(reason)).tint(Ink.Data.water).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
@@ -599,19 +618,21 @@ struct ItemPage: View {
             onQueued: {
               UserDefaults.standard.set(true, forKey: Self.archiveKey(item.id))
               queued = true
-              DraftReminder.remove(item.id)
+              ItemReminder.remove(draft: item.id)
               Task { await archive() }
             }
           ).disabled(saving || removing)
           draftEditor
           if item.meta?.provider != nil {
-            DraftReminder(item: item)
+            ItemReminder(draft: item.id)
             if changed {
               Text("Save your edits to review the threaded reply.").foregroundStyle(Ink.secondary)
             }
             MailboxReply(item: item, edited: edited, finished: finishRemoval)
               .disabled(changed || saving || removing)
           }
+        } else if item.kind == "saved", item.meta?.discovery != nil {
+          DiscoveryReading(item: item)
         } else {
           reading
         }
@@ -649,6 +670,15 @@ struct ItemPage: View {
       }.frame(maxWidth: .infinity, alignment: .leading).padding(21)
     }
     .background(Ink.canvas).scrollDismissesKeyboard(.interactively)
+    .task(id: initial.id) {
+      if initial.kind == "mail" { await discoveries.load([initial.id], in: m) }
+    }
+    .task(id: item.id) {
+      if item.kind == "mail", item.meta?.provider != nil, item.meta?.mailBlocks == nil,
+         item.meta?.hasHTML == true || item.meta?.truncated == true {
+        await loadFullMessage()
+      }
+    }
     .task(id: item.id) {
       if !unsent, ["mail", "draft"].contains(item.kind), let c = m.connection,
         item.meta?.address != nil
@@ -662,38 +692,48 @@ struct ItemPage: View {
     }
   }
 
+  private func loadFullMessage() async {
+    guard !loading, let c = m.connection else { return }
+    let id = item.id
+    loading = true
+    mailError = nil
+    defer { loading = false }
+    do {
+      let result: Item = try await c.mailbox(id + "/full")
+      guard !Task.isCancelled, id == item.id, c == m.connection else { return }
+      loaded = result
+      onUpdate?(result)
+    } catch {
+      if !Task.isCancelled { mailError = error.localizedDescription }
+    }
+  }
+
   @ViewBuilder private var reading: some View {
+    if item.kind == "mail" {
+      if loading { WorkingLabel(title: "Opening full message") }
+      if let mailError {
+        Text(mailError).font(TypeStyle.detail).foregroundStyle(Ink.warning)
+        Button("Try again") { Task { await loadFullMessage() } }
+      }
+      item.readingBody
+      if !unsent, item.meta?.complete != true, !loading, mailError == nil {
+        Text("Open the original in Mail to reply.")
+          .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+      }
+      Divider()
+    }
     ViewThatFits(in: .horizontal) {
       HStack(spacing: 10) { actions }
       VStack(alignment: .leading, spacing: 10) { actions }
     }.buttonStyle(.glass).controlSize(item.kind == "mail" ? .regular : .large)
-    if item.kind == "mail", item.meta?.truncated == true, item.meta?.provider != nil {
-      Button(loading ? "Downloading…" : "Download full message") {
-        guard let c = m.connection else { return }
-        loading = true
-        problem = nil
-        Task {
-          defer { loading = false }
+    if item.kind == "mail", item.meta?.provider != nil {
+      MailControls(item: item, onUpdate: onUpdate)
       Divider()
     }
     if item.kind == "message" {
       MessageContext(item: item)
-    } else {
+    } else if item.kind != "mail" {
       item.readingBody
-          do {
-            let result: Item = try await c.mailbox(item.id + "/full")
-            guard c == m.connection else { return }
-            loaded = result
-            onUpdate?(result)
-          } catch { problem = error.localizedDescription }
-        }
-      }.disabled(loading)
-    } else if item.kind == "mail" && !unsent && item.meta?.complete != true {
-      Text("Only a preview is available. Open the original in Mail to reply.")
-        .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
-    }
-    if item.kind == "mail", item.meta?.provider != nil {
-      MailControls(item: item, onUpdate: onUpdate)
     }
     if let why = item.meta?.why, !why.isEmpty {
       DisclosureGroup("Why this?") {
@@ -734,7 +774,7 @@ struct ItemPage: View {
     if let origin = item.meta?.origin {
       DisclosureGroup("Original request", isExpanded: $showOriginal) {
         if let original {
-          Text(original.body).font(TypeStyle.detail).lineSpacing(3).textSelection(.enabled)
+          SelectablePassage(AttributedString(original.body), style: .subheadline, spacing: 3)
             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
         } else if let originalProblem {
           Text(originalProblem).font(TypeStyle.caption).foregroundStyle(Ink.warning)
@@ -824,7 +864,7 @@ struct ItemPage: View {
   private func finishRemoval() {
     m.localEdits.removeValue(forKey: item.id)
     if draft {
-      DraftReminder.remove(item.id)
+      ItemReminder.remove(draft: item.id)
       m.drafts.removeAll { $0.id == item.id }
     }
     if let onUpdate {
@@ -920,15 +960,6 @@ struct SettingsView: View {
         Section("Bok") {
           NavigationLink("Accounts & automation") { SetupPreferences(connection: connection) }
           NavigationLink("Assistant, memory & contacts") { PersonalSettings() }
-            Group {
-              if busy {
-                WorkingLabel(title: "Connecting")
-              } else if status != nil {
-                Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(Ink.success)
-              } else {
-                Text("Unavailable").foregroundStyle(Ink.warning)
-              }
-            }.font(TypeStyle.detail)
         }
       }
       Section("Health") {
@@ -942,6 +973,15 @@ struct SettingsView: View {
         if let c = m.connection {
           VStack(alignment: .leading, spacing: Measure.gap) {
             Text(URL(string: c.address)?.host ?? c.address).lineLimit(2)
+            Group {
+              if busy {
+                WorkingLabel(title: "Connecting")
+              } else if status != nil {
+                Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(Ink.success)
+              } else {
+                Text("Unavailable").foregroundStyle(Ink.warning)
+              }
+            }.font(TypeStyle.detail)
           }
           Button(changing ? "Cancel change" : "Change server") {
             changing.toggle()

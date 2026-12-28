@@ -1,3 +1,4 @@
+import ParallaxLogic
 import SwiftUI
 
 // A turn is append-only until completion. Keep formatted lines and unfinished fences off
@@ -9,11 +10,22 @@ private struct ReplyLine: Sendable, Identifiable {
     case item(String, Int)
     case quote
     case code(String)
+    case table(ReplyTable)
+    case media([AnswerMedia])
+    case weather(String)
   }
   let id: Int
   let style: Style
   let text: AttributedString
   let gap: CGFloat
+  var thumbnail: AnswerMedia?
+  var preview: VenuePreview?
+  var credit: AttributedString?
+
+  var hasPhotos: Bool {
+    if case .media(let items) = style { return items.contains { $0.kind == .image } }
+    return thumbnail != nil
+  }
 }
 
 private actor ReplyLayout {
@@ -24,6 +36,7 @@ private actor ReplyLayout {
   private var language = ""
   private var code = ""
   private var paragraph = false
+  private var possibleHeader: String?
 
   func render(_ answer: String, finished: Bool) -> [ReplyLine] {
     let size = answer.utf8.count
@@ -47,16 +60,28 @@ private actor ReplyLayout {
     if !partial.isEmpty {
       // Give a partial heading/list its final indentation immediately. Committing it
       // would duplicate the row when the next chunk completes the line.
+      if partial.contains("![") { return completed }
       if partial.hasPrefix("```") || partial.hasPrefix("~~~") { return completed }
+      // Wait for the entire row to avoid flashing its Markdown punctuation.
+      if !paragraph, let last = completed.last, case .table = last.style,
+        partial.count <= 32 || partial.contains("|")
+      {
+        return completed
+      }
+      if possibleHeader != nil, partial.allSatisfy({ "|:- ".contains($0) }) {
+        return Array(completed.dropLast())
+      }
+      if partial.contains("|"), partial.count < 256 { return completed }
       let previous = paragraph
       let n = completed.count
-      consume(partial)
+      consume(partial, previewing: true)
       let preview = completed
       if completed.count != n { completed.removeLast() }
       paragraph = previous
       fence = nil
       return preview
     }
+    if !finished, possibleHeader != nil { return Array(completed.dropLast()) }
     return completed
   }
 
@@ -74,20 +99,35 @@ private actor ReplyLayout {
     paragraph = true
   }
 
-  private func consume(_ source: String) {
+  private func consume(_ source: String, previewing: Bool = false) {
+    let header = possibleHeader
+    if !previewing { possibleHeader = nil }
     let body = source.trimmingCharacters(in: .whitespaces)
     if let fence {
       if body.hasPrefix(fence) { closeCode() } else { code += source + "\n" }
       return
     }
     if body.hasPrefix("```") || body.hasPrefix("~~~") {
-      fence = String(body.prefix(3))
-      language = String(body.dropFirst(3).prefix(32)).trimmingCharacters(in: .whitespaces)
+      let marker = body.prefix { $0 == body.first }
+      fence = String(marker)
+      language = String(body.dropFirst(marker.count).prefix(32)).trimmingCharacters(in: .whitespaces)
       return
     }
     guard !body.isEmpty else {
       paragraph = true
       return
+    }
+    if !previewing, !paragraph, body.contains("|"), let last = completed.last {
+      if let header, let table = ReplyTable(header: header, divider: body) {
+        completed[last.id] = ReplyLine(
+          id: last.id, style: .table(table), text: AttributedString(""), gap: last.gap)
+        return
+      }
+      if case .table(var table) = last.style, table.append(body) {
+        completed[last.id] = ReplyLine(
+          id: last.id, style: .table(table), text: last.text, gap: last.gap)
+        return
+      }
     }
     var style = ReplyLine.Style.body
     var content = body[...]
@@ -110,12 +150,59 @@ private actor ReplyLayout {
       style = .item(String(body.prefix(digits + 1)), depth)
       content = body.dropFirst(digits + 2)
     }
-    let raw = String(content)
+    if !previewing, case .body = style, body.contains("|") { possibleHeader = body }
+    var raw = String(content)
+    if let weather = AnswerWeather(raw) {
+      raw = weather.summary
+      style = .weather(weather.icon)
+    }
     let rich =
       (try? AttributedString(
         markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
       ?? AttributedString(raw)
-    completed.append(block(style, rich))
+    let parts = AnswerMedia.split(rich)
+    let label = String(parts.text.characters).trimmingCharacters(in: .whitespaces)
+    let credit = label.range(
+      of: #"^(?:[\p{L}\d'’-]+ ){0,3}(?:photo|image)s? (?:by|via|credits?)\b"#,
+      options: [.caseInsensitive, .regularExpression]) != nil
+    if credit && parts.items.isEmpty, let last = completed.last, last.hasPhotos, last.credit == nil {
+      if !previewing {
+        completed[last.id].credit = parts.text
+        paragraph = true
+      }
+      return
+    }
+    if !previewing && !parts.items.isEmpty {
+      possibleHeader = nil
+      if parts.items.count == 1, let item = parts.items.first, item.kind == .image,
+        !label.isEmpty, !credit
+      {
+        var line = block(style, parts.text)
+        line.thumbnail = item
+        completed.append(line)
+        paragraph = true
+        return
+      }
+      if let last = completed.last, last.credit == nil, case .media(let prior) = last.style {
+        let added = parts.items.filter { !prior.map(\.url).contains($0.url) }
+        completed[last.id] = ReplyLine(
+          id: last.id, style: .media(prior + added), text: last.text, gap: last.gap)
+      } else {
+        completed.append(block(.media(parts.items), AttributedString("")))
+      }
+      paragraph = true
+      if credit, let last = completed.last, last.hasPhotos {
+        completed[last.id].credit = parts.text
+        return
+      }
+    }
+    guard !label.isEmpty else { return }
+    var line = block(style, parts.text)
+    if !previewing, parts.items.isEmpty, case .item = style,
+      completed.lazy.compactMap(\.preview).prefix(6).count < 6 {
+      line.preview = VenuePreview(links: parts.text.runs.compactMap(\.link), allowLookup: true)
+    }
+    completed.append(line)
     paragraph = false
   }
 }
@@ -171,10 +258,18 @@ private struct ArrivingText: ViewModifier {
 struct ReplyText: View {
   let text: String
   let streaming: Bool
+  let citations: [WebLink]
+  let loadPhotos: Bool
+  var originals: [Item] = []
+  @State private var selectedOriginal: Item?
   let copy: (String) -> Void
   @State private var layout = ReplyLayout()
   @Environment(\.reducedMotion) private var reduce
   @State private var lines: [ReplyLine] = []
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @State private var cards = PlaceCards()
+  @State private var pins: [AnswerPlace] = []
+  @State private var venues: [AnswerVenue] = []
 
   private struct Progress: Equatable {
     let bytes: Int
@@ -184,14 +279,50 @@ struct ReplyText: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(lines) { line in
-        render(line).padding(.top, line.gap).transition(.opacity)
+        row(line).padding(.top, line.gap).transition(.opacity)
+      }
+      if !pins.isEmpty || (loadPhotos && !venues.isEmpty) {
+        ReplyMap(pins: pins, venues: loadPhotos ? venues : [], loadPreview: loadPhotos, cards: cards)
+          .padding(.vertical, Measure.content)
       }
     }.frame(maxWidth: .infinity, alignment: .leading)
       .fixedSize(horizontal: false, vertical: true)
+      .environment(\.openURL, OpenURLAction { url in
+        if let match = original(url) {
+          selectedOriginal = match
+          return .handled
+        }
+        if cards.open(url) { return .handled }
+        return AnswerMedia.webLink(url) ? .systemAction : .discarded
+      })
+      .modifier(PlaceCardPresenter(cards: cards))
+      .sheet(item: $selectedOriginal) { match in
+        NavigationStack {
+          ActivitySource(match: match, showing: Binding(
+            get: { selectedOriginal != nil }, set: { if !$0 { selectedOriginal = nil } }))
+            .toolbar {
+              ToolbarItem(placement: .confirmationAction) { Button("Done") { selectedOriginal = nil } }
+            }
+        }
+      }
       .task(id: Progress(bytes: text.utf8.count, finished: !streaming)) {
         guard !Task.isCancelled else { return }
         let updated = await layout.render(text, finished: !streaming)
         if !Task.isCancelled {
+          if !streaming {
+            let links = updated.flatMap { line -> [URL] in
+              if case .table(let table) = line.style {
+                return ([table.headings] + table.rows).flatMap { row in
+                  row.flatMap { $0.runs.compactMap(\.link) }
+                }
+              }
+              let links = line.text.runs.compactMap(\.link)
+              if loadPhotos { cards.associate(links) }
+              return links
+            }
+            pins = AnswerPlace.pins(in: links)
+            venues = AnswerVenue.requests(in: links, allowLookup: loadPhotos)
+          }
           if streaming && !reduce && updated.count > lines.count {
             withAnimation(Rhythm.line) { lines = updated }
           } else {
@@ -201,23 +332,126 @@ struct ReplyText: View {
       }
   }
 
+  private func original(_ url: URL) -> Item? {
+    guard url.scheme == "bok-item" else { return nil }
+    return originals.first { ["message", "memory"].contains($0.kind) && url.absoluteString == "bok-item:" + $0.id }
+  }
+
+  private var numbers: [URL: Int] {
+    var links = [URL: Int]()
+    for (i, source) in citations.enumerated() {
+      if let url = source.destination { links[url] = i + 1 }
+    }
+    return links
+  }
+
+  private func linked(_ input: AttributedString) -> AttributedString {
+    guard input.runs.contains(where: { $0.link != nil }) else { return input }
+    let references = numbers
+    var result = AttributedString()
+    var previous: URL?
+    func mark() {
+      if let previous, let n = references[previous] {
+        var badge = AttributedString("\u{202F}[\(n)]")
+        badge.font = TypeStyle.caption.bold()
+        badge.link = previous
+        badge.foregroundColor = Ink.Data.water
+        result.append(badge)
+      }
+    }
+    for run in input.runs {
+      if previous != run.link { mark() }
+      var part = AttributedString(input[run.range])
+      previous = run.link
+      if let url = run.link {
+        if AnswerMedia.webLink(url) || original(url) != nil { part.underlineStyle = .single } else { part.link = nil }
+      }
+      result.append(part)
+    }
+    mark()
+    return result
+  }
+
+  @ViewBuilder private func row(_ line: ReplyLine) -> some View {
+    if line.thumbnail != nil || (loadPhotos && line.preview != nil) {
+      let layout = typeSize.isAccessibilitySize
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: Measure.inset))
+        : AnyLayout(HStackLayout(alignment: .top, spacing: Measure.inset))
+      layout {
+        if let thumbnail = line.thumbnail {
+          ReplyGallery(
+            items: [thumbnail], citations: numbers, loadPhotos: loadPhotos,
+            thumbnail: true, credit: line.credit.map(linked))
+        } else if let preview = line.preview {
+          VenuePhoto(request: preview).id(preview)
+        }
+        render(line).fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(.vertical, Measure.tight)
+    } else {
+      render(line)
+    }
+  }
+
+  @ViewBuilder private func passage(_ line: ReplyLine) -> some View {
+    let rich = linked(line.text)
+    if streaming && !reduce && line.id == lines.last?.id {
+      Text(rich).lineSpacing(5).tint(Ink.Data.water)
+        .modifier(ArrivingText(length: line.text.characters.count, active: true))
+        .textSelection(.enabled)
+    } else {
+      switch line.style {
+      case .weather: SelectablePassage(rich, style: .callout, spacing: 5)
+      case .heading(let level):
+        SelectablePassage(rich, style: level == 1 ? .title3 : .headline, spacing: 5, bold: true)
+      case .quote: SelectablePassage(rich, color: Ink.secondary, spacing: 5)
+      case .code: SelectablePassage(rich, style: .callout, spacing: 5, monospaced: true)
+      default: SelectablePassage(rich, spacing: 5)
+      }
+    }
+  }
+
   @ViewBuilder private func render(_ line: ReplyLine) -> some View {
-    let tail = streaming && !reduce && line.id == lines.last?.id
-    let text = Text(line.text).lineSpacing(5)
-      .modifier(ArrivingText(length: tail ? line.text.characters.count : 0, active: tail))
-      .textSelection(.enabled)
+    let text = passage(line)
     switch line.style {
     case .body: text
+    case .weather(let icon):
+      HStack(alignment: .center, spacing: Measure.inset) {
+        Image(systemName: icon).symbolRenderingMode(.multicolor)
+          .font(.title).foregroundStyle(Ink.Figure.gold)
+        text.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .padding(Measure.content)
+      .background(Ink.Data.water.opacity(0.13), in: .rect(cornerRadius: Measure.cardRadius))
+      .padding(.vertical, Measure.tight)
     case .heading(let level):
       text.font(level == 1 ? .title3.bold() : .headline).accessibilityAddTraits(.isHeader)
+    case .item("•", _) where line.thumbnail != nil || (line.preview != nil && loadPhotos):
+      text
     case .item(let marker, let depth):
-      HStack(alignment: .firstTextBaseline, spacing: 9) {
+      HStack(alignment: .top, spacing: 9) {
         Text(marker).foregroundStyle(Ink.secondary).monospacedDigit()
         text
       }.padding(.leading, CGFloat(depth * 14 + 3))
     case .quote:
       text.foregroundStyle(.secondary).padding(.leading, 13)
         .overlay(alignment: .leading) { Capsule().fill(Ink.secondary).frame(width: 3) }
+    case .media(let items):
+      ReplyGallery(
+        items: items, citations: numbers, loadPhotos: loadPhotos, credit: line.credit.map(linked))
+    case .table(let table):
+      AnswerTable(table: table, format: linked).tint(Ink.Data.water)
+    case .code("email"):
+      VStack(alignment: .leading, spacing: Measure.inset) {
+        Label("Original email", systemImage: "envelope").font(TypeStyle.caption)
+          .foregroundStyle(Ink.secondary)
+        SelectablePassage(line.text)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .padding(.leading, Measure.content)
+      .overlay(alignment: .leading) { Capsule().fill(Ink.Data.water.opacity(0.50)).frame(width: 3) }
+      .padding(.vertical, Measure.inset)
     case .code(let language):
       VStack(spacing: 0) {
         HStack {

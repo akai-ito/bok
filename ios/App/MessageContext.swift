@@ -93,7 +93,7 @@ struct MessageContext: View {
       if let file = entry.meta?.media {
         Label(file.name ?? "Attachment", systemImage: "paperclip").font(TypeStyle.detail)
       }
-      Text(verbatim: entry.body).lineSpacing(4).textSelection(.enabled)
+      SelectablePassage(MailText.linked(entry.body))
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
 }

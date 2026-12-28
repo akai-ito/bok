@@ -24,7 +24,7 @@ enum AnswerMode: String, CaseIterable {
   var detail: String {
     switch self {
     case .codex: "Searches the web when useful"
-    case .studio: "Local model without web access"
+    case .studio: "Local model without built-in web search"
     case .auto: "Studio chooses a mode for each question"
     }
   }
@@ -68,28 +68,56 @@ enum Sheet: String, Identifiable {
 struct Exchange: Identifiable {
   var id = UUID()
   let question: String
+  var isUpdate = false
+  var updateDate: String?
   var answer = ""
-  var panel: Panel?
+  var surface: AnswerMessage?
+  var citations: [WebLink] = []
+  var format: FormatDecision?
   var files: [ReplyFile] = []
   var tools: [Event] = []
   var model: String?
-  var usage: Event?
+  var usage: Event.UsageRecord?
   var draft: String?
   var notice: String?
   var elapsed: Double?
   var attachmentTitle: String?
+  var attachmentID: String?
   var interrupted = false
-  var draftSource: String?
-  var context: String {
-    guard let panel else { return answer }
-    let rows = panel.items.map { point in
-      let value = point.value.map { $0.formatted() + panel.unit }
-      return [point.label, point.quantity, value].compactMap { $0 }.joined(separator: " ")
+  var disconnected = false
+  var steerable = false
+  var steers: [SteerMessage] = []
+  var fullQuestion: String {
+    ([question] + steers.map(\.text)).joined(separator: "\n")
+  }
+  mutating func include(_ messages: [SteerMessage]) {
+    // Receipts, live events and reconnect replays may arrive in any order.
+    for message in messages where !steers.contains(where: { $0.id == message.id }) {
+      steers.append(message)
     }
-    return ([answer, panel.title] + rows).joined(separator: "\n")
+  }
+  var replay = 0
+  var draftSource: String?
+  func readable(checks: [ControlKey: Set<Int>], forModel: Bool = false) -> String {
+    let blocks = (surface?.items ?? []).map { node -> String in
+      let panel = node.panel
+      let progress = checks[ControlKey(turn: id, node: node.id)]
+      guard panel.kind == .list, !forModel || progress != nil else { return panel.readable }
+      let rows = panel.items.enumerated().map { index, point in
+        (progress?.contains(index) == true ? "☑ " : "☐ ") + panel.readableRow(point)
+      }
+      return ([panel.title] + rows).joined(separator: "\n")
+    }
+    return ([answer] + blocks).filter { !$0.isEmpty }.joined(separator: "\n\n")
   }
   mutating func apply(_ e: Event) {
     switch e.type {
+    case "steerable": steerable = true
+    case "revision":
+      answer = ""
+      surface = nil
+      notice = nil
+      replay += 1
     case "model": model = e.label
     case "tool":
       if let index = tools.firstIndex(where: { $0.ref == e.ref }) {
@@ -99,10 +127,22 @@ struct Exchange: Identifiable {
       }
     case "delta": answer += e.text ?? ""
     case "notice": notice = e.label
-    case "usage": usage = e
-    case "panel": panel = e.panel
-    case "done":
+    case "usage":
+      usage = Event.UsageRecord(input: e.input, output: e.output, cached: e.cached, cost: e.cost)
+    case "panel": surface = e.panel
+    case "done", "snapshot":
+      steerable = false
+      if e.type == "snapshot" {
+        answer = e.text ?? ""
+        surface = e.panel
+        model = e.model
+        usage = e.usage
+      }
+      if let notice = e.notice { self.notice = notice }
       files = e.files ?? []
+      tools = e.tools ?? tools.filter { $0.label != "Progress" && $0.label != "Working" }
+      citations = e.citations ?? []
+      format = e.format
       elapsed = e.elapsed
       draft = e.draft
     default: break
@@ -225,6 +265,13 @@ struct Exchange: Identifiable {
   var checks: [UUID: Set<Int>] = [:]
   func resetAccount() {
     TodayReading.shared.clear()
+    lastSeenUpdate = ""
+    recentPlans = nil
+    UserDefaults.standard.removeObject(forKey: "pendingThread")
+    UserDefaults.standard.removeObject(forKey: "pendingReview")
+    Task { await ItemReminder.clearAccount() }
+    searchTerm = ""
+    searchScope = ""
     UserDefaults.standard.removeObject(forKey:"pendingUpdates")
     UserDefaults.standard.removeObject(forKey:"updatesError")
     for task in tasks.values { task.cancel() }
@@ -253,17 +300,28 @@ struct Exchange: Identifiable {
     checks.removeAll()
     editing = nil
     libraryItem = nil
+    latestUpdate = nil
     recent = []
     drafts = []
   }
   func review(_ id: String) async {
     guard let c = connection else {
-      warning = "Connect a server in Settings to review drafts."
+      warning = "Connect a server in Settings to review this item."
       return
     }
     do {
       let row: Item = try await c.fetch("records/" + id)
       guard self.connection?.token == c.token else { return }
+      if row.kind == "discovery" {
+        guard row.meta?.state != "dismissed" else {
+          warning = "This discovery was dismissed."
+          return
+        }
+        menu = false
+        libraryItem = row
+        sheet = .train
+        return
+      }
       guard row.kind == "draft" else {
         warning = "This draft has already left the review queue."
         return
@@ -377,7 +435,16 @@ struct Exchange: Identifiable {
     tasks[last]?.cancel()
     failed(last, thread, "Stopped")
   }
+  struct UpdatePreview: Decodable, Sendable { let body, date: String }
+  var recentPlans: (day: Date, refreshed: Date, entries: [Date: [CalendarEntry]])?
+  var latestUpdate: UpdatePreview?
+  var searchTerm = ""
+  var searchScope = ""
+  var lastSeenUpdate = UserDefaults.standard.string(forKey: "seenUpdate") ?? "" {
+    didSet { UserDefaults.standard.set(lastSeenUpdate, forKey: "seenUpdate") }
+  }
   private struct Home: Decodable, Sendable {
+    let update: UpdatePreview?
     let studio: Bool
     let recent, drafts: [Item]
     let shelf: Shelf
@@ -389,6 +456,7 @@ struct Exchange: Identifiable {
     do {
       let home: Home = try await connection.fetch("home")
       guard version == refreshVersion, !Task.isCancelled else { return }
+      latestUpdate = home.update
       recent = home.recent
       drafts = home.drafts
       hasStudio = home.studio

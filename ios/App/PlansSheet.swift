@@ -24,6 +24,9 @@ struct PlansSheet: View {
       ScrollViewReader { proxy in
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+            if loading && !days.isEmpty && end == nil {
+              WorkingLabel(title: "Updating recent plans").padding(.vertical, Measure.inset)
+            }
             if start != nil
               && (!earlier || start! > cal.date(byAdding: .day, value: -90, to: today)!)
             {
@@ -35,7 +38,7 @@ struct PlansSheet: View {
                 }
               }.font(TypeStyle.detail).frame(minHeight: Measure.hit).disabled(loading)
             }
-            if end != nil {
+            if end != nil || !days.isEmpty {
               ForEach(sections, id: \.self) { day in
                 let entries = days[day] ?? []
                 let visible = entries.filter { entry in
@@ -128,7 +131,9 @@ struct PlansSheet: View {
     guard !loading else { return }
     today = cal.startOfDay(for: .now)
     now = .now
-    days = [:]
+    if let cached = model.recentPlans, cached.day == today, now.timeIntervalSince(cached.refreshed) < 300 {
+      days = cached.entries
+    } else { days = [:] }
     start = nil
     end = nil
     earlier = false
@@ -145,13 +150,16 @@ struct PlansSheet: View {
     do {
       let index = try await CalendarIndex.load(window, from: model.connection)
       try Task.checkCancellation()
+      if end == nil { days = [:] }
       for (day, row) in index.days where !row.events.isEmpty {
         days[day] = row.events.sorted { $0.start < $1.start }
       }
+      if end == nil { model.recentPlans = (today, .now, days) }
       start = min(start ?? first, first)
       end = max(end ?? window.end, window.end)
     } catch {
       if !Task.isCancelled {
+        if end == nil { days = [:]; model.recentPlans = nil }
         note = error.localizedDescription
         failedPrevious = before
       }

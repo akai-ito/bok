@@ -45,12 +45,35 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
     UserDefaults.standard.set(
       "Apple could not register this device for alerts.", forKey: "updatesError")
   }
+  @MainActor static var visibleThread: String?
+
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+  ) async -> UNNotificationPresentationOptions {
+    if notification.request.trigger is UNTimeIntervalNotificationTrigger {
+      return [.banner, .list, .sound]
+    }
+    guard let thread = notification.request.content.userInfo["bok_thread"] as? String,
+          UserDefaults.standard.bool(forKey: "updatesEnabled") else { return [] }
+    let visible = await MainActor.run { Self.visibleThread }
+    return visible == thread ? [] : [.banner, .list]
+  }
+
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping @Sendable () -> Void
   ) {
-    if let draft = response.notification.request.content.userInfo["draft"] as? String {
-      UserDefaults.standard.set(draft, forKey: "pendingDraft")
+    if UserDefaults.standard.bool(forKey: "updatesEnabled"),
+       let thread = response.notification.request.content.userInfo["bok_thread"] as? String,
+       UUID(uuidString: thread) != nil {
+      UserDefaults.standard.set(thread, forKey: "pendingThread")
+    }
+    let request = response.notification.request
+    if request.trigger is UNTimeIntervalNotificationTrigger,
+       response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+       request.identifier.hasPrefix("discovery.") || request.identifier.hasPrefix("draft.") {
+      UserDefaults.standard.set(String(request.identifier.drop(while: { $0 != "." }).dropFirst()),
+                                forKey: "pendingReview")
     }
     if UserDefaults.standard.bool(forKey: "updatesEnabled"),
       response.notification.request.content.userInfo["bok_updates"] as? Bool == true
@@ -63,7 +86,8 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
 @main struct Parallax: App {
   @UIApplicationDelegateAdaptor(LocalAlerts.self) var alerts
   @AppStorage("intentTarget") private var intentTarget = ""
-  @AppStorage("pendingDraft") private var pendingDraft = ""
+  @AppStorage("pendingReview") private var pendingReview = ""
+  @AppStorage("pendingThread") private var pendingThread = ""
   @AppStorage("pendingUpdates") private var pendingUpdates = false
   @State private var model = Session()
   @State private var bootstrapped = false
@@ -108,6 +132,12 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
   private var home: some View {
     Shell()
       .task { await model.refresh() }
+      .task(id: model.menu) {
+        guard model.menu else { return }
+        await model.refresh()
+        try? await Task.sleep(for: .seconds(4))
+        if !Task.isCancelled && model.menu { await model.refresh() }
+      }
       .task(id: model.connection) { await model.loadModels() }
       .task(id: model.hasStudio && model.mode == .studio) {
         if model.mode == .studio && model.hasStudio && model.studioModel == nil { await model.loadStudio() }
@@ -117,17 +147,25 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
           Task { await model.refresh() }
         }
       }
+      .onChange(of: model.area == .home && !model.menu && model.sheet == nil && phase == .active
+        ? model.thread : nil, initial: true) { _, thread in LocalAlerts.visibleThread = thread }
+      .task(id: model.connection == nil ? "" : pendingThread) {
+        guard model.connection != nil, !pendingThread.isEmpty else { return }
+        let id = pendingThread
+        await model.open(Item(id: id, kind: "chat", title: "", body: "", date: "", source: "Bok"))
+        if pendingThread == id { pendingThread = "" }
+      }
       .task(id: pendingUpdates && model.connection != nil) {
         if pendingUpdates, model.connection != nil {
           await model.openUpdates()
           pendingUpdates = false
         }
       }
-      .task(id: pendingDraft + (model.connection == nil ? "-disconnected" : "-connected")) {
-        let id = pendingDraft
+      .task(id: pendingReview + (model.connection == nil ? "-disconnected" : "-connected")) {
+        let id = pendingReview
         guard !id.isEmpty else { return }
         await model.review(id)
-        if !Task.isCancelled, model.connection != nil, pendingDraft == id { pendingDraft = "" }
+        if !Task.isCancelled, model.connection != nil, pendingReview == id { pendingReview = "" }
       }
       .onChange(of: intentTarget, initial: true) { _, target in
         if target == "drafts" { model.sheet = .draft }
@@ -364,7 +402,7 @@ struct HomePage: View {
     } else if m.turns.isEmpty {
       Welcome(hero: hero)
     } else {
-      Conversation().id(m.thread ?? "temporary")
+      Conversation(target: m.searchTurn, turns: m.turns).id(m.thread ?? "temporary")
     }
   }
 }

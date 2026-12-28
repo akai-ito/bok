@@ -493,7 +493,7 @@ import XCTest
     }
     shot("Rest")
     XCTAssertEqual(
-      app.staticTexts.matching(identifier: "Sent question").count, 1,
+      app.descendants(matching: .any).matching(identifier: "Sent question").count, 1,
       "An empty cancelled turn was duplicated")
     XCTAssertTrue(app.buttons["Jump to latest"].isHittable)
     app.buttons["Jump to latest"].tap()

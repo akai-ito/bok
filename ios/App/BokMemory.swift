@@ -115,8 +115,8 @@ private struct MemoryImport: View {
             }
             if !page.preview.isEmpty {
               DisclosureGroup("Preview") {
-                Text(LibraryMarkdown.preview(page.preview)).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-                  .textSelection(.enabled)
+                SelectablePassage(AttributedString(LibraryMarkdown.preview(page.preview)),
+                                  style: .subheadline, color: Ink.secondary)
               }
             }
           }
@@ -332,9 +332,24 @@ struct MemoryPage: View {
     var title = ""
     var body = ""
     var revision: String?
+    var links: [String: String]?
   }
   let connection: Connection
   let id: String
+  private var displayBody: String {
+    (page.links ?? [:]).reduce(page.body) { body, pair in
+      body.replacingOccurrences(of: "](memory:" + pair.key + ")", with: "](bok-item:" + pair.value + ")")
+    }
+  }
+
+  private var linkedPages: [Item] {
+    Set((page.links ?? [:]).values).map { target in
+      var meta = Item.Meta()
+      meta.linked = target
+      return Item(id: target, kind: "memory", title: "", body: "", date: "", source: "Notebook", meta: meta)
+    }
+  }
+
   @State private var original: Page?
   @State private var page = Page()
   @State private var problem: String?
@@ -363,7 +378,9 @@ struct MemoryPage: View {
             Text(LibraryMarkdown.inline(page.title))
               .font(.system(.title, design: .serif, weight: .medium))
               .tint(Ink.Data.water).accessibilityAddTraits(.isHeader)
-            LibraryReading(page.body)
+            ReplyText(text: displayBody, streaming: false, citations: [], loadPhotos: false,
+                      originals: linkedPages) { UIPasteboard.general.string = $0 }
+              .id(page.revision)
           }.frame(maxWidth: .infinity, alignment: .leading).padding(Measure.gutter)
         }
       } else if let problem {

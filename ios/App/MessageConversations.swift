@@ -5,6 +5,12 @@ private struct MessageChat: Decodable, Identifiable, Sendable {
   let group: Bool
   let sources: [String]
   let speaker: String?
+  var phone: String?
+  var aliases: [String]?
+
+  func matches(_ term: String) -> Bool {
+    ([title, phone ?? ""] + (aliases ?? [])).contains { $0.localizedStandardContains(term) }
+  }
 }
 
 struct MessageConversations: View {
@@ -25,10 +31,10 @@ struct MessageConversations: View {
           .padding(.leading, Measure.content).padding(.vertical, Measure.gap)
         if term.isEmpty {
           directory
-            .task(id: source) { if loaded != source { await load() } }
             .refreshable { await load() }
         } else {
-          MessageHistory(source: source, query: term).id(source + "/" + term)
+          let matches = loaded == source && issue == nil ? chats.filter { $0.matches(term) } : []
+          MessageHistory(source: source, query: term, matches: matches).id(source + "/" + term)
         }
       } else {
         ContentUnavailableView {
@@ -40,6 +46,7 @@ struct MessageConversations: View {
     }
     .searchable(text: $query, prompt: "Search messages, people and groups")
     .scrollDismissesKeyboard(.interactively)
+    .task(id: source) { if loaded != source { await load() } }
   }
 
   private var directory: some View {
@@ -92,17 +99,7 @@ private struct ConversationPreview: View {
   var body: some View {
     HStack(alignment: .top, spacing: Measure.inset) {
       if !size.isAccessibilitySize {
-        let tint = chat.group ? Ink.Data.strength : Ink.Data.water
-        Group {
-          if chat.group {
-            Image(systemName: "person.2.fill").glyph(18)
-          } else if let first = chat.title.first, first.isLetter {
-            Text(String(first).uppercased()).font(.system(.title3, design: .serif))
-          } else {
-            Image(systemName: "person.fill").glyph(17)
-          }
-        }.foregroundStyle(tint).frame(width: Measure.hit, height: Measure.hit)
-          .background(tint.opacity(0.12), in: Circle()).accessibilityHidden(true)
+        ContactAvatar(title: chat.title, phone: chat.phone, chat: chat.id, group: chat.group)
       }
       VStack(alignment: .leading, spacing: Measure.tight) {
         HStack(alignment: .firstTextBaseline) {
@@ -170,8 +167,10 @@ private struct MessageHistory: View {
   var match: Item? = nil
   var source = ""
   var query = ""
+  var matches: [MessageChat] = []
   @Environment(Session.self) private var session
   @State private var rows: [Item] = []
+  @State private var allMatches = false
   @State private var more = false
   @State private var busy = false
   @State private var issue: String?
@@ -179,6 +178,9 @@ private struct MessageHistory: View {
   private let limit = 40
 
   @State private var details: Item?
+  @State private var exploring: Item?
+  @State private var discoveries = RelatedDiscoveries()
+  @State private var discoveryPage = UUID()
   @State private var position = ScrollPosition(edge: .bottom)
 
   var body: some View {
@@ -188,6 +190,22 @@ private struct MessageHistory: View {
       } else {
         ScrollView {
           LazyVStack(spacing: Measure.inset) {
+            if !matches.isEmpty {
+              section("People and groups")
+              ForEach(matches.prefix(allMatches ? matches.count : 5)) { match in
+                NavigationLink {
+                  MessageHistory(chat: match).navigationTitle(match.title)
+                } label: {
+                  ConversationPreview(chat: match, showSource: source.isEmpty)
+                }.buttonStyle(.plain)
+              }
+              if matches.count > 5 {
+                Button(allMatches ? "Show fewer chats" : "Show all chats (\(matches.count))") {
+                  allMatches.toggle()
+                }.font(TypeStyle.detail).frame(minHeight: Measure.hit)
+              }
+              if busy || !rows.isEmpty { section("Messages") }
+            }
             ForEach(rows) { row in
               NavigationLink { MessageMatch(item: row) } label: { LibraryRow(item: row, query: query) }
                 .buttonStyle(.plain)
@@ -200,6 +218,9 @@ private struct MessageHistory: View {
     .background(Ink.canvas)
     .task { if rows.isEmpty { await load() } }
     .refreshable { await load() }
+    .sheet(item: $exploring) { message in
+      ExploreMessage(item: message).presentationDetents([.medium, .large])
+    }
     .sheet(item: $details) { item in
       NavigationStack {
         ScrollView { MessageContext(item: item).padding(Measure.gutter) }
@@ -219,22 +240,37 @@ private struct MessageHistory: View {
     }
   }
 
+  private func section(_ title: LocalizedStringKey) -> some View {
+    Text(title).font(TypeStyle.filter).foregroundStyle(Ink.secondary)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.top, Measure.inset).accessibilityAddTraits(.isHeader)
+  }
+
   private func timeline(_ chat: MessageChat) -> some View {
     ScrollView {
       status
+      if discoveries.unavailable {
+        Button("Retry discoveries", systemImage: "arrow.clockwise") {
+          Task { await discoveries.load(rows.map(\.id), in: session) }
+        }.font(TypeStyle.caption).frame(minHeight: Measure.hit)
+      }
       // The API pages backwards. Keep the oldest visible ID anchored as we prepend a page.
       LazyVStack(spacing: Measure.tight) {
         ForEach(rows.enumerated().reversed(), id: \.element.id) { index, row in
           MessageLine(
             item: row, previous: index + 1 < rows.count ? rows[index + 1] : nil,
-            next: index > 0 ? rows[index - 1] : nil, chat: chat,
-            showDetails: { details = row })
+            next: index > 0 ? rows[index - 1] : nil, chat: chat, discoveries: discoveries,
+            showDetails: { details = row }, explore: { exploring = row })
+            .containerRelativeFrame(.horizontal) { width, _ in
+              max(0, width - 2 * Measure.content)
+            }
             .id(row.id)
         }
-      }.scrollTargetLayout()
+      }.frame(maxWidth: .infinity).scrollTargetLayout()
         .padding(.horizontal, Measure.content).padding(.bottom, Measure.gutter)
     }
     .defaultScrollAnchor(.bottom)
+    .task(id: discoveryPage) { await discoveries.load(rows.map(\.id), in: session) }
     .scrollPosition($position)
     .onChange(of: rows.last?.id) { prior, _ in
       if let prior, rows.contains(where: { $0.id == prior }) {
@@ -262,7 +298,7 @@ private struct MessageHistory: View {
       Button(chat == nil ? "Show more" : "Earlier messages") {
         Task { await load(older: true) }
       }.font(TypeStyle.detail).frame(minHeight: Measure.hit)
-    } else if rows.isEmpty {
+    } else if rows.isEmpty && matches.isEmpty {
       ContentUnavailableView(chat == nil ? "No matches" : "No synced messages", systemImage: "bubble.left")
     }
   }
@@ -291,6 +327,10 @@ private struct MessageHistory: View {
       rows.append(contentsOf: result.filter { seen.insert($0.id).inserted })
       offset += result.count
       more = result.count == limit
+      if chat != nil {
+        if !older { discoveries = RelatedDiscoveries() }
+        discoveryPage = UUID()
+      }
       issue = nil
     } catch {
       guard !Task.isCancelled, session.connection == connection else { return }
@@ -303,7 +343,9 @@ private struct MessageLine: View {
   let item: Item
   let previous, next: Item?
   let chat: MessageChat
-  let showDetails: () -> Void
+  let discoveries: RelatedDiscoveries
+  let showDetails, explore: () -> Void
+  @State private var actionSheet = false
   @Environment(Session.self) private var session
   @Environment(\.dynamicTypeSize) private var size
   private var mine: Bool { item.meta?.outgoing == true || item.meta?.self_chat == true }
@@ -337,27 +379,26 @@ private struct MessageLine: View {
       VStack(alignment: mine ? .trailing : .leading, spacing: Measure.tight) {
         if first && chat.group && !mine {
           if item.meta?.speaker != nil || item.meta?.sender_phone != nil {
-            PersonLink(label: sender, address: nil, phone: item.meta?.sender_phone, confirmName: true)
-              .labelStyle(.titleOnly).font(TypeStyle.filter).tint(Ink.Data.water)
+            HStack(spacing: Measure.gap) {
+              ContactAvatar(title: sender, phone: item.meta?.sender_phone, diameter: 24)
+              PersonLink(label: sender, address: nil, phone: item.meta?.sender_phone, confirmName: true)
+                .labelStyle(.titleOnly).font(TypeStyle.filter).tint(Ink.Data.water)
+            }
           } else {
             Text("Unknown sender").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
           }
         }
-        Menu {
-          Button { UIPasteboard.general.string = item.body } label: {
-            Label("Copy", systemImage: "doc.on.doc")
-          }
-          Button { session.ask(about: item) } label: {
-            Label("Attach in Bok", systemImage: "paperclip")
-          }
-          Button(action: showDetails) {
-            Label("Message details", systemImage: "info.circle")
-          }
-        } label: {
-          bubble
-        }.buttonStyle(.plain)
-          .accessibilityLabel(Text(verbatim: sender + ", " + item.body))
-          .accessibilityHint("Copy, attach or view details")
+        let content = MailText.linked(caption)
+        if content.runs.contains(where: { $0.link != nil }) || downloadedImage {
+          bubble(content, interactive: true)
+        } else {
+          bubble(content, interactive: false)
+            .onTapGesture { actionSheet = true }
+            .confirmationDialog("Message actions", isPresented: $actionSheet) { actions }
+            .accessibilityActions { actions }
+            .accessibilityHint("Tap for message actions. Touch and hold to select text.")
+        }
+        DiscoveryCues(index: discoveries, origin: item.id)
         if !sameRun(next, time) {
           HStack(spacing: Measure.tight) {
             if let time { Text(time, style: .time) }
@@ -367,26 +408,72 @@ private struct MessageLine: View {
       }
       .padding(mine ? .leading : .trailing, size.isAccessibilitySize ? 0 : Measure.hit)
       .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-    }
+    }.frame(maxWidth: .infinity)
   }
 
-  private var bubble: some View {
+  @ViewBuilder private var actions: some View {
+    Button { UIPasteboard.general.string = item.body } label: {
+      Label("Copy", systemImage: "doc.on.doc")
+    }
+    Button { session.ask(about: item) } label: {
+      Label("Attach in Bok", systemImage: "paperclip")
+    }
+    Button(action: explore) { Label("Explore", systemImage: "sparkle.magnifyingglass") }
+    Button(action: showDetails) { Label("Message details", systemImage: "info.circle") }
+  }
+
+  private var downloadedImage: Bool {
+    item.meta?.media?.mime?.hasPrefix("image/") == true && item.meta?.media?.status == nil
+  }
+
+  private var caption: String {
+    guard let name = item.meta?.media?.name else { return item.body }
+    // A downloaded file can gain an extension after the provider supplied its caption.
+    let placeholders = ["[" + name + "]", "[" + (name as NSString).deletingPathExtension + "]"]
+    guard let suffix = placeholders.first(where: {
+      item.body == $0 || item.body.hasSuffix("\n" + $0)
+    }) else { return item.body }
+    return String(item.body.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private func bubble(_ content: AttributedString, interactive: Bool) -> some View {
     VStack(alignment: .leading, spacing: Measure.gap) {
       if let quote = item.meta?.quote, !quote.isEmpty {
         Text(verbatim: quote).font(TypeStyle.detail).lineLimit(3).foregroundStyle(Ink.secondary)
           .padding(.leading, Measure.gap)
           .overlay(alignment: .leading) { Capsule().fill(Ink.secondary).frame(width: 2) }
       }
-      if let file = item.meta?.media, let name = file.name {
-        Label(name, systemImage: file.mime?.hasPrefix("image/") == true ? "photo" : "paperclip")
-          .font(TypeStyle.detail).foregroundStyle(Ink.passage)
-        let suffix = "[" + name + "]"
-        let caption = item.body.hasSuffix(suffix)
-          ? String(item.body.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-          : item.body
-        if !caption.isEmpty { Text(verbatim: caption) }
-      } else {
-        Text(verbatim: item.body)
+      if downloadedImage {
+        ConversationPicture(message: item.id)
+          .overlay(alignment: .topTrailing) {
+            if content.characters.isEmpty {
+              Menu { actions } label: {
+                Label("Message actions", systemImage: "ellipsis").labelStyle(.iconOnly)
+                  .frame(width: Measure.hit, height: Measure.hit).background(.regularMaterial, in: Circle())
+              }.padding(Measure.tight)
+            }
+          }
+      } else if let file = item.meta?.media {
+        if file.mime?.hasPrefix("image/") == true {
+          Label("Photo unavailable", systemImage: "photo")
+            .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        } else if let name = file.name {
+          Label(name, systemImage: "paperclip").font(TypeStyle.detail).foregroundStyle(Ink.passage)
+        }
+      }
+      HStack(alignment: .bottom, spacing: Measure.tight) {
+        if !content.characters.isEmpty {
+          SelectablePassage(
+            content, color: Ink.primary, spacing: 1,
+            onTap: interactive ? nil : { actionSheet = true })
+        }
+        if interactive && !content.characters.isEmpty {
+          Menu { actions } label: {
+            Label("Message actions", systemImage: "ellipsis")
+              .labelStyle(.iconOnly).foregroundStyle(Ink.secondary)
+              .frame(width: Measure.hit, height: Measure.hit)
+          }
+        }
       }
     }.font(TypeStyle.body).foregroundStyle(Ink.primary).multilineTextAlignment(.leading)
       .fixedSize(horizontal: false, vertical: true)
@@ -396,4 +483,118 @@ private struct MessageLine: View {
                   in: .rect(cornerRadius: Measure.gutter))
       .contentShape(Rectangle())
   }
+}
+
+private struct ConversationPicture: View {
+  let message: String
+  @Environment(Session.self) private var session
+  @State private var image: UIImage?
+  @State private var failed = false
+  @State private var expanded = false
+
+  var body: some View {
+    Color.clear.aspectRatio(4 / 3, contentMode: .fit).frame(maxWidth: 240)
+      .background(Ink.canvas.opacity(0.45))
+      .overlay {
+        if let image {
+          Button { expanded = true } label: {
+            Image(uiImage: image).resizable().scaledToFill()
+          }.buttonStyle(.plain).accessibilityLabel("View photo")
+        } else if failed {
+          Label("Photo unavailable", systemImage: "photo")
+            .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        } else {
+          ProgressView().accessibilityLabel("Loading photo")
+        }
+      }
+      .clipShape(.rect(cornerRadius: Measure.inset))
+      .contentShape(Rectangle())
+      .task(id: message) {
+        guard let connection = session.connection else { failed = true; return }
+        failed = false
+        let result = try? await connection.chatImage("messages/" + message + "/image")
+        guard !Task.isCancelled, connection == session.connection else { return }
+        image = result
+        failed = result == nil
+      }
+      .sheet(isPresented: $expanded) {
+        NavigationStack {
+          if let image {
+            Image(uiImage: image).resizable().scaledToFit()
+              .frame(maxWidth: .infinity, maxHeight: .infinity).background(Ink.canvas)
+              .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                  Button("Done") { expanded = false }
+                }
+              }
+          }
+        }
+      }
+  }
+}
+
+/// A phrase can be chosen without retyping it. The question stays editable in the composer.
+private struct ExploreMessage: View {
+  let item: Item
+  @Environment(Session.self) private var session
+  @Environment(\.dismiss) private var dismiss
+  @State private var topic = ""
+
+  var body: some View {
+    NavigationStack {
+      VStack(alignment: .leading, spacing: Measure.inset) {
+        Text("Select a word or phrase, or enter one below.")
+          .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        TopicSelection(text: item.body, topic: $topic)
+        TextField("Topic (optional)", text: $topic).textFieldStyle(.roundedBorder)
+        Button("Prepare question") {
+          let subject = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+          let focus = subject.isEmpty ? "the subject of this message" : "“" + subject + "”"
+          let question = "Explain " + focus + " in context. Give me the key facts and sources."
+          dismiss()
+          session.ask(about: item)
+          let existing = session.input
+          session.input = existing.isEmpty ? question : existing + "\n\n" + question
+        }.buttonStyle(.glassProminent).frame(maxWidth: .infinity)
+      }.padding(Measure.gutter)
+        .navigationTitle("Explore").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel") { dismiss() }
+          }
+        }
+    }
+  }
+}
+
+private struct TopicSelection: UIViewRepresentable {
+  let text: String
+  @Binding var topic: String
+
+  final class Selection: NSObject, UITextViewDelegate {
+    @Binding var topic: String
+    init(_ binding: Binding<String>) { _topic = binding }
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+      if let range = textView.selectedTextRange, !range.isEmpty, let value = textView.text(in: range) {
+        topic = value
+      }
+    }
+  }
+
+  func makeCoordinator() -> Selection { Selection($topic) }
+
+  func makeUIView(context: Context) -> UITextView {
+    let view = UITextView()
+    view.isEditable = false
+    view.isSelectable = true
+    view.backgroundColor = .clear
+    view.font = .preferredFont(forTextStyle: .body)
+    view.adjustsFontForContentSizeCategory = true
+    view.text = text
+    view.delegate = context.coordinator
+    return view
+  }
+
+  func updateUIView(_ view: UITextView, context: Context) {}
 }

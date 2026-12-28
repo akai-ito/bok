@@ -1,6 +1,8 @@
 import SwiftUI
 import ParallaxLogic
 
+private extension Ink { static let libraryTile = Color(white: 0.135) }
+
 struct LibraryPage: View {
   @Environment(Session.self) private var m
   @Environment(\.dynamicTypeSize) private var size
@@ -9,7 +11,6 @@ struct LibraryPage: View {
   @State private var problem: String?
   @State private var request = UUID()
   @State private var notebook = false
-  private var practice = PracticeWords()
   #if DEBUG
     @State private var lab = false
   #endif
@@ -30,7 +31,6 @@ struct LibraryPage: View {
         } else {
           discoveries
         }
-        words
         diagnostics
       }
       .padding(.horizontal, Measure.gutter).padding(.top, 76).padding(.bottom, Measure.gutter)
@@ -63,16 +63,18 @@ struct LibraryPage: View {
 
   private var work: some View {
     let latest = m.latestUpdate
+    let unread = (latest?.date ?? "") > m.lastSeenUpdate
     return Button {
       Task { await m.openUpdates() }
     } label: {
       VStack(alignment: .leading, spacing: Measure.inset) {
         HStack {
+          if unread { Circle().fill(Ink.Data.water).frame(width: 7, height: 7) }
           Label("Assistant Updates", systemImage: "sparkles")
             .font(TypeStyle.filter).foregroundStyle(Ink.passage)
           Spacer()
           if let latest, let when = LibraryGroup.date(latest.date), !size.isAccessibilitySize {
-            Text(when, style: .relative).font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+            Text(when, format: Calendar.current.isDateInToday(when) ? .dateTime.hour().minute() : .dateTime.day().month(.abbreviated)).font(TypeStyle.caption).foregroundStyle(Ink.secondary)
           }
           arrow
         }
@@ -80,7 +82,8 @@ struct LibraryPage: View {
           let text = latest.body.replacingOccurrences(
             of: #"^(Assistant [Uu]pdates?[: ]*\s*)+"#, with: "", options: .regularExpression)
           Text(verbatim: LibraryMarkdown.preview(text))
-            .font(.system(.title3, design: .serif)).lineSpacing(2).lineLimit(3)
+            .font(unread ? TypeStyle.cardTitle : TypeStyle.detail)
+            .foregroundStyle(unread ? Ink.primary : Ink.secondary).lineLimit(unread ? 2 : 1)
         } else {
           Text("Updates from your connected accounts will appear here.")
             .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
@@ -88,7 +91,7 @@ struct LibraryPage: View {
       }.padding(Measure.content).frame(maxWidth: .infinity, alignment: .leading)
         .background {
           RoundedRectangle(cornerRadius: Measure.cardRadius, style: .continuous)
-            .fill(LinearGradient(colors: [Ink.Figure.gold.opacity(0.16), Ink.underlay],
+            .fill(LinearGradient(colors: [Ink.Figure.gold.opacity(unread ? 0.13 : 0.025), Ink.underlay],
                                  startPoint: .topLeading, endPoint: .bottomTrailing))
         }.contentShape(Rectangle()).multilineTextAlignment(.leading)
     }.accessibilityLabel("Assistant Updates").accessibilityValue(LibraryMarkdown.preview(latest?.body ?? ""))
@@ -191,44 +194,19 @@ struct LibraryPage: View {
     }
   }
 
-  private var words: some View {
-      HStack {
-        Button {
-          m.sheet = .words
-        } label: {
-          HStack(spacing: Measure.inset) {
-            Image(systemName: "character.book.closed").glyph()
-            Text("Word practice").font(TypeStyle.detail)
-            Spacer(minLength: 0)
-            if let word = practice.current {
-              Text(word).font(.system(.body, design: .serif)).foregroundStyle(Ink.passage)
-                .lineLimit(1).layoutPriority(-1)
-            }
-          }.frame(minHeight: Measure.hit).contentShape(Rectangle())
-        }.accessibilityLabel("Word practice").accessibilityValue(practice.current ?? "Add a word")
-        if practice.words.count > 1 {
-          Button {
-            practice.next()
-          } label: {
-            Image(systemName: "arrow.right").glyph(16)
-              .frame(width: Measure.hit, height: Measure.hit)
-          }.accessibilityLabel("Next word")
-        }
-      }
-  }
-
-  private func shortcut(_ title: String, symbol: String, colour: Color,
-                        open: @escaping () -> Void) -> some View {
+  private func shortcut(_ title: String, symbol: String, colour: Color, open: @escaping () -> Void) -> some View {
     Button(action: open) {
       let layout = size.isAccessibilitySize
-        ? AnyLayout(HStackLayout(spacing: Measure.inset))
-        : AnyLayout(VStackLayout(spacing: Measure.gap))
+        ? AnyLayout(HStackLayout(spacing: Measure.gap))
+        : AnyLayout(VStackLayout(alignment: .leading, spacing: Measure.content))
       layout {
-        Image(systemName: symbol).glyph(22).foregroundStyle(colour).frame(height: 28)
-        Text(title).font(TypeStyle.filter)
+        Image(systemName: symbol + ".fill").symbolRenderingMode(.hierarchical)
+          .font(.title2).foregroundStyle(colour).accessibilityHidden(true)
+        Text(title).font(TypeStyle.filter).fixedSize(horizontal: false, vertical: true)
       }
-      .frame(maxWidth: .infinity, minHeight: Measure.hit)
-      .padding(.vertical, Measure.inset).background(Ink.surface, in: .rect(cornerRadius: Measure.artRadius))
+      .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+      .padding(Measure.inset)
+      .background(Ink.libraryTile, in: .rect(cornerRadius: Measure.cardRadius, style: .continuous))
       .contentShape(Rectangle())
     }.accessibilityLabel(title)
   }
@@ -260,32 +238,17 @@ struct LibraryPage: View {
   }
 
   @ViewBuilder private var discoveries: some View {
-    if let item = m.featured ?? m.findings.first {
+    DiscoveryComposer()
+    if m.connection == nil {
       Button {
-        m.libraryItem = item
+        m.libraryItem = nil
         m.sheet = .train
       } label: {
-        VStack(alignment: .leading, spacing: Measure.inset) {
-          DiscoveryArt(item: item).frame(maxWidth: .infinity).frame(height: 142)
-            .background(Ink.surface, in: .rect(cornerRadius: Measure.cardRadius))
-            .clipShape(.rect(cornerRadius: Measure.cardRadius)).accessibilityHidden(true)
-          Text(item.displayTitle).font(.system(.title2, design: .serif))
-          Text(LibraryMarkdown.preview(item.meta?.topic ?? item.source)).font(TypeStyle.caption)
-            .foregroundStyle(Ink.secondary)
-        }.multilineTextAlignment(.leading).contentShape(Rectangle())
+        Label("All discoveries", systemImage: "arrow.right")
+          .frame(maxWidth: .infinity, minHeight: Measure.hit).background(Ink.surface, in: Capsule())
       }
-    }
-    DiscoveryComposer()
-    action("All discoveries", symbol: "arrow.right") { m.sheet = .train }
-  }
-
-  private func action(_ title: String, symbol: String, open: @escaping () -> Void) -> some View {
-    Button(action: open) {
-      HStack(spacing: Measure.gap) {
-        Text(title).font(TypeStyle.filter)
-        Image(systemName: symbol).glyph(16)
-      }.frame(maxWidth: .infinity, minHeight: Measure.hit).background(Ink.surface, in: Capsule())
-        .contentShape(Capsule())
+    } else {
+      DiscoveryFeed()
     }
   }
 

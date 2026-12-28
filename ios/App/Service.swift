@@ -8,20 +8,48 @@ struct ReplyFile: Decodable, Identifiable, Sendable {
 }
 
 struct Event: Decodable, Sendable {
-  let type, status, attachmentTitle: String?
+  let type, status, attachmentTitle, detail, outcome, notice: String?
+  let command: String?
+  let matches: [Item]?
+  let update, failed: Bool?
   let thread, label, ref, state, model, draft: String?
   var text: String?
-  let panel: Panel?
+  let panel: AnswerMessage?
+  let tools: [Event]?
+  let steers: [SteerMessage]?
   let files: [ReplyFile]?
+  let usage: UsageRecord?
+  struct UsageRecord: Decodable, Sendable {
+    let input, output, cached: Int?
+    let cost: Double?
+  }
+  let action, pattern: String?
+  let queries: [String]?
+  let citations, links: [WebLink]?
+  let format: FormatDecision?
   let input, output, cached: Int?
-  let elapsed, cost, confidence: Double?
+  let elapsed, cost, confidence, startedAt: Double?
 }
 struct StoredTurn: Decodable, Sendable {
   let id, question, answer: String
+  let date: String?
   let result: Event
 }
 struct Item: Decodable, Identifiable, Sendable {
   struct Meta: Decodable, Sendable {
+    struct Field: Decodable, Sendable { let field, value: String }
+    var fields: [Field]?
+    var discovery: DiscoveryDetails?
+    var mailBlocks: [MailBlock]?
+    var hasHTML: Bool?
+    var to, cc: [String]?
+    var speaker, quote, sender, chat: String?
+    var sender_phone, conversation_phone, conversation_username: String?
+    var group, self_chat: Bool?
+    struct Media: Decodable, Sendable {
+      let name, mime, status: String?
+    }
+    var media: Media?
     var end, origin, linked, address, name, recipient, messageID, uid: String?
     var change, reason, changed: String?
     var hook, link, why, state, topic, publisher, match, from: String?
@@ -33,14 +61,11 @@ struct Item: Decodable, Identifiable, Sendable {
   let id, kind, title, body, date, source: String
   var meta: Meta?
 }
+struct SearchPage: Decodable, Sendable {
+  let items: [Item]
+  let pending, errors: [String]
+}
 struct Status: Decodable {
-    var speaker, quote, sender, chat: String?
-    var sender_phone, conversation_phone, conversation_username: String?
-    var group, self_chat: Bool?
-    struct Media: Decodable, Sendable {
-      let name, mime, status: String?
-    }
-    var media: Media?
   struct Source: Decodable {
     let source, status: String
     let last: String?
@@ -50,12 +75,9 @@ struct Status: Decodable {
   let studio: Bool
   let sources: [Source]
 }
+struct LostStream: Error {}
 struct Failure: LocalizedError {
   let message: String
-struct SearchPage: Decodable, Sendable {
-  let items: [Item]
-  let pending, errors: [String]
-}
   init(_ message: String) { self.message = message }
   var errorDescription: String? { message }
 }
@@ -135,9 +157,12 @@ struct Connection: Codable, Sendable, Equatable {
         "This session was already saved with different details. Check Health before trying again.")
     case 409: throw Failure("The request conflicts with an existing or unfinished change.")
     case 422: throw Failure("Check the selection and the length of your entry.")
+    case 502 where r.url?.lastPathComponent == "studio": throw Failure("Studio is unavailable.")
     case 502 where r.url?.pathComponents.contains("models") == true:
       throw Failure("The server couldn’t read the Codex account.")
-    case 502: throw Failure("Research couldn’t finish. Try again in a moment.")
+    case 502 where r.url?.lastPathComponent == "discoveries":
+      throw Failure("Research couldn’t finish. Try again in a moment.")
+    case 502: throw Failure("Bok’s server is temporarily unavailable. Try again in a moment.")
     default: throw Failure("Request failed (\(r.statusCode)).")
     }
   }

@@ -1,0 +1,76 @@
+import Foundation
+
+/// The publisher's chosen preview, never a stock image or an arbitrary image on the page.
+public struct VenuePreview: Sendable, Hashable {
+  public let name: String
+  public let page: URL
+
+  public init?(links: [URL], allowLookup: Bool) {
+    guard allowLookup else { return nil }
+    let places = AnswerVenue.requests(in: links, allowLookup: true).map(\.name)
+      + AnswerPlace.pins(in: links).map(\.name)
+    guard places.count == 1, let name = places.first else { return nil }
+    let sites = links.filter {
+      AnswerMedia.canEmbed($0) && $0.host?.lowercased() != "maps.apple.com"
+        && $0.query == nil && $0.absoluteString.utf8.count <= 1024
+        && !["pdf", "zip", "ics"].contains($0.pathExtension.lowercased())
+    }
+    guard let page = sites.first(where: { Self.identifies(name, in: $0) }) ?? sites.first else {
+      return nil
+    }
+    self.name = name
+    self.page = page
+  }
+
+  /// A checked public discovery can use its publisher's own share image.
+  public init?(topic: String, publisher: URL) {
+    let name = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard Self.key(name).count >= 3, AnswerMedia.canEmbed(publisher),
+      publisher.query == nil, publisher.fragment == nil,
+      publisher.absoluteString.utf8.count <= 1024 else { return nil }
+    self.name = name
+    self.page = publisher
+  }
+
+  private static func key(_ value: String) -> String {
+    value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US"))
+      .filter { $0.isLetter || $0.isNumber }
+  }
+
+  private static func identifies(_ name: String, in url: URL) -> Bool {
+    let needle = key(name)
+    guard needle.count >= 3 else { return false }
+    return key(url.host ?? "").contains(needle) || key(url.path).contains(needle)
+  }
+
+  public func image(in data: Data, from url: URL) -> AnswerMedia? {
+    guard AnswerMedia.canEmbed(url) else { return nil }
+    let html = String(decoding: data.prefix(262144), as: UTF8.self)
+    let head = html[..<(html.range(of: "</head", options: .caseInsensitive)?.lowerBound ?? html.endIndex)]
+    var matchesVenue = Self.identifies(name, in: url)
+    var imageURL: URL?
+    for match in head.matches(of: /<meta\s+[^<>]{1,4096}>/.ignoresCase()).prefix(200) {
+      var fields: [String: String] = [:]
+      for attr in match.0.matches(of: /\s(property|name|content)\s*=\s*(?:"([^"]*)"|'([^']*)')/.ignoresCase()) {
+        fields[attr.1.lowercased()] = String(attr.2 ?? attr.3 ?? "")
+          .replacingOccurrences(of: "&amp;", with: "&")
+          .replacingOccurrences(of: "&#39;", with: "'")
+      }
+      let field = (fields["property"] ?? fields["name"])?.lowercased() ?? ""
+      guard let value = fields["content"] else { continue }
+      if ["og:title", "twitter:title", "og:site_name"].contains(field) {
+        let key = Self.key(name)
+        if key.count >= 3 && Self.key(value).contains(key) { matchesVenue = true }
+      }
+      guard imageURL == nil, ["og:image", "og:image:url", "twitter:image"].contains(field),
+        !value.isEmpty, value.utf8.count <= 2048,
+        let image = URL(string: value, relativeTo: url)?.absoluteURL,
+        AnswerMedia.canEmbed(image), !["svg", "ico"].contains(image.pathExtension.lowercased()),
+        !["logo", "favicon", "placeholder", "sprite"].contains(where: image.path.lowercased().contains)
+      else { continue }
+      imageURL = image
+    }
+    guard matchesVenue, let imageURL else { return nil }
+    return AnswerMedia(url: imageURL, caption: name + " · " + (url.host ?? ""), kind: .image)
+  }
+}

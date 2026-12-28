@@ -229,16 +229,26 @@ struct MailControls: View {
           if let picture {
             Image(uiImage: picture).resizable().scaledToFit()
           } else if let text = preview.text {
-            Text(text).textSelection(.enabled)
+            SelectablePassage(AttributedString(text))
             if preview.truncated == true { Text("Preview truncated").foregroundStyle(Ink.warning) }
           } else {
             Text("No preview for this type of file.")
           }
         }
         if let thread {
+          if !thread.contains(where: { $0.id != item.id }) {
+            Text("No other messages in this thread").foregroundStyle(Ink.secondary)
+          }
           ForEach(thread) { entry in
-            DisclosureGroup(entry.meta?.address ?? entry.title) {
-              Text(entry.body).textSelection(.enabled).padding(.vertical, 8)
+            if entry.id != item.id {
+              NavigationLink {
+                ItemPage(item: entry)
+              } label: {
+                VStack(alignment: .leading, spacing: Measure.tight) {
+                  Text(verbatim: entry.meta?.address ?? entry.title).font(TypeStyle.headline)
+                  Text(verbatim: entry.displayPreview).lineLimit(2).foregroundStyle(Ink.secondary)
+                }.multilineTextAlignment(.leading).padding(.vertical, Measure.gap)
+              }
             }
           }
         }
@@ -317,7 +327,7 @@ struct MailboxReply: View {
           LabeledContent("To", value: review.to)
           if !review.cc.isEmpty { LabeledContent("Cc", value: review.cc) }
           Text(review.subject).font(.headline)
-          Text(review.body).textSelection(.enabled)
+          SelectablePassage(AttributedString(review.body))
           ForEach(review.files) { file in
             Toggle(
               file.name,
@@ -393,7 +403,7 @@ struct MailboxReply: View {
         let result: MailSave = try await c.mailbox(item.id + "/reply", body: body)
         guard c == session.connection, result.saved else { return }
         saved = result.folder
-        DraftReminder.remove(item.id)
+        ItemReminder.remove(draft: item.id)
         session.drafts.removeAll { $0.id == item.id }
       } else {
         review = try await c.mailbox(item.id + "/reply", body: body)

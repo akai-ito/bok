@@ -1,4 +1,3 @@
-import Charts
 import ParallaxLogic
 import QuickLook
 import SwiftUI
@@ -6,7 +5,19 @@ import SwiftUI
 struct Conversation: View {
   @Environment(Session.self) private var m
   @Environment(\.reducedMotion) private var reduce
-  @State private var position = ScrollPosition(edge: .top)
+  @State private var position: ScrollPosition
+
+  @State private var firstUpdate: UUID?
+
+  init(target: UUID?, turns: [Exchange]) {
+    // Earlier rich answers finish layout asynchronously. Start the update at a stable
+    // leading edge so growing content above it cannot push it off screen.
+    let focus = turns.first { $0.id == target && $0.isUpdate }?.id
+    _firstUpdate = State(initialValue: focus)
+    _position = State(initialValue: target.flatMap { id in
+      focus == nil ? ScrollPosition(id: id, anchor: .top) : nil
+    } ?? ScrollPosition(idType: UUID.self, edge: .top))
+  }
   @State private var moreBelow = false
   @State private var viewport: CGFloat = 0
   @State private var copied: UUID?
@@ -14,16 +25,28 @@ struct Conversation: View {
   @State private var questionHeight: CGFloat = 0
   private var answerStarted: Bool {
     guard let last = m.turns.last else { return false }
-    return !last.answer.isEmpty || last.panel != nil
+    return !last.answer.isEmpty || last.surface != nil
   }
 
   var body: some View {
-    let turns = m.turns
+    let start = firstUpdate.flatMap { id in m.turns.firstIndex { $0.id == id } } ?? 0
+    let turns = m.turns.dropFirst(start)
     let latest = turns.last?.id
     let thread = m.thread
     let edge = m.composerBoundary
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 25) {
+        if start > 0 {
+          Button {
+            // Reveal the preceding update together with the follow-ups it prompted.
+            firstUpdate = m.turns.prefix(start).last(where: { $0.isUpdate })?.id
+            position.scrollTo(edge: .top)
+          } label: {
+            Label("Earlier messages", systemImage: "chevron.up")
+              .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+              .frame(maxWidth: .infinity, minHeight: Measure.hit)
+          }
+        }
         ForEach(turns) { turn in
           ExchangeView(turn: turn, streaming: turn.id == latest && m.busy, copied: $copied)
             .frame(
@@ -32,6 +55,7 @@ struct Conversation: View {
               alignment: .topLeading
             )
             .padding(.horizontal, 20)
+            .id(turn.id)
         }
       }.scrollTargetLayout()
         .onGeometryChange(for: Bool.self) { proxy in
@@ -41,7 +65,7 @@ struct Conversation: View {
         }
         .padding(.bottom, 10)
     }
-    .scrollPosition($position)
+    .scrollPosition($position, anchor: .top)
     .scrollDismissesKeyboard(.interactively)
     .onScrollGeometryChange(for: CGFloat.self) { g in
       max(0, g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom - 10)
@@ -81,14 +105,20 @@ struct Conversation: View {
         }
       }
     }
-    .task(id: m.searchTurn) {
-      guard let target = m.searchTurn else { return }
+    .task(id: viewport > 0 ? m.searchTurn : nil) {
+      // Wait for the final minimum height of the last exchange before jumping to a match.
+      guard viewport > 0, let target = m.searchTurn else { return }
       await Task.yield()
       guard !Task.isCancelled, m.searchTurn == target, m.thread == thread else { return }
       m.searchTurn = nil
-      if turns.contains(where: { $0.id == target }) {
+      if m.turns.contains(where: { $0.id == target }) {
         readingManually = true
-        position.scrollTo(id: target, anchor: .top)
+        if target == firstUpdate {
+          position.scrollTo(edge: .top)
+        } else {
+          firstUpdate = nil
+          position.scrollTo(id: target, anchor: .top)
+        }
       } else {
         m.warning = "The match is outside the latest 100 messages."
       }
@@ -140,19 +170,37 @@ private struct ExchangeView: View {
   @Environment(\.reducedMotion) private var reduce
   @State private var replace = false
   @State private var quietWait = false
-  private var progress: Int { streaming && turn.panel == nil ? turn.answer.utf8.count : 0 }
+  private var progress: Int { streaming && turn.surface == nil ? turn.answer.utf8.count : 0 }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
+      if turn.isUpdate {
+        HStack {
+          Label("Assistant update", systemImage: "sparkles")
+            .accessibilityIdentifier("Assistant update")
+          if let stamp = turn.updateDate, let date = LibraryGroup.date(stamp) {
+            Text(date, format: .dateTime.day().month(.abbreviated).hour().minute())
+              .onScrollVisibilityChange { visible in
+                if visible, stamp > m.lastSeenUpdate { m.lastSeenUpdate = stamp }
+              }
+          }
+        }.font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+      } else {
       VStack(alignment: .trailing, spacing: 7) {
         if let title = turn.attachmentTitle {
           Label(title, systemImage: "paperclip").font(TypeStyle.caption).lineLimit(2)
             .foregroundStyle(Ink.secondary).padding(.horizontal, 6)
         }
-        Text(verbatim: turn.question).lineSpacing(4).textSelection(.enabled)
+        SelectablePassage(AttributedString(turn.question), color: Ink.primary)
           .accessibilityIdentifier("Sent question")
           .padding(.horizontal, 16).padding(.vertical, 11)
-          .background(Ink.message, in: .rect(cornerRadius: 22))
+          .background(Ink.Data.water.opacity(0.23), in: .rect(cornerRadius: 22))
+        ForEach(turn.steers) { message in
+          SelectablePassage(AttributedString(message.text), color: Ink.primary, spacing: 3)
+            .accessibilityIdentifier("Steering message")
+            .padding(.horizontal, 16).padding(.vertical, 9)
+            .background(Ink.Data.water.opacity(0.23), in: .rect(cornerRadius: 22))
+        }
       }.padding(.leading, 35).frame(maxWidth: .infinity, alignment: .trailing)
         .background {
           if streaming {
@@ -161,26 +209,40 @@ private struct ExchangeView: View {
             }
           }
         }
-      if !turn.tools.isEmpty || (streaming && turn.answer.isEmpty && turn.panel == nil) {
+      }
+      if streaming && turn.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        && turn.surface == nil,
+        let progress = turn.tools.last(where: { $0.label == "Progress" }),
+        let note = progress.detail, !note.isEmpty
+      {
+        Text(LibraryMarkdown.inline(note)).font(TypeStyle.body).foregroundStyle(Ink.passage)
+          .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .accessibilityIdentifier("Live update")
+          .id(progress.ref).transition(.opacity)
+      }
+      if !turn.tools.isEmpty || !turn.citations.isEmpty
+        || (streaming && turn.answer.isEmpty && turn.surface == nil)
+      {
         ToolProgress(
-          events: turn.tools, waiting: streaming && turn.answer.isEmpty && turn.panel == nil,
-          streaming: streaming, model: turn.model)
+          events: turn.tools, waiting: streaming && turn.answer.isEmpty && turn.surface == nil,
+          streaming: streaming, citations: turn.citations)
       }
       if !turn.answer.isEmpty {
-        ReplyText(text: turn.answer, streaming: streaming, copy: copy)
-          .accessibilityElement(children: .contain).accessibilityIdentifier("Answer prose")
+        ReplyText(
+          text: turn.answer, streaming: streaming, citations: turn.citations,
+          loadPhotos: turn.attachmentTitle == nil
+            && turn.tools.contains { $0.label == "Web search" },
+          originals: turn.tools.flatMap { $0.matches ?? [] }, copy: copy
+        )
+        .id(turn.replay)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("Answer prose")
       }
       if quietWait && progress > 0 && turn.tools.isEmpty {
         WorkingLabel().transition(.opacity)
       }
-      if let panel = turn.panel {
-        if panel.kind == .list {
-          CheckableAnswer(
-            panel: panel, streaming: streaming,
-            checked: Binding(get: { m.checks[turn.id] ?? [] }, set: { m.checks[turn.id] = $0 }))
-        } else {
-          ChartAnswer(panel: panel, turnID: turn.id)
-        }
+      if let surface = turn.surface {
+        NativeAnswer(message: surface, turnID: turn.id, streaming: streaming)
       }
       ForEach(turn.files) { file in ReplyDocument(file: file) }
       if let notice = turn.notice {
@@ -189,9 +251,13 @@ private struct ExchangeView: View {
         )
         .textSelection(.enabled)
       }
-      if turn.interrupted && !streaming && m.input != turn.question {
+      if turn.disconnected && !streaming {
+        Button("Reconnect to answer", systemImage: "arrow.clockwise") { m.resume(turn.id) }
+          .buttonStyle(.glass).disabled(m.busy)
+      }
+      if turn.interrupted && !m.busy && m.turns.last?.id == turn.id && m.input != turn.fullQuestion {
         Button("Edit question", systemImage: "pencil") {
-          if (!m.input.isEmpty && m.input != turn.question)
+          if (!m.input.isEmpty && m.input != turn.fullQuestion)
             || (m.attachment != nil && m.attachment?.title != turn.attachmentTitle)
           {
             replace = true
@@ -211,7 +277,7 @@ private struct ExchangeView: View {
       if let id = turn.draft {
         Button("Review draft") { Task { await m.review(id) } }.buttonStyle(.glass)
       }
-      if !streaming && (!turn.answer.isEmpty || turn.panel != nil) {
+      if !streaming && (!turn.answer.isEmpty || turn.surface != nil) {
         ReplyActions(turn: turn, copy: copy).padding(.top, -9)
           .transition(.opacity)
       }
@@ -225,7 +291,7 @@ private struct ExchangeView: View {
   }
 
   private func edit() {
-    m.input = turn.question
+    m.input = turn.fullQuestion
     if turn.attachmentTitle != nil && m.attachment == nil {
       m.warning = "Attach the original source again before sending."
     }
@@ -238,62 +304,19 @@ private struct ExchangeView: View {
   }
 }
 
-private struct ToolProgress: View {
-  let events: [Event]
-  let waiting: Bool
-  let streaming: Bool
-  let model: String?
-
-  var body: some View {
-    let active = events.last { $0.state == "started" }
-    let working = streaming && (waiting || active != nil)
-    HStack(spacing: 8) {
-      if working {
-        WorkingLabel(title: active?.label ?? "Working")
-      } else if !events.isEmpty {
-        Menu {
-          ForEach(events.indices, id: \.self) { i in
-            let event = events[i]
-            Label(
-              event.label ?? "Tool",
-              systemImage: event.state == "finished"
-                ? "checkmark.circle" : streaming ? "circle.dotted" : "pause.circle")
-          }
-        } label: {
-          HStack(spacing: 6) {
-            Text(active?.label ?? events.last?.label ?? "Tools")
-            if events.count > 1 { Text("· \(events.count) steps") }
-            Image(systemName: "chevron.down").glyph(10)
-          }.frame(minHeight: 38)
-        }.accessibilityHint("Show tool activity")
-      }
-    }.font(TypeStyle.caption).foregroundStyle(Ink.secondary)
-  }
-}
-
 private struct ReplyActions: View {
   let turn: Exchange
   let copy: (String) -> Void
   @Environment(Session.self) private var m
   @State private var saving = false
-  @State private var saved = false
+  @State private var savedText: String?
 
   // Include interactive content even for panel-only replies.
-  private var export: String {
-    guard let panel = turn.panel else { return turn.answer }
-    let checks = m.checks[turn.id] ?? []
-    let rows = panel.items.enumerated().map { index, point in
-      if let value = point.value, panel.kind == .chart {
-        return point.label + "  " + value.formatted() + (panel.unit.isEmpty ? "" : " " + panel.unit)
-      }
-      return (checks.contains(index) ? "☑ " : "☐ ") + point.label
-        + (point.quantity.map { " · " + $0 } ?? "")
-    }
-    return ([turn.answer, panel.title] + rows).filter { !$0.isEmpty }.joined(separator: "\n")
-  }
+  private var export: String { turn.readable(checks: m.checks) }
 
   var body: some View {
     let text = export
+    let saved = savedText == text
     HStack(spacing: 2) {
       Button {
         copy(text)
@@ -319,20 +342,31 @@ private struct ReplyActions: View {
       Spacer()
       Menu {
         if let model = turn.model { Text(model) }
+        if let surface = turn.surface {
+          Text("Shown · " + surface.items.map { $0.panel.kind.rawValue }.joined(separator: ", "))
+        } else if turn.notice == nil {
+          Text("Text only")
+        }
+        if let decision = turn.format {
+          if !decision.components.isEmpty {
+            Text("Suggested · " + decision.components.joined(separator: ", "))
+          }
+          Text("Format decision · \(decision.seconds, specifier:"%.2f") s")
+        }
         if let usage = turn.usage {
           Text("\(usage.input ?? 0) in · \(usage.output ?? 0) out")
         }
         if let elapsed = turn.elapsed { Text("\(elapsed, specifier: "%.1f") seconds") }
-        Button("Copy question", systemImage: "doc.on.doc") { copy(turn.question) }
+        Button("Copy question", systemImage: "doc.on.doc") { copy(turn.fullQuestion) }
       } label: {
         Image(systemName: "ellipsis").frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Reply details")
     }.font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.secondary)
-      .padding(.horizontal, -9).sensoryFeedback(Feedback.confirm, trigger: saved)
+      .padding(.horizontal, -9).sensoryFeedback(Feedback.confirm, trigger: savedText)
   }
 
   private func save(_ text: String) async {
-    guard !saving, !saved, let c = m.connection else { return }
+    guard !saving, savedText != text, let c = m.connection else { return }
     saving = true
     defer { saving = false }
     do {
@@ -341,106 +375,11 @@ private struct ReplyActions: View {
       ])
       let _: Item = try await c.fetch("notes/saved", method: "POST", json: data)
       guard m.connection?.token == c.token else { return }
-      saved = true
+      savedText = text
       UIAccessibility.post(notification: .announcement, argument: "Saved")
     } catch {
       if m.connection?.token == c.token { m.warning = error.localizedDescription }
     }
-  }
-}
-
-private struct ChartAnswer: View {
-  let panel: Panel
-  let turnID: UUID
-  @Environment(Session.self) private var model
-  @Environment(\.reducedMotion) private var reduce
-  private var table: Bool { model.chartTables.contains(turnID) }
-  private var selected: Int { panel.selectedIndex(model.chartSelections[turnID]) }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 8) {
-        Text(panel.title).font(TypeStyle.headline).accessibilityAddTraits(.isHeader)
-        Spacer(minLength: 0)
-        Button {
-          if table { model.chartTables.remove(turnID) } else { model.chartTables.insert(turnID) }
-        } label: {
-          Image(systemName: table ? "chart.xyaxis.line" : "tablecells")
-            .glyph(17).frame(width: Measure.hit, height: Measure.hit)
-        }.accessibilityLabel("Toggle table").accessibilityValue(table ? "Table" : "Chart")
-      }.frame(minHeight: 38)
-      if !table {
-        graph
-      } else {
-        ForEach(panel.items.indices, id: \.self) { i in
-          row(i)
-          if i < panel.items.count - 1 { Divider() }
-        }
-      }
-    }.padding(.horizontal, 16).padding(.vertical, 12).tile()
-      .animation(Rhythm.tap(reduce), value: table)
-      .sensoryFeedback(Feedback.selection, trigger: selected)
-  }
-
-  private func amount(_ i: Int) -> String {
-    guard let value = panel.items[i].value else { return "—" }
-    return value.formatted() + (panel.unit.isEmpty ? "" : " " + panel.unit)
-  }
-
-  private func row(_ i: Int) -> some View {
-    let marked = i == selected
-    return Button {
-      model.chartSelections[turnID] = i
-    } label: {
-      HStack(spacing: 11) {
-        Text(panel.items[i].label).multilineTextAlignment(.leading)
-        Spacer(minLength: 0)
-        Text(amount(i)).monospacedDigit().fontWeight(marked ? .semibold : .regular)
-        Image(systemName: "checkmark").glyph(14).foregroundStyle(Ink.accent).opacity(marked ? 1 : 0)
-      }.frame(minHeight: Measure.hit).contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityAddTraits(marked ? .isSelected : [])
-  }
-
-  private var graph: some View {
-    let i = selected
-    return VStack(alignment: .leading, spacing: 13) {
-      HStack(alignment: .firstTextBaseline) {
-        Text(amount(i)).font(.title).monospacedDigit().minimumScaleFactor(0.65)
-        Spacer()
-        Text(panel.items[i].label).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-      }
-      Chart {
-        ForEach(panel.items.indices, id: \.self) { n in
-          if let y = panel.items[n].value {
-            LineMark(x: .value("Position", n), y: .value(panel.unit, y)).foregroundStyle(Ink.accent)
-            PointMark(x: .value("Position", n), y: .value(panel.unit, y))
-              .foregroundStyle(n == i ? Color.white : Ink.secondary).symbolSize(n == i ? 80 : 32)
-              .accessibilityLabel(panel.items[n].label).accessibilityValue(amount(n))
-          }
-        }
-      }.chartXAxis {
-        AxisMarks(values: panel.axisLabels) { value in
-          if let j = value.as(Int.self), panel.items.indices.contains(j) {
-            AxisValueLabel(centered: false, anchor: .top, collisionResolution: .disabled) {
-              Text(panel.items[j].label).lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .frame(maxWidth: 56)
-            }
-          }
-        }
-      }.chartXScale(range: .plotDimension(startPadding: 30, endPadding: 32))
-        .chartYAxis { AxisMarks(position: .leading) }
-        .chartXSelection(
-          value: Binding<Int?>(
-            get: { selected },
-            set: { number in
-              if let number, panel.items.indices.contains(number), number != selected {
-                model.chartSelections[turnID] = number
-              }
-            })
-        )
-        .frame(height: 164)
-    }.padding(.bottom, 6)
   }
 }
 

@@ -145,7 +145,7 @@ struct PersonalQuote: View {
           VStack(spacing: Measure.inset) {
             Text(LibraryMarkdown.inline(current.source))
               .font(TypeStyle.detail.italic()).foregroundStyle(Ink.passage).tint(Ink.Data.water)
-            Text(LibraryMarkdown.inline(current.reason)).font(TypeStyle.detail).lineSpacing(2)
+            SelectablePassage(LibraryMarkdown.inline(current.reason), style: .subheadline, spacing: 2)
           }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             .transition(Rhythm.lift(reduce))
         }
