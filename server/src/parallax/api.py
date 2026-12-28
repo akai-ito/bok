@@ -509,10 +509,19 @@ def make_app(home, key, *, runner=routing.run):
                             "isDraft",
                             "reply",
                             "quote",
+                            "discovery",
+                            "link",
                         )
                         if k in item["meta"]
                     }
                 )
+            if assistant and item["kind"] == "message":
+                from . import tools
+
+                history = await asyncio.to_thread(tools.chat_thread, db, item, 0)
+                doc["earlier"] = [
+                    tools.brief(entry, 500) for entry in history if entry["id"] != ref
+                ]
             docs.append(doc)
         task = chat.question
         if chat.draft_for:
@@ -537,6 +546,8 @@ def make_app(home, key, *, runner=routing.run):
 
         async def events():
             result = {"attachmentTitle": docs[0]["title"]} if docs else {}
+            if docs and docs[0].get("body") and "earlier" in docs[0]:
+                result["attachmentTitle"] += " · " + " ".join(docs[0]["body"].split())[:96]
             start = time.monotonic()
             engine = chat.mode
             outcome = "cancelled"
@@ -597,6 +608,8 @@ def make_app(home, key, *, runner=routing.run):
                     for event in out.close():
                         if first is None and event["type"] in ("delta", "panel"):
                             first = time.monotonic() - start
+                        if event["type"] == "notice":
+                            result["notice"] = event["label"]
                         if "panel" in event:
                             result["panel"] = event["panel"]
                         yield event

@@ -91,7 +91,7 @@ def install(app, home, db):
     @app.get("/v1/updates")
     def updates():
         with db.db() as c:
-            row = c.execute("""SELECT thread,date FROM turns WHERE thread=(SELECT value FROM preferences WHERE key='updates.thread')
+            row = c.execute("""SELECT thread,date,id FROM turns WHERE thread=(SELECT value FROM preferences WHERE key='updates.thread') AND json_extract(result, '$.update')=1
                           ORDER BY date DESC LIMIT 1""").fetchone()
         if not row:
             raise HTTPException(404, "No updates yet.")
@@ -102,10 +102,11 @@ def install(app, home, db):
             "kind": "chat",
             "body": "",
             "date": row[1],
+            "meta": {"match": row[2]},
         }
 
 
-def notify(db):
+def notify(db, thread=None):
     with db.db() as c:
         rec = c.execute("SELECT value FROM preferences WHERE key='personal.push'").fetchone()
     if not rec:
@@ -127,11 +128,16 @@ def notify(db):
                     "authorization": "bearer " + auth,
                     "apns-topic": cfg["topic"],
                     "apns-push-type": "alert",
-                    "apns-collapse-id": "bok-updates",
+                    "apns-collapse-id": "bok-" + thread if thread else "bok-updates",
                 },
                 json={
-                    "aps": {"alert": {"title": "Bok", "body": "New assistant update"}},
-                    "bok_updates": True,
+                    "aps": {
+                        "alert": {
+                            "title": "Bok",
+                            "body": "Your answer is ready" if thread else "New assistant update",
+                        }
+                    },
+                    **({"bok_thread": thread} if thread else {"bok_updates": True}),
                 },
             )
         if result.status_code == 410:

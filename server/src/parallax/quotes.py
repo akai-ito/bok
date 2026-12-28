@@ -104,6 +104,8 @@ author, source (book and chapter or work and section, plain text or Markdown lin
                 model=routing.defaults(db)["chat"],
                 search=mode == "codex",
             ):
+                if e["type"] == "revision":
+                    text = ""
                 if e["type"] == "delta":
                     text += e["text"]
                 if e["type"] == "usage":
