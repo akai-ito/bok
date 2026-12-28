@@ -84,8 +84,11 @@ struct DiscoveryCues: View {
       HStack(spacing: Measure.tight) {
         Image(systemName: "sparkle.magnifyingglass")
         Text(verbatim: topic).lineLimit(2)
+        Image(systemName: "chevron.right").font(.caption2).accessibilityHidden(true)
       }
-      .font(TypeStyle.caption).foregroundStyle(Ink.Data.water)
+      .font(TypeStyle.caption.weight(.medium)).foregroundStyle(Ink.Data.water)
+      .padding(.horizontal, Measure.inset).padding(.vertical, Measure.gap)
+      .background(Ink.Data.water.opacity(0.12), in: .rect(cornerRadius: Measure.inset))
       .multilineTextAlignment(.leading)
       .frame(minWidth: Measure.hit, minHeight: Measure.hit)
       .contentShape(Rectangle())

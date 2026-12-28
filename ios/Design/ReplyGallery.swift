@@ -53,7 +53,7 @@ struct MediaPages<Content: View>: View {
 
 // Separate anonymous requests from the authenticated Bok connection. Bound both transfer
 // size and decoded pixels even when a site links a very large original.
-private final class PhotoRequest: NSObject, URLSessionDownloadDelegate {
+final class PhotoRequest: NSObject, URLSessionDownloadDelegate {
   static let limit = 14 * 1024 * 1024
   private let maximumBytes: Int
 

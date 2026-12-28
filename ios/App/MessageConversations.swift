@@ -418,7 +418,7 @@ private struct MessageLine: View {
     Button { session.ask(about: item) } label: {
       Label("Attach in Bok", systemImage: "paperclip")
     }
-    Button(action: explore) { Label("Explore", systemImage: "sparkle.magnifyingglass") }
+    Button(action: explore) { Label("Explore a phrase…", systemImage: "text.magnifyingglass") }
     Button(action: showDetails) { Label("Message details", systemImage: "info.circle") }
   }
 

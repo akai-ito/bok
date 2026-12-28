@@ -1,14 +1,10 @@
 import SwiftUI
 import ParallaxLogic
 
-private extension Ink { static let libraryTile = Color(white: 0.135) }
-
 struct LibraryPage: View {
   @Environment(Session.self) private var m
   @Environment(\.dynamicTypeSize) private var size
-  @State private var selection = LibrarySection.saved
   @State private var bookmarks: [Item]?
-  @State private var problem: String?
   @State private var request = UUID()
   @State private var notebook = false
   #if DEBUG
@@ -20,17 +16,13 @@ struct LibraryPage: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: Measure.gutter) {
-        if m.connection != nil {
-          if !m.drafts.isEmpty { drafts }
-          work
-        }
+        discoveries
         shortcuts
-        LibraryPicker(selection: $selection)
-        if selection == .saved {
-          saved
-        } else {
-          discoveries
+        if m.connection != nil {
+          work
+          if !m.drafts.isEmpty { drafts }
         }
+        saved
         diagnostics
       }
       .padding(.horizontal, Measure.gutter).padding(.top, 76).padding(.bottom, Measure.gutter)
@@ -69,7 +61,7 @@ struct LibraryPage: View {
     } label: {
       VStack(alignment: .leading, spacing: Measure.inset) {
         HStack {
-          if unread { Circle().fill(Ink.Data.water).frame(width: 7, height: 7) }
+          if unread { Circle().fill(Ink.Data.water).frame(width: 7, height: 7).accessibilityLabel("Unread") }
           Label("Assistant Updates", systemImage: "sparkles")
             .font(TypeStyle.filter).foregroundStyle(Ink.passage)
           Spacer()
@@ -132,51 +124,42 @@ struct LibraryPage: View {
     }
   }
 
-  private var saved: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack {
-        Text("Recently saved").font(TypeStyle.headline).accessibilityAddTraits(.isHeader)
-        Spacer()
-        if m.connection != nil {
-          Button {
-            m.sheet = .saved
-          } label: {
-            HStack(spacing: Measure.tight) {
-              Text("All saved").font(TypeStyle.filter)
-              arrow
-            }.foregroundStyle(Ink.secondary).frame(minHeight: Measure.hit)
-          }
-        }
-      }
-      if m.connection == nil {
-        Button("Connect in Settings") { m.sheet = .settings }
-          .font(TypeStyle.detail).frame(minHeight: Measure.hit)
-      } else if let problem {
-        Text(problem).font(TypeStyle.detail).foregroundStyle(Ink.warning)
-        Button("Try again") { Task { await load() } }.frame(minHeight: Measure.hit)
-      } else if let bookmarks {
-        if bookmarks.isEmpty {
-          Text("Bookmark an answer, a quote or a discovery to keep it here.")
-            .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-            .padding(.bottom, Measure.inset)
-        }
-        ForEach(bookmarks) { item in
-          if item.id != bookmarks.first?.id { Divider() }
-          let discovery = item.meta?.link != nil && item.meta?.origin != nil
-          Button {
-            m.libraryItem = item
-            m.sheet = .saved
-          } label: {
-            BookmarkLabel(
-              title: item.meta?.restricted == true ? "Private bookmark" : item.displayTitle,
-              source: discovery ? "From Discoveries" : item.meta?.from ?? item.source,
-              discovery: discovery)
-          }
-        }
-      } else {
-        WorkingLabel(title: "Loading saved items").padding(.vertical, Measure.content)
-      }
+  private var discoveries: some View {
+    let topics = m.findings.prefix(2).map { $0.meta?.topic ?? $0.displayTitle }
+    let cover = m.findings.lazy.compactMap { $0.meta?.discovery?.photos.first?.url }.first
+    return Button {
+      m.libraryItem = nil
+      m.sheet = .train
+    } label: {
+      DiscoveryCover(count: m.findings.count, topics: topics, image: cover)
     }
+    .accessibilityLabel("Discoveries")
+    .accessibilityValue(topics.joined(separator: ", "))
+    .accessibilityHint("Browse research and explore new topics")
+  }
+
+  private var saved: some View {
+    Button {
+      m.libraryItem = nil
+      m.sheet = .saved
+    } label: {
+      HStack(spacing: Measure.inset) {
+        Image(systemName: "bookmark.fill").font(.title3).foregroundStyle(Ink.Data.strength)
+        VStack(alignment: .leading, spacing: Measure.tight) {
+          Text("Saved").font(TypeStyle.cardTitle)
+          if let item = bookmarks?.first {
+            Text(verbatim: item.meta?.restricted == true ? "Private bookmark" : item.displayTitle)
+              .font(TypeStyle.detail).foregroundStyle(Ink.secondary).lineLimit(1)
+          }
+        }
+        Spacer(minLength: 0)
+        arrow
+      }
+      .padding(.horizontal, Measure.content).padding(.vertical, Measure.inset)
+      .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+      .background(Ink.underlay, in: .rect(cornerRadius: Measure.cardRadius))
+      .contentShape(Rectangle())
+    }.accessibilityLabel("Saved")
   }
 
   private var shortcuts: some View {
@@ -196,18 +179,7 @@ struct LibraryPage: View {
 
   private func shortcut(_ title: String, symbol: String, colour: Color, open: @escaping () -> Void) -> some View {
     Button(action: open) {
-      let layout = size.isAccessibilitySize
-        ? AnyLayout(HStackLayout(spacing: Measure.gap))
-        : AnyLayout(VStackLayout(alignment: .leading, spacing: Measure.content))
-      layout {
-        Image(systemName: symbol + ".fill").symbolRenderingMode(.hierarchical)
-          .font(.title2).foregroundStyle(colour).accessibilityHidden(true)
-        Text(title).font(TypeStyle.filter).fixedSize(horizontal: false, vertical: true)
-      }
-      .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
-      .padding(Measure.inset)
-      .background(Ink.libraryTile, in: .rect(cornerRadius: Measure.cardRadius, style: .continuous))
-      .contentShape(Rectangle())
+      LibraryCard(title: title, symbol: symbol, colour: colour)
     }.accessibilityLabel(title)
   }
 
@@ -237,35 +209,18 @@ struct LibraryPage: View {
     }.font(TypeStyle.detail).foregroundStyle(Ink.secondary)
   }
 
-  @ViewBuilder private var discoveries: some View {
-    DiscoveryComposer()
-    if m.connection == nil {
-      Button {
-        m.libraryItem = nil
-        m.sheet = .train
-      } label: {
-        Label("All discoveries", systemImage: "arrow.right")
-          .frame(maxWidth: .infinity, minHeight: Measure.hit).background(Ink.surface, in: Capsule())
-      }
-    } else {
-      DiscoveryFeed()
-    }
-  }
-
   private func load() async {
     guard let connection = m.connection else { return }
     let id = UUID()
     request = id
-    problem = nil
     do {
       let result: [Item] = try await connection.fetch(
-        "search", params: ["kind": "saved", "limit": "3", "offset": "0", "q": ""])
+        "search", params: ["kind": "saved", "limit": "1", "offset": "0", "q": ""])
       guard !Task.isCancelled, request == id, m.connection == connection else { return }
       bookmarks = result
     } catch {
       guard !Task.isCancelled, request == id, m.connection == connection else { return }
       bookmarks = nil
-      problem = error.localizedDescription
     }
   }
 }

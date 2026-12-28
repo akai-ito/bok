@@ -170,9 +170,9 @@ struct DiscoveryFeed: View {
       ForEach(m.findings) { item in
         VStack(alignment: .leading, spacing: Measure.inset) {
           DiscoveryPhotos(item: item)
-          Button {
-            m.libraryItem = item
-            m.sheet = .train
+          NavigationLink {
+            FindingPage(item: item)
+              .navigationTitle("Discovery").navigationBarTitleDisplayMode(.inline)
           } label: {
             VStack(alignment: .leading, spacing: Measure.gap) {
               HStack(spacing: Measure.gap) {
@@ -314,10 +314,50 @@ struct FindingPage: View {
   }
 }
 
+/// Resolve the exact record only when the reader asks for context.
+private struct DiscoveryOrigin: View {
+  @Environment(Session.self) private var session
+  let id: String
+  @State private var original: Item?
+  @State private var unavailable = false
+
+  var body: some View {
+    if let original {
+      NavigationLink {
+        if original.kind == "message" { MessageMatch(item: original) }
+        else { ItemPage(item: original) }
+      } label: {
+        HStack(spacing: Measure.gap) {
+          LibraryRow(item: original)
+          Image(systemName: "chevron.right").font(.caption).foregroundStyle(Ink.Data.water)
+        }
+        .padding(.horizontal, Measure.inset)
+        .background(Ink.underlay, in: .rect(cornerRadius: Measure.inset))
+      }.buttonStyle(.plain)
+        .accessibilityIdentifier("Discovery original")
+        .accessibilityHint("Opens the original in context")
+    } else if unavailable {
+      Text("Original unavailable").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+    } else {
+      ProgressView("Finding original").task(id: id) {
+        guard let connection = session.connection, !id.isEmpty,
+          id.allSatisfy({ $0.isHexDigit || $0 == "-" })
+        else { unavailable = true; return }
+        let row: Item? = try? await connection.fetch("records/" + id)
+        guard !Task.isCancelled, connection == session.connection else { return }
+        guard let row, row.id == id, ["message", "mail"].contains(row.kind)
+        else { unavailable = true; return }
+        original = row
+      }
+    }
+  }
+}
+
 /// Library bookmarks keep the same photos, references and editable follow-ups.
 struct DiscoveryReading: View {
   @Environment(Session.self) private var m
   let item: Item
+  @State private var showingContext = false
   private var research: DiscoveryDetails? { item.meta?.discovery }
 
   private var references: [WebLink] {
@@ -333,6 +373,18 @@ struct DiscoveryReading: View {
   }
 
   var body: some View {
+    if let why = item.meta?.why, !why.isEmpty {
+      DisclosureGroup("Why this?", isExpanded: $showingContext) {
+        VStack(alignment: .leading, spacing: Measure.gap) {
+          LibraryReading(why)
+          if showingContext, let origins = research?.origins, !origins.isEmpty {
+            ForEach(origins, id: \.self) { id in
+              DiscoveryOrigin(id: id)
+            }
+          }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, Measure.inset)
+      }.font(TypeStyle.filter).tint(Ink.Data.water)
+    }
     DiscoveryPhotos(item: item)
     item.readingBody
     if let id = item.kind == "saved" ? item.meta?.origin : item.id {
@@ -360,12 +412,6 @@ struct DiscoveryReading: View {
           }
         }
       }
-    }
-    if let why = item.meta?.why, !why.isEmpty {
-      DisclosureGroup("Why this?") {
-        LibraryReading(why).font(.callout).foregroundStyle(Ink.secondary)
-          .padding(.vertical, Measure.gap)
-      }.font(TypeStyle.detail).tint(Ink.secondary)
     }
     VStack(alignment: .leading, spacing: Measure.gap) {
       if let prompts = research?.prompts, !prompts.isEmpty {

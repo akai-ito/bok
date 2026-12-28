@@ -235,16 +235,12 @@ import XCTest
     XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 8))
     app.buttons["Library"].tap()
     XCTAssertTrue(app.buttons["Saved"].waitForExistence(timeout: 4))
-    XCTAssertTrue(app.buttons["Saved"].isSelected)
+    XCTAssertFalse(app.buttons["Saved"].isSelected)
+    XCTAssertTrue(app.buttons["Discoveries"].exists)
+    XCTAssertLessThan(app.buttons["Discoveries"].frame.minY, app.buttons["Saved"].frame.minY)
     XCTAssertTrue(app.buttons["Mail"].exists)
     XCTAssertTrue(app.buttons["Messages"].exists)
-    let practice = app.buttons["Word practice"].firstMatch
-    let expected = practice.value as? String == "liminal" ? "oblique" : "liminal"
-    app.buttons["Next word"].firstMatch.tap()
-    XCTAssertEqual(practice.value as? String, expected)
-    practice.tap()
-    XCTAssertTrue(app.staticTexts[expected].waitForExistence(timeout: 4))
-    app.buttons["Done"].firstMatch.tap()
+    XCTAssertFalse(app.buttons["Word practice"].exists)
     app.buttons["Messages"].firstMatch.tap()
     XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 4))
     app.buttons["Done"].firstMatch.tap()
@@ -263,7 +259,7 @@ import XCTest
     library.lifetime = .keepAlways
     add(library)
     app.buttons["Discoveries"].tap()
-    app.buttons["All discoveries"].tap()
+    XCTAssertTrue(app.navigationBars["Discoveries"].waitForExistence(timeout: 4))
     XCTAssertTrue(app.buttons["The last train home"].waitForExistence(timeout: 5))
     app.buttons["The last train home"].tap()
     let control = app.sliders.firstMatch
