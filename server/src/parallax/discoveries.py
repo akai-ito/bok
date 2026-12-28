@@ -175,6 +175,14 @@ async def worker(home, db, queue):
             queue.task_done()
 
 
+def feed_item(item):
+    from .discovery_context import topic_category
+
+    if category := topic_category(item):
+        item["meta"]["category"] = category
+    return item
+
+
 def shelf(db, origins=None):
     if origins is not None:
         with db.db() as conn:
@@ -186,7 +194,7 @@ def shelf(db, origins=None):
                    ORDER BY date DESC""",
                 (json.dumps(origins),),
             )
-            return {"featured": None, "items": [db.unpack(row) for row in rows]}
+            return {"featured": None, "items": [feed_item(db.unpack(row)) for row in rows]}
     now = datetime.now(UTC)
     with db.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -221,7 +229,7 @@ def shelf(db, origins=None):
                 break
         return {
             "featured": visible,
-            "items": [x for x in items if x["meta"]["state"] != "dismissed"],
+            "items": [feed_item(x) for x in items if x["meta"]["state"] != "dismissed"],
         }
 
 

@@ -159,6 +159,17 @@ private struct DiscoveryPhotos: View {
 /// Read in place, then open an entry without losing the scroll position.
 struct DiscoveryFeed: View {
   @Environment(Session.self) private var m
+  @State private var selection = ""
+
+  private var choices: [(String, String)] {
+    let categories = Set(m.findings.compactMap { $0.meta?.category })
+    let labels = [("book", "Books"), ("company", "Companies"), ("restaurant", "Restaurants"),
+                  ("travel", "Travel"), ("activity", "Activities"), ("essay", "Essays"),
+                  ("event", "Events"), ("festival", "Festivals"), ("film", "Films"),
+                  ("service", "Services"), ("technology", "Technology"),
+                  ("venue", "Venues"), ("workshop", "Workshops")]
+    return [("", "All")] + labels.filter { categories.contains($0.0) }
+  }
 
   var body: some View {
     LazyVStack(alignment: .leading, spacing: Measure.gutter) {
@@ -167,7 +178,12 @@ struct DiscoveryFeed: View {
           "No discoveries yet", systemImage: "sparkle.magnifyingglass",
           description: Text("Explore a topic above. Research from messages and mail will appear here too."))
       }
-      ForEach(m.findings) { item in
+      let filters = choices
+      let showAll = selection.isEmpty || !filters.contains { $0.0 == selection }
+      if filters.count > 2 || !showAll {
+        ScopeStrip(values: filters, selection: $selection)
+      }
+      ForEach(m.findings.filter { showAll || $0.meta?.category == selection }) { item in
         VStack(alignment: .leading, spacing: Measure.inset) {
           DiscoveryPhotos(item: item)
           NavigationLink {

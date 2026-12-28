@@ -104,6 +104,7 @@ async def test_multiple_public_subjects_keep_private_context_and_sources(db, tmp
     result = discoveries.shelf(db)
     assert not result["featured"] and len(result["items"]) == 2
     for row in result["items"]:
+        assert row["meta"]["category"] == "book"
         context = row["meta"]["discovery"]
         assert context["origins"] == ["one"] and row["meta"]["why"] == "A private local reason."
         assert context["references"] == entry()["references"][:1]

@@ -54,6 +54,7 @@ struct Item: Decodable, Identifiable, Sendable {
     var change, reason, changed: String?
     var hook, link, why, state, topic, publisher, match, from: String?
     var people: [String]?
+    var location, notes, status, category: String?
     var restricted, complete: Bool?
     var provider, folder, movedTo: String?
     var seen, flagged, outgoing, blocked, unsubscribeRequested, truncated, isDraft: Bool?

@@ -76,6 +76,8 @@ A finding requires a public HTTPS primary source seen during completed search ac
 
 The shelf returns `featured` and `items`. For an automatic finding, `meta.topic` names the
 subject, `meta.link` opens its primary source and `meta.why` explains its relevance.
+Shelf entries include `meta.category` when the public subject and category match the
+original selection key. Untagged entries remain available under All.
 `meta.discovery` contains `origins` (incoming record IDs), `references` (title and URL),
 `images` (title, URL and source page) and `followUps` (editable questions). Discoveries
 can link to several messages without editing any of them. Routine repeats reuse an entry.

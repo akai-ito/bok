@@ -5,7 +5,7 @@ import json
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
@@ -58,6 +58,20 @@ class Entry(discoveries.Finding):
 
 def words(text):
     return " ".join(re.findall(r"[^\W_]+", text.casefold()))
+
+
+def topic_key(category, subject):
+    return identifier("discovery", category, words(subject))
+
+
+def topic_category(item):
+    """Match the exact selection key without inferring a new tag from article prose."""
+    subject = item["meta"].get("topic")
+    if subject and item["meta"].get("discovery"):
+        for category in get_args(Topic.model_fields["category"].annotation):
+            if item["id"] == topic_key(category, subject):
+                return category
+    return None
 
 
 def private_context(home, db, items):
@@ -301,7 +315,7 @@ async def consider(home, db, state, runner):
     selected = {item["id"]: item for item in incoming}
     grouped = {}
     for topic in topics:
-        key = identifier("discovery", topic.category, words(topic.subject))
+        key = topic_key(topic.category, topic.subject)
         grouped.setdefault(key, (topic, []))[1].append(incoming[topic.item - 1]["id"])
     for key, (topic, origins) in grouped.items():
         if not enabled(home):
