@@ -386,7 +386,9 @@ struct IndexPage: View {
         } else if page == .mail && term.isEmpty {
           HStack(alignment: .top, spacing: Measure.inset) {
             ContactAvatar(item: item, diameter: 36).padding(.top, Measure.inset)
-            let name = item.meta?.name ?? item.meta?.address ?? item.source
+            let sender = [item.meta?.name, item.meta?.address].compactMap { $0 }.first { !$0.isEmpty }
+            let to = item.meta?.outgoing == true ? item.meta?.to?.first : nil
+            let name = to.map { "To " + $0 } ?? sender ?? item.source
             let date = LibraryGroup.date(item.date)?.formatted(date: .abbreviated, time: .shortened)
             let detail = [name, name == item.source ? nil : item.source, date].compactMap { $0 }
               .joined(separator: " · ")
@@ -475,7 +477,7 @@ struct LibraryRow: View {
 
   private var source: String {
     if item.kind == "message" {
-      let who = item.meta?.outgoing == true ? "You" : item.meta?.speaker
+      let who = item.meta?.outgoing == true ? "You" : item.meta?.contact_name ?? item.meta?.speaker
       if let who, who != item.title { return item.source + " · " + who }
     }
     if item.kind == "memory" { return "Notebook" }

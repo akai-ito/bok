@@ -65,11 +65,11 @@ struct MessageContext: View {
 
   @ViewBuilder private func sender(_ entry: Item) -> some View {
     let number = phone(entry.meta?.sender_phone)
-    let label = entry.meta?.speaker?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let label = (entry.meta?.contact_name ?? entry.meta?.speaker)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if entry.meta?.outgoing == true || entry.meta?.self_chat == true {
       Text("You")
     } else if !label.isEmpty && label.contains(where: \.isLetter) {
-      PersonLink(label: label, address: nil, phone: number, confirmName: true)
+      PersonLink(label: label, address: nil, phone: number)
     } else if let number {
       PersonLink(label: number, address: nil, phone: number)
     } else {

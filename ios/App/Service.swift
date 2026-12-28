@@ -43,7 +43,7 @@ struct Item: Decodable, Identifiable, Sendable {
     var mailBlocks: [MailBlock]?
     var hasHTML: Bool?
     var to, cc: [String]?
-    var speaker, quote, sender, chat: String?
+    var speaker, quote, sender, chat, participant, contact_name: String?
     var sender_phone, conversation_phone, conversation_username: String?
     var group, self_chat: Bool?
     struct Media: Decodable, Sendable {

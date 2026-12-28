@@ -9,12 +9,23 @@ struct ContactRecord: View {
   let item: Item
   @State private var contact: CNContact?
   @State private var checked = false
-  @State private var pages: [PageSummary] = []
-  private var phone: String? { field("phone") }
-  private var email: String? { field("email") }
+  @State private var suggestions: [PageSummary] = []
+  @State private var choices: [CNContact] = []
+  @State private var selection: ContactSelection?
+  @State private var selected: String?
 
-  private func field(_ key: String) -> String? {
-    item.meta?.fields?.first { $0.field == key && !$0.value.isEmpty }?.value
+  private func values(_ key: String) -> [String] {
+    item.meta?.fields?.filter { $0.field == key && !$0.value.isEmpty }.map(\.value) ?? []
+  }
+
+  private var pages: [PageSummary] {
+    guard let contact else { return [] }
+    return suggestions.filter { page in
+      if let id = session.notebookLinks.cards[page.id] { return contact.identifier == id }
+      let title = ContactMatch.name(page.title)
+      return !title.isEmpty && (title == ContactMatch.name(item.title) ||
+        title == ContactMatch.name(contact.givenName) || title == ContactMatch.name(ContactLookup.title(contact)))
+    }
   }
 
   var body: some View {
@@ -38,9 +49,13 @@ struct ContactRecord: View {
                 }
               }
             }
-            PersonLink(label: item.title, address: email, phone: phone,
-                       confirmName: phone == nil && email == nil, buttonTitle: "Find in Contacts")
-              .buttonStyle(.glass)
+            if choices.count > 1 {
+              Button("Review matching contacts") { selection = ContactSelection(cards: choices) }
+                .buttonStyle(.glass)
+            } else {
+              PersonLink(label: item.title, address: values("email").first, phone: values("phone").first,
+                         buttonTitle: "Find in Contacts").buttonStyle(.glass)
+            }
           }.frame(maxWidth: .infinity, alignment: .leading).padding(Measure.gutter)
         }
       } else {
@@ -58,9 +73,10 @@ struct ContactRecord: View {
     }
     .navigationDestination(item: $selected) { pageID in
       if let connection = session.connection {
-        MemoryPage(connection: connection, id: pageID)
+        MemoryPage(connection: connection, id: pageID, originContactID: contact?.identifier)
       }
     }
+    .sheet(item: $selection) { ContactSheet(selection: $0) }
     .task(id: item.id) { await resolve() }
   }
 
@@ -68,18 +84,18 @@ struct ContactRecord: View {
     if !pages.isEmpty, let connection = session.connection {
       if pages.count == 1, let page = pages.first {
         NavigationLink {
-          MemoryPage(connection: connection, id: page.id)
+          MemoryPage(connection: connection, id: page.id, originContactID: contact?.identifier)
         } label: {
-          Label("Possible page · " + page.title, systemImage: "book.closed")
+          Label((session.notebookLinks.cards[page.id] == nil ? "Notebook · " : "Linked · ") + page.title, systemImage: "book.closed")
             .font(TypeStyle.filter).lineLimit(2).frame(minHeight: Measure.hit)
-        }.buttonStyle(.glass).accessibilityIdentifier("Possible page")
+        }.buttonStyle(.glass).accessibilityIdentifier("Notebook page")
       } else {
         Menu {
           ForEach(pages) { page in
             Button(page.title) { selected = page.id }
           }
         } label: {
-          Label("Possible notebook pages", systemImage: "book.closed")
+          Label("Notebook pages", systemImage: "book.closed")
             .font(TypeStyle.filter).frame(minHeight: Measure.hit)
         }.buttonStyle(.glass)
       }
@@ -87,44 +103,15 @@ struct ContactRecord: View {
   }
 
   private func resolve() async {
-    contact = await Self.exactCard(phone: phone, email: email)
+    if ContactLookup.allowed {
+      choices = (try? ContactLookup.find(phones: values("phone"), emails: values("email"), name: item.title)) ?? []
+      contact = choices.count == 1 ? choices.first : nil
+    }
     checked = true
-    guard let connection = session.connection,
-      let first = item.title.split(whereSeparator: \.isWhitespace).first, first.count >= 2
-    else { return }
-    let matches: [PageSummary]? = try? await connection.fetch("memory/pages", params: ["q": String(first)])
+    guard let connection = session.connection, contact != nil else { return }
+    let matches: [PageSummary]? = try? await connection.fetch("memory/pages")
     guard session.connection == connection, !Task.isCancelled else { return }
-    pages = (matches ?? []).filter {
-      $0.folder?.lowercased() == "people" &&
-        ($0.title.localizedCaseInsensitiveCompare(item.title) == .orderedSame ||
-          $0.title.localizedCaseInsensitiveCompare(String(first)) == .orderedSame)
-    }
-  }
-
-  @State private var selected: String?
-
-  @MainActor private static func exactCard(phone: String?, email: String?) async -> CNContact? {
-    let access = CNContactStore.authorizationStatus(for: .contacts)
-    guard access == .authorized || access == .limited else { return nil }
-    let book = CNContactStore()
-    let keys: [CNKeyDescriptor] = [CNContactViewController.descriptorForRequiredKeys(),
-      CNContactEmailAddressesKey as CNKeyDescriptor, CNContactPhoneNumbersKey as CNKeyDescriptor]
-    var matches: [String: CNContact] = [:]
-    if let email {
-      let query = CNContact.predicateForContacts(matchingEmailAddress: email)
-      guard let cards = try? book.unifiedContacts(matching: query, keysToFetch: keys) else { return nil }
-      for card in cards where card.emailAddresses.contains(where: {
-        ($0.value as String).caseInsensitiveCompare(email) == .orderedSame
-      }) { matches[card.identifier] = card }
-    }
-    if let phone, phone.filter(\.isNumber).count >= 7 {
-      let query = CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: phone))
-      guard let cards = try? book.unifiedContacts(matching: query, keysToFetch: keys) else { return nil }
-      for card in cards where card.phoneNumbers.contains(where: {
-        $0.value.stringValue.filter(\.isNumber) == phone.filter(\.isNumber)
-      }) { matches[card.identifier] = card }
-    }
-    return matches.count == 1 ? matches.values.first : nil
+    suggestions = (matches ?? []).filter { $0.folder?.lowercased() == "people" }
   }
 }
 

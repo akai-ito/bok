@@ -150,6 +150,7 @@ struct Exchange: Identifiable {
   }
 }
 @MainActor @Observable final class Session {
+  let notebookLinks = NotebookLinks()
   var connection: Connection?
   init() {
     do { connection = try Connection.current() } catch { warning = error.localizedDescription }
@@ -270,6 +271,7 @@ struct Exchange: Identifiable {
   var localEdits: [String: String] = [:]
   var checks: [UUID: Set<Int>] = [:]
   func resetAccount() {
+    notebookLinks.clear()
     visibleChat = nil
     chatActivity = ChatActivity()
     TodayReading.shared.clear()

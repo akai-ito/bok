@@ -111,148 +111,47 @@ struct ContactViewer: UIViewControllerRepresentable {
   func updateUIViewController(_ vc: CNContactViewController, context: Context) {}
 }
 
-/// Suggest a name on a people page only when Contacts access is already granted.
-/// The user chooses whether to inspect the card. This never saves an identity link.
-struct NotebookContact: View {
-  let name: String
-  @State private var candidate: CNContact?
-
-  var body: some View {
-    Group {
-      if let candidate {
-        NavigationLink {
-          ContactViewer(contact: candidate)
-            .navigationTitle("Contact").navigationBarTitleDisplayMode(.inline)
-            .toolbar(.visible, for: .navigationBar)
-            .navigationBarBackButtonHidden()
-        } label: {
-          let title = CNContactFormatter.string(from: candidate, style: .fullName) ?? name
-          HStack(spacing: Measure.inset) {
-            ContactAvatar(title: title, phone: candidate.phoneNumbers.first?.value.stringValue,
-                          email: candidate.emailAddresses.first?.value as String?)
-            VStack(alignment: .leading, spacing: Measure.tight) {
-              Text("Possible contact").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
-              Text(verbatim: title).font(TypeStyle.cardTitle).foregroundStyle(Ink.primary)
-            }
-            Spacer()
-            Image(systemName: "chevron.right").glyph(12).foregroundStyle(Ink.secondary)
-          }.padding(Measure.inset).background(Ink.surface, in: .rect(cornerRadius: Measure.cardRadius))
-        }.buttonStyle(.plain).accessibilityIdentifier("Possible contact")
-      } else {
-        PersonLink(label: name, address: nil, confirmName: true, buttonTitle: "Find in Contacts")
-          .buttonStyle(.glass).tint(Ink.Data.water)
-      }
-    }
-    .task(id: name) {
-      candidate = nil
-      let access = CNContactStore.authorizationStatus(for: .contacts)
-      guard (access == .authorized || access == .limited), name.count >= 2,
-        let cards = try? CNContactStore().unifiedContacts(
-          matching: CNContact.predicateForContacts(matchingName: name),
-          keysToFetch: [CNContactViewController.descriptorForRequiredKeys(),
-            CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
-            CNContactGivenNameKey as CNKeyDescriptor, CNContactPhoneNumbersKey as CNKeyDescriptor,
-            CNContactEmailAddressesKey as CNKeyDescriptor]),
-        cards.count == 1, let card = cards.first,
-        [card.givenName, CNContactFormatter.string(from: card, style: .fullName) ?? ""]
-          .contains(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame })
-      else { return }
-      candidate = card
-    }
-  }
-}
-
 struct PersonLink: View {
   let label: String
   let address: String?
   var phone: String? = nil
-  var confirmName = false
   var buttonTitle: String?
-  @State private var contacts: [CNContact] = []
-  @State private var showing = false
+  var avatar = false
+  @State private var selection: ContactSelection?
   @State private var errorText = ""
-  private var nameOnly: Bool { confirmName && phone == nil }
-  private var exactMatch: CNContact? {
-    guard !nameOnly, contacts.count == 1, let contact = contacts.first else { return nil }
-    if let phone, !contact.phoneNumbers.contains(where: {
-      $0.value.stringValue.filter(\.isNumber) == phone.filter(\.isNumber)
-    }) { return nil }
-    if let address, !address.isEmpty, !contact.emailAddresses.contains(where: {
-      ($0.value as String).caseInsensitiveCompare(address) == .orderedSame
-    }) { return nil }
-    return contact
-  }
+
   var body: some View {
     Button {
       Task { await show() }
     } label: {
-      Label(buttonTitle ?? label, systemImage: "person.crop.circle").lineLimit(1)
-        .frame(minHeight: Measure.hit)
-    }
-    .accessibilityHint(nameOnly ? "Find possible contacts by name" : "View contact")
-    .sheet(isPresented: $showing) {
-      NavigationStack {
-        Group {
-          if let exactMatch {
-            ContactViewer(contact: exactMatch)
-          } else {
-            List(contacts, id: \.identifier) { contact in
-              NavigationLink {
-                ContactViewer(contact: contact)
-              } label: {
-                VStack(alignment: .leading) {
-                  Text(CNContactFormatter.string(from: contact, style: .fullName) ?? label)
-                  if let value = contact.phoneNumbers.first?.value.stringValue {
-                    Text(value).font(TypeStyle.caption).foregroundStyle(.secondary)
-                  }
-                  if let value = contact.emailAddresses.first?.value {
-                    Text(value as String).font(TypeStyle.caption).foregroundStyle(.secondary)
-                  }
-                }
-              }
-            }.navigationTitle(nameOnly ? "Possible contacts" : "Choose a contact")
-          }
-        }.toolbar {
-          ToolbarItem(placement: .confirmationAction) { Button("Done") { showing = false } }
+      HStack(spacing: Measure.gap) {
+        if avatar {
+          ContactAvatar(title: label, phone: phone, email: address, diameter: 26)
         }
-      }
+        Label(buttonTitle ?? label, systemImage: "person.crop.circle").lineLimit(1)
+      }.frame(minHeight: Measure.hit).contentShape(Rectangle())
     }
-    .alert(
-      "Contacts",
-      isPresented: Binding(get: { !errorText.isEmpty }, set: { if !$0 { errorText = "" } })
-    ) {
-      Button("OK") { errorText = "" }
-    } message: {
-      Text(errorText)
-    }
+    .accessibilityHint("View contact")
+    .sheet(item: $selection) { ContactSheet(selection: $0) }
+    .alert("Contacts", isPresented: Binding(
+      get: { !errorText.isEmpty }, set: { if !$0 { errorText = "" } })
+    ) { Button("OK") { errorText = "" } } message: { Text(errorText) }
   }
+
   func show() async {
     do {
       let store = CNContactStore()
-      guard try await store.requestAccess(for: .contacts) else {
-        throw Failure("Allow access to the contact you want to open.")
+      if !ContactLookup.allowed {
+        guard try await store.requestAccess(for: .contacts) else {
+          throw Failure("Allow access to the contact you want to open in Settings.")
+        }
       }
-      let predicate: NSPredicate
-      if let phone {
-        predicate = CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: phone))
-      } else if let address, !address.isEmpty {
-        predicate = CNContact.predicateForContacts(matchingEmailAddress: address)
-      } else {
-        predicate = CNContact.predicateForContacts(matchingName: label)
+      let cards = try ContactLookup.find(phones: [phone].compactMap { $0 },
+        emails: [address].compactMap { $0 }, name: label)
+      guard !cards.isEmpty else {
+        throw Failure("No matching card for “" + label + "” is available in iPhone Contacts.")
       }
-      contacts = try store.unifiedContacts(
-        matching: predicate,
-        keysToFetch: [
-          CNContactViewController.descriptorForRequiredKeys(),
-          CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
-          CNContactEmailAddressesKey as CNKeyDescriptor,
-          CNContactPhoneNumbersKey as CNKeyDescriptor,
-        ])
-      if contacts.isEmpty {
-        errorText = "No matching contact is available on this device."
-      } else {
-        showing = true
-      }
+      selection = ContactSelection(cards: cards)
     } catch { errorText = error.localizedDescription }
   }
 }
@@ -317,11 +216,11 @@ struct MailPeople: View {
 private struct MailCorrespondent: View {
   let address: String
   let name: String?
-  @State private var contact: CNContact?
-  @State private var showing = false
+  @State private var cards: [CNContact] = []
+  @State private var selection: ContactSelection?
 
   private var title: String {
-    if let contact, let full = CNContactFormatter.string(from: contact, style: .fullName) { return full }
+    if cards.count == 1, let contact = cards.first { return ContactLookup.title(contact) }
     if let name, !name.isEmpty { return name }
     return address
   }
@@ -335,31 +234,16 @@ private struct MailCorrespondent: View {
           SelectablePassage(AttributedString(address), style: .subheadline, color: Ink.secondary)
         }
       }
-      if let contact {
+      if !cards.isEmpty {
         Spacer()
-        Button("Open contact", systemImage: "person.crop.circle") { showing = true }
+        Button("Open contact", systemImage: "person.crop.circle") { selection = ContactSelection(cards: cards) }
           .labelStyle(.iconOnly).frame(minWidth: Measure.hit, minHeight: Measure.hit)
           .accessibilityLabel("Open contact for " + title)
-          .sheet(isPresented: $showing) {
-            NavigationStack {
-              ContactViewer(contact: contact).toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { showing = false } }
-              }
-            }
-          }
       }
-    }.task(id: address) {
-      contact = nil
-      let status = CNContactStore.authorizationStatus(for: .contacts)
-      guard status == .authorized || status == .limited else { return }
-      let matches = try? CNContactStore().unifiedContacts(
-        matching: CNContact.predicateForContacts(matchingEmailAddress: address),
-        keysToFetch: [CNContactViewController.descriptorForRequiredKeys(),
-                      CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
-                      CNContactEmailAddressesKey as CNKeyDescriptor])
-      if let matches, matches.count == 1, matches[0].emailAddresses.contains(where: {
-        ($0.value as String).caseInsensitiveCompare(address) == .orderedSame
-      }) { contact = matches[0] }
+    }
+    .sheet(item: $selection) { ContactSheet(selection: $0) }
+    .task(id: address) {
+      cards = ContactLookup.allowed ? (try? ContactLookup.find(emails: [address])) ?? [] : []
     }
   }
 }

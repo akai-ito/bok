@@ -144,7 +144,8 @@ struct MessageMatch: View {
     if let id = item.meta?.chat {
       let chat = MessageChat(
         id: id, title: item.title, date: item.date, body: item.body,
-        group: item.meta?.group == true, sources: [item.source], speaker: item.meta?.speaker)
+        group: item.meta?.group == true, sources: [item.source], speaker: item.meta?.speaker,
+        phone: item.meta?.conversation_phone)
       MessageHistory(chat: chat, match: latest ? nil : item)
         .id(latest).navigationTitle(item.title).navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -284,7 +285,10 @@ private struct MessageHistory: View {
     .toolbar {
       if !chat.group, let meta = rows.first?.meta, meta.self_chat != true {
         ToolbarItem(placement: .principal) {
-          PersonLink(label: chat.title, address: nil, phone: meta.conversation_phone, confirmName: true)
+          PersonLink(label: chat.title, address: nil,
+                     phone: chat.phone ?? rows.lazy.compactMap { $0.meta?.conversation_phone }.first
+                       ?? rows.lazy.compactMap { $0.meta?.sender_phone }.first)
+            .accessibilityIdentifier("Conversation contact")
             .labelStyle(.titleOnly).font(TypeStyle.headline).tint(Ink.primary)
         }
       }
@@ -355,7 +359,8 @@ private struct MessageLine: View {
   private var mine: Bool { item.meta?.outgoing == true || item.meta?.self_chat == true }
   private var sender: String {
     if mine { return "You" }
-    return item.meta?.speaker ?? item.meta?.sender_phone ?? (chat.group ? "Unknown sender" : chat.title)
+    return item.meta?.contact_name ?? item.meta?.speaker ?? item.meta?.sender_phone
+      ?? (chat.group ? "Unknown sender" : chat.title)
   }
 
   private func sameRun(_ other: Item?, _ time: Date?) -> Bool {
@@ -365,8 +370,8 @@ private struct MessageLine: View {
       mine == (other.meta?.outgoing == true || other.meta?.self_chat == true)
     else { return false }
     if mine || !chat.group { return true }
-    guard let id = item.meta?.sender_phone ?? item.meta?.speaker else { return false }
-    return id == (other.meta?.sender_phone ?? other.meta?.speaker)
+    guard let id = item.meta?.participant ?? item.meta?.sender_phone else { return false }
+    return id == (other.meta?.participant ?? other.meta?.sender_phone)
   }
 
   var body: some View {
@@ -384,12 +389,10 @@ private struct MessageLine: View {
       }
       VStack(alignment: mine ? .trailing : .leading, spacing: Measure.tight) {
         if first && chat.group && !mine {
-          if item.meta?.speaker != nil || item.meta?.sender_phone != nil {
-            HStack(spacing: Measure.gap) {
-              ContactAvatar(title: sender, phone: item.meta?.sender_phone, diameter: 24)
-              PersonLink(label: sender, address: nil, phone: item.meta?.sender_phone, confirmName: true)
-                .labelStyle(.titleOnly).font(TypeStyle.filter).tint(Ink.Data.water)
-            }
+          if item.meta?.speaker != nil || item.meta?.sender_phone != nil || item.meta?.contact_name != nil {
+            PersonLink(label: sender, address: nil, phone: item.meta?.sender_phone, avatar: true)
+              .labelStyle(.titleOnly).font(TypeStyle.filter).tint(Ink.Data.water)
+              .accessibilityIdentifier("Message sender")
           } else {
             Text("Unknown sender").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
           }

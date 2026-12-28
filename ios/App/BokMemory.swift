@@ -312,6 +312,7 @@ struct MemoryPage: View {
   }
   let connection: Connection
   let id: String
+  var originContactID: String?
   private var displayBody: String {
     (page.links ?? [:]).reduce(page.body) { body, pair in
       body.replacingOccurrences(of: "](memory:" + pair.key + ")", with: "](bok-item:" + pair.value + ")")
@@ -353,7 +354,7 @@ struct MemoryPage: View {
           VStack(alignment: .leading, spacing: Measure.gutter) {
             ReadingHeading(LibraryMarkdown.inline(page.title))
             if page.folder?.lowercased() == "people" {
-              NotebookContact(name: page.title)
+              NotebookContact(name: page.title, pageID: id, origin: originContactID)
             }
             ReplyText(text: displayBody, streaming: false, citations: [], loadPhotos: false,
                       originals: linkedPages) { UIPasteboard.general.string = $0 }
