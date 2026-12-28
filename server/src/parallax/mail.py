@@ -108,7 +108,8 @@ def envelope(raw, uid, now, *, complete=True, body_limit=16000):
                     or p.get_content_maintype() == "image"
                 )
             ],
-            "truncated": not complete,
+            "truncated": not complete
+            or (body_limit is not None and len(body.strip()) > body_limit),
             "direct": not any(
                 letter.get(k)
                 for k in (
@@ -133,7 +134,7 @@ def envelope(raw, uid, now, *, complete=True, body_limit=16000):
                 complete
                 and not letter.defects
                 and body.strip()
-                and len(sender) + len(body) + 2 <= 12000
+                and (body_limit is None or len(body.strip()) <= body_limit)
                 and reply
                 and "@" in reply
             ),
@@ -228,6 +229,9 @@ def events(ics, calendar, start, end, zone):
                     "uid": str(ev["uid"]),
                     "people": contacts,
                     "invitation": "ATTENDEE" in ev or "ORGANIZER" in ev,
+                    "recurrence": slot if slot != "single" else None,
+                    "location": str(ev.get("LOCATION", "")),
+                    "notes": str(ev.get("DESCRIPTION", "")),
                     "end": until,
                     "status": status,
                 },
@@ -249,11 +253,15 @@ def checked_responses(root, element):
         yield res
 
 
-def agenda(config):
+def agenda(config, start=None, end=None):
     zone = ZoneInfo(config.get("timezone", "UTC"))
     today = datetime.now(zone).date()
-    start = today - timedelta(days=90)
-    end = today + timedelta(days=366)
+    start = start or today - timedelta(days=90)
+    end = end or today + timedelta(days=366)
+    if end <= start:
+        raise ValueError("The end date must be after the start date.")
+    first = datetime.combine(start, datetime.min.time(), zone)
+    last = datetime.combine(end, datetime.min.time(), zone)
     with httpx.Client(auth=(config["apple_id"], config["app_password"]), timeout=40) as c:
         principal = find(c, BASE, "current-user-principal")
         home = find(c, principal, "c:calendar-home-set")
@@ -269,12 +277,21 @@ def agenda(config):
             address = url(home, res.findtext(DAV + "href"))
             report = f"""<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
             <d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR">
-            <c:comp-filter name="VEVENT"><c:time-range start="{start:%Y%m%d}T000000Z" end="{end:%Y%m%d}T000000Z"/>
+            <c:comp-filter name="VEVENT"><c:time-range start="{first.astimezone(UTC):%Y%m%dT%H%M%SZ}" end="{last.astimezone(UTC):%Y%m%dT%H%M%SZ}"/>
             </c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"""
             _, data = dav(c, "REPORT", address, report, 1)
             for resource in checked_responses(data, CAL + "calendar-data"):
                 content = resource.findtext(".//" + CAL + "calendar-data")
-                items = events(content, address, start, end, zone)
+                items = events(content, address, first, last, zone)
+                role = "other"
+                for name, field in (
+                    ("primary", "calendar_url"),
+                    ("assistant", "assistant_calendar_url"),
+                ):
+                    if (config.get(field) or "").rstrip("/") == address.rstrip("/"):
+                        role = name
+                for item in items:
+                    item["meta"]["role"] = role
                 href = resource.findtext(DAV + "href")
                 etag = resource.findtext(".//" + DAV + "getetag")
                 if href and etag:

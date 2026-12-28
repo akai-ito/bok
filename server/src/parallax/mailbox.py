@@ -12,6 +12,7 @@ from fcntl import LOCK_EX, flock
 
 import httpx
 from imapclient import IMAPClient
+from imapclient.exceptions import IMAPClientError
 
 from .mail import envelope, identifier
 
@@ -125,6 +126,8 @@ def special(cfg, listing, role):
             raise MailError("Check the configured folder against the mailbox.")
         return explicit
     matches = [name for name, flags in listing.items() if SPECIAL[role].lower() in flags]
+    if role == "archive" and cfg.get("provider") == "gmail" and not matches:
+        matches = [name for name, flags in listing.items() if b"\\all" in flags]
     if len(matches) != 1:
         raise MailError("Configure the exact " + role + " folder for this account.")
     return matches[0]
@@ -135,21 +138,31 @@ def flags_of(flags):
     return {"seen": b"\\seen" in names, "flagged": b"\\flagged" in names}
 
 
-def fetch_rows(client, cfg, folder, validity, uids, *, sent=False):
+def fetch_rows(client, cfg, folder, validity, uids, *, sent=False, preview=PREVIEW):
     if not uids:
         return []
-    results = client.fetch(uids, ["FLAGS", "RFC822.SIZE", f"BODY.PEEK[]<0.{PREVIEW}>"])
+    results = client.fetch(
+        uids, ["FLAGS", "RFC822.SIZE", "INTERNALDATE", f"BODY.PEEK[]<0.{preview}>"]
+    )
     rows = []
     for uid in uids:
         if uid not in results:
             raise MissingMessage("A message changed during retrieval. Refresh the mailbox.")
         fields = results[uid]
         raw = fields[b"BODY[]<0>"]
+        # Outlook's estimated size can be wildly different from its MIME literal.
+        # A short partial is the end of the message. At the boundary, require
+        # another bounded download before treating the preview as complete.
+        complete = (
+            len(raw) < preview
+            if cfg["provider"] == "outlook"
+            else len(raw) == fields[b"RFC822.SIZE"]
+        )
         row = envelope(
             raw,
             identifier(cfg["key"], folder, validity, uid),
-            datetime.now(UTC),
-            complete=fields[b"RFC822.SIZE"] == len(raw),
+            fields.get(b"INTERNALDATE") or datetime.now(UTC),
+            complete=complete,
         )
         row["source"] = NAMES[cfg["provider"]] + (
             " Sent" if sent else " Inbox" if folder.upper() == "INBOX" else " Mail"
@@ -161,7 +174,8 @@ def fetch_rows(client, cfg, folder, validity, uids, *, sent=False):
             validity=int(validity),
             mailUID=uid,
             outgoing=sent,
-            isDraft=b"\\draft" in {x.lower() for x in fields[b"FLAGS"]},
+            isDraft=folder == cfg.get("folders", {}).get("drafts")
+            or b"\\draft" in {x.lower() for x in fields[b"FLAGS"]},
             **flags_of(fields[b"FLAGS"]),
         )
         rows.append(row)
@@ -218,11 +232,16 @@ def monitor(home, db, provider, sent, once=False):
             import_folder(db, client, cfg, folder, sent)
             if once:
                 return
-            client.idle()
             try:
-                client.idle_check(timeout=240)
-            finally:
-                client.idle_done()
+                client.idle()
+                try:
+                    client.idle_check(timeout=240)
+                finally:
+                    client.idle_done()
+            except IMAPClientError as exc:
+                # Idle sessions may be closed by the provider. Re-select and
+                # catch up by UID, without retrying sign-in or folder errors.
+                raise ConnectionError("IMAP IDLE interrupted.") from exc
 
 
 def watch_folder(home, db, provider, sent):

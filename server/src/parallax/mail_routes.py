@@ -68,10 +68,14 @@ def connect(home, provider):
 
 
 def install(app, home, db):
+    from . import tools
+
     changes = Lock()
 
     def message(key, allow_moved=False):
         row = db.get(key)
+        if row is None and key:
+            row = tools.library_item(home, db, key)
         if not row or row["kind"] != "mail" or not row["meta"].get("provider"):
             raise HTTPException(404, "Find this message in the connected account.")
         if row["meta"].get("movedTo") and not allow_moved:
@@ -91,9 +95,11 @@ def install(app, home, db):
     def search(query: Search):
         with connect(home, query.provider) as (client, cfg):
             criteria = ["TEXT", query.text] if query.text else ["ALL"]
-            anchor = message(query.before, allow_moved=True) if query.before else None
+            anchor = tools.lookup(db, query.before) if query.before else None
+            if query.before and (not anchor or anchor["kind"] != "mail"):
+                raise mail.MailError("Start this search again.")
             rows = mail.matches(client, cfg, query.folder, criteria, 30, anchor)
-            db.put(rows)
+            tools.remember(db, rows)
             return rows
 
     @app.post("/v1/mail/{key}/thread")
@@ -103,7 +109,7 @@ def install(app, home, db):
             raise HTTPException(409, "This message has no thread identifier.")
         with connect(home, row["meta"]["provider"]) as (client, cfg):
             rows = mail.conversation(client, cfg, row)
-            db.put(rows)
+            tools.remember(db, rows)
             return rows
 
     @app.post("/v1/mail/{key}/full")
@@ -113,7 +119,7 @@ def install(app, home, db):
             with connect(home, row["meta"]["provider"]) as (client, cfg):
                 uid = mail.check_origin(client, cfg, row)
                 raw = drafts.raw_message(client, uid)
-                loaded = envelope(raw, uid, datetime.fromisoformat(row["date"]))
+                loaded = envelope(raw, uid, datetime.fromisoformat(row["date"]), body_limit=None)
                 if loaded["meta"]["messageID"] != row["meta"]["messageID"]:
                     raise mail.MailError("The exact message could not be verified.")
                 row["body"] = loaded["body"]

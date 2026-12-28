@@ -327,27 +327,28 @@ def test_list_permission_and_signed_header_coverage(monkeypatch):
     assert lists.one_click(example.as_bytes(), allowed) is None
 
 
-def test_triage_needs_consent_and_agreement(tmp_path, account):
-    from parallax import attention
+def test_triage_permissions_and_composable_actions(tmp_path, account):
+    from parallax import tools
 
     cfg, box = account
     db = Store(tmp_path)
     row = mail.matches(box, cfg, "INBOX", ["ALL"], 30)[0]
-    plan = attention.Proposal(
-        action="flag", confirmed=True, evidence="seven", description="Review time"
-    )
-    answers = {
-        "triage": {"choice": "flag", "confidence": 0.998},
-        "importance": {"choice": "normal"},
-    }
-    assert attention.disposition(tmp_path, db, row, answers, plan) == "review"
-    (tmp_path / "gmail.json").write_text(json.dumps(dict(cfg, auto_triage=True)))
-    answers["triage"]["choice"] = "trash"
-    assert attention.disposition(tmp_path, db, row, answers, plan) == "review"
-    assert not box.writes
-    answers["triage"]["choice"] = "flag"
-    assert attention.disposition(tmp_path, db, row, answers, plan) == "applied"
-    assert box.flags == {b"\\Flagged"}
+    db.put([row])
+    args = {"id": row["id"], "read": True, "flagged": True, "destination": "archive"}
+    path = tmp_path / "gmail.json"
+    path.write_text(json.dumps(dict(cfg, allow_changes=False)))
+    with pytest.raises(mail.MailError, match="disabled"):
+        tools.execute(tmp_path, db, "change_mail", args)
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(mail.MailError, match="existing folder"):
+        tools.execute(tmp_path, db, "change_mail", args | {"destination": "Wrong"})
+    with pytest.raises(mail.MailError, match="Blocking"):
+        tools.execute(tmp_path, db, "change_mail", args | {"sender_action": "block"})
+    assert box.writes == []
+    result = tools.execute(tmp_path, db, "change_mail", args)
+    assert result["seen"] and result["flagged"] and result["movedTo"] == "Archive"
+    assert box.writes == ["add", "add", "move"]
+    assert not box.folders["INBOX"]
 
 
 def test_search_page_survives_changes_and_rejects_replaced_folder(account):
@@ -445,21 +446,19 @@ def test_draft_context_finds_children_ignores_unsent_and_preserves_pending(tmp_p
         assert b"extra.txt" in box.folders["Drafts"][1]
 
 
-async def test_bad_pdf_isolated_and_auditable(tmp_path, account):
-    from zoneinfo import ZoneInfo
-
-    from parallax import attention, audit
+def test_bad_pdf_isolated_and_original_still_available(tmp_path, account):
+    from parallax import tools, tools_files
 
     cfg, box = account
     db = Store(tmp_path)
-    attention.recover(db)
     msg = letter()
-    del msg["References"]
     msg.add_attachment(b"bad", maintype="application", subtype="pdf", filename="scan.pdf")
     box.folders["INBOX"][1] = msg.as_bytes()
-    db.put(mail.matches(box, cfg, "INBOX", ["ALL"], 30), live=True)
-    assert await attention.step(tmp_path, db, ZoneInfo("UTC"))
-    assert next(audit.batches(db, 7))[0]["error"] == "UnreadableAttachment"
+    row = mail.matches(box, cfg, "INBOX", ["ALL"], 30)[0]
+    db.put([row])
+    data = tools.execute(tmp_path, db, "open_item", {"id": row["id"], "part": 3})
+    assert data["preview_error"] and tools_files.load(tmp_path, data["path"], 10) == b"bad"
+    assert "seven" in tools.execute(tmp_path, db, "open_item", {"id": row["id"]})["body"]
     assert not box.writes
 
 
@@ -521,3 +520,193 @@ def test_draft_flag_in_watched_folder_is_never_queued(tmp_path, account):
     assert not db.search("", "mail", 100, 0)
     with db.db() as conn:
         assert conn.execute("SELECT count(*) FROM attention").fetchone()[0] == 0
+
+
+def test_outlook_estimated_size_does_not_destroy_a_complete_message(account, monkeypatch):
+    cfg, box = account
+    cfg["provider"] = "outlook"
+    box.select_folder("INBOX", True)
+    fetch = box.fetch
+
+    def estimate(ids, fields):
+        data = fetch(ids, fields)
+        for item in data.values():
+            item[b"RFC822.SIZE"] = 46 * 1024 * 1024
+            item.pop(b"BODY[]")
+        return data
+
+    monkeypatch.setattr(box, "fetch", estimate)
+    item = mail.fetch_rows(box, cfg, "INBOX", box.validity, [1])[0]
+    assert not item["meta"]["truncated"] and item["meta"]["complete"]
+    assert drafts.raw_message(box, 1) == box.folders["INBOX"][1]
+    monkeypatch.setattr(box, "fetch", lambda *_: {1: {b"BODY[]<0>": b"x" * (30 * 1024 * 1024 + 1)}})
+    with pytest.raises(drafts.Oversized):
+        drafts.raw_message(box, 1)
+
+
+def test_live_search_links_and_drafts_without_sending_or_mirroring(tmp_path, account):
+    from parallax import tools
+
+    _, box = account
+    db = Store(tmp_path)
+    follow = letter()
+    follow.replace_header("Message-ID", "<follow@example.org>")
+    follow.replace_header("References", "<parent@example.org>")
+    box.folders["Sent"][2] = follow.as_bytes()
+    follow.replace_header("Message-ID", "<draft@example.org>")
+    box.folders["Drafts"][3] = follow.as_bytes()
+    results = tools.execute(tmp_path, db, "search_sources", {"query": "Workshop", "source": "mail"})
+    assert not results["errors"]
+    assert {r["folder"] for r in results["items"]} == {"INBOX", "Sent"}
+    assert ["TEXT", "Workshop", "UNDRAFT"] in box.searches
+    assert not db.search("", "mail", 30, 0)
+    key = next(r["id"] for r in results["items"] if not r["outgoing"])
+    thread = tools.execute(tmp_path, db, "open_item", {"id": key, "thread": True})
+    assert {r["folder"] for r in thread["items"]} == {"INBOX", "Sent"}
+    rows = list(tools.mail_history(tmp_path, "gmail", None))
+    assert len(rows) == 2 and not box.writes
+    data = tools.execute(tmp_path, db, "open_item", {"id": key, "part": 2})
+    assert data["text"] == "Meeting place"
+    args = {
+        "provider": "gmail",
+        "reply_to": key,
+        "reply_all": True,
+        "body": "Yes.",
+        "files": [data["path"]],
+    }
+    for _ in range(2):
+        result = tools.execute(tmp_path, db, "save_draft", args)
+        assert result["saved"] and not result["sent"]
+        assert result["sender"] == "me@example.org" and result["cc"] == "leo@example.org"
+    assert box.writes == ["append"]
+    assert b"Kind regards" in box.folders["Drafts"][1]
+    assert data["name"].encode() in box.folders["Drafts"][1]
+    assert tools.library_item(tmp_path, db, key)["meta"]["mailUID"] == 1
+    assert len(db.search("", "mail", 30, 0)) == 1
+    box.folders["INBOX"].clear()
+    with pytest.raises(mail.MissingMessage):
+        tools.library_item(tmp_path, db, key)
+    assert len(tools.library_search(tmp_path, db, "Workshop", "mail", 30, 0)) == 1
+
+
+def test_new_draft_configured_alias_only(tmp_path, account):
+    from parallax import tools
+
+    _, box = account
+    db = Store(tmp_path)
+    args = {
+        "provider": "gmail",
+        "to": ["friend@example.org"],
+        "subject": "Details",
+        "body": "Tomorrow.",
+        "sender": "me@example.org",
+    }
+    with pytest.raises(mail.MailError, match="alias"):
+        tools.execute(tmp_path, db, "save_draft", args | {"sender": "stranger@example.org"})
+    with pytest.raises(mail.MailError):
+        tools.execute(tmp_path, db, "save_draft", args | {"files": ["../gmail.json"]})
+    assert tools.execute(tmp_path, db, "save_draft", args)["saved"]
+    assert b"Kind regards" in box.folders["Drafts"][1]
+    assert b"In-Reply-To" not in box.folders["Drafts"][1]
+    assert box.writes == ["append"]
+
+
+def test_unflag_and_pending_reply_before_move(tmp_path, account):
+    from parallax import tools
+
+    cfg, box = account
+    db = Store(tmp_path)
+    row = mail.matches(box, cfg, "INBOX", ["ALL"], 30)[0]
+    db.put([row, {**row, "id": "waiting", "kind": "draft", "meta": {"origin": row["id"]}}])
+    args = {"id": row["id"], "flagged": False, "read": True}
+    with pytest.raises(mail.MailError, match="pending reply"):
+        tools.execute(tmp_path, db, "change_mail", args | {"destination": "trash"})
+    assert not box.writes
+    box.flags.add(b"\\Flagged")
+    result = tools.execute(tmp_path, db, "change_mail", args)
+    assert not result["flagged"] and result["seen"]
+
+
+def test_idle_protocol_disconnect_reselects_but_bad_login_stops(tmp_path, account, monkeypatch):
+    from imapclient.exceptions import IMAPClientError, LoginError
+
+    _, box = account
+    box.idle = lambda: None
+    box.idle_done = lambda: None
+
+    def disconnected(timeout):
+        raise IMAPClientError("idle closed")
+
+    box.idle_check = disconnected
+    with pytest.raises(ConnectionError):
+        mail.monitor(tmp_path, Store(tmp_path), "gmail", False)
+
+    def login(*args):
+        raise LoginError("rejected")
+
+    monkeypatch.setattr(box, "login", login)
+    with pytest.raises(LoginError):
+        mail.watch_folder(tmp_path, Store(tmp_path), "gmail", False)
+
+
+def test_long_body_exact_text_and_paged_context(tmp_path, account):
+    from parallax import tools
+
+    _, box = account
+    db = Store(tmp_path)
+    body = "Long body\n" * 2300 + "An important postscript"
+    msg = EmailMessage()
+    msg["From"] = "friend@example.org"
+    msg["To"] = "owner@example.org"
+    msg["Subject"] = "Planning"
+    msg["Message-ID"] = "<project@example.org>"
+    msg.set_content(body)
+    box.folders["INBOX"][1] = msg.as_bytes()
+    row = tools.library_search(tmp_path, db, "Planning", "mail", 10, 0)[0]
+    assert row["meta"]["truncated"] and not row["meta"]["complete"]
+    full = tools.library_item(tmp_path, db, row["id"])
+    assert full["meta"]["complete"] and not full["meta"]["truncated"]
+    assert full["body"].endswith("An important postscript")
+    token = "x" * 42
+    with TestClient(
+        make_app(tmp_path, token), headers={"Authorization": "Bearer " + token}
+    ) as client:
+        loaded = client.post("/v1/mail/" + row["id"] + "/full", json={}).json()
+        assert loaded["meta"]["complete"] and loaded["body"] == full["body"]
+    part = tools.open_item(tmp_path, db, row["id"])
+    assert part["next_offset"] == 16000
+    assert tools.open_item(tmp_path, db, row["id"], offset=16000)["body"].endswith(
+        "An important postscript"
+    )
+
+
+def test_search_hit_works_in_mail_routes_without_cached_row(tmp_path, account):
+    from parallax import tools
+
+    _, box = account
+    token = "s" * 42
+    app = make_app(tmp_path, token)
+    db = app.state.store
+    row = tools.library_search(tmp_path, db, "Workshop", "mail", 10, 0)[0]
+    assert db.get(row["id"]) is None
+    with TestClient(app, headers={"Authorization": "Bearer " + token}) as c:
+        r = c.post("/v1/mail/" + row["id"] + "/files", json={})
+        assert r.status_code == 200 and r.json()[0]["part"] == 2
+    assert db.get(row["id"])["title"] == "Workshop" and not box.writes
+
+
+def test_unflagged_drafts_search_only_when_explicit_and_never_in_history(tmp_path, account):
+    from parallax import tools
+
+    _, box = account
+    box.folders["Drafts"][1] = box.folders["INBOX"].pop(1)
+    db = Store(tmp_path)
+    assert tools.search(tmp_path, db, "Workshop", "mail")["items"] == []
+    row = tools.search(tmp_path, db, "Workshop", "mail", folder="Drafts")["items"][0]
+    assert row["isDraft"]
+    assert not list(tools.mail_history(tmp_path, "gmail", None))
+    with pytest.raises(mail.MailError, match="unsent draft"):
+        tools.execute(
+            tmp_path, db, "save_draft", {"provider": "gmail", "body": "Okay", "reply_to": row["id"]}
+        )
+    assert not box.writes

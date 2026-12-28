@@ -28,12 +28,15 @@ class Oversized(MailError):
 
 
 def raw_message(client, uid):
-    size = client.fetch([uid], ["RFC822.SIZE"])[uid][b"RFC822.SIZE"]
-    if size > 30 * 1024 * 1024:
+    # Do not trust RFC822.SIZE as either the download limit or proof of
+    # completeness. Ask for one byte beyond the limit and check the literal.
+    limit = 30 * 1024 * 1024
+    result = client.fetch([uid], [f"BODY.PEEK[]<0.{limit + 1}>"]).get(uid, {})
+    data = result.get(b"BODY[]", result.get(b"BODY[]<0>"))
+    if not data:
+        raise MailError("The mail server returned no message.")
+    if len(data) > limit:
         raise Oversized("This message exceeds the 30 MB download limit.")
-    data = client.fetch([uid], ["BODY.PEEK[]"])[uid][b"BODY[]"]
-    if len(data) != size:
-        raise MailError("The mail server returned an incomplete message.")
     return data
 
 
@@ -130,7 +133,14 @@ def recipients(cfg, letter, all_recipients):
                     seen.add(address)
         return result
 
-    targets = unique("Reply-To" if letter["Reply-To"] else "From")
+    sent_as = next(
+        (account[a.casefold()] for a in addresses(letter, "From") if a.casefold() in account), None
+    )
+    if sent_as:
+        identity = sent_as
+        targets = unique("To")
+    else:
+        targets = unique("Reply-To" if letter["Reply-To"] else "From")
     if all_recipients:
         targets += unique("To")
     copies = unique("Cc") if all_recipients else []
@@ -139,27 +149,49 @@ def recipients(cfg, letter, all_recipients):
     return identity, targets, copies
 
 
-def compose(cfg, letter, draft, reply_all, selected):
-    parent = str(letter["Message-ID"] or "").strip().strip("<>")
-    if not re.fullmatch(r"[^<>\s@]+@[^<>\s@]+", parent):
-        raise MailError("A threaded reply needs a valid Message-ID.")
-    sender, to, cc = recipients(cfg, letter, reply_all)
+def new_message(cfg, draft, sender, to, cc, subject):
+    allowed = {a.casefold(): a for a in (cfg["address"], *cfg.get("aliases", []))}
+    if sender.casefold() not in allowed:
+        raise MailError("Choose a configured sender or alias.")
+    sender = allowed[sender.casefold()]
     msg = EmailMessage(policy=policy.SMTP)
     msg["From"] = sender
     msg["To"] = ", ".join(to)
     if cc:
         msg["Cc"] = ", ".join(cc)
-    subject = str(letter.get("Subject", ""))
-    msg["Subject"] = subject if re.match(r"(?i)^re\s*:", subject) else "Re: " + subject
-    msg["In-Reply-To"] = "<" + parent + ">"
-    chain = refs(letter["References"]) or refs(letter["In-Reply-To"])
-    msg["References"] = " ".join("<" + x + ">" for x in dict.fromkeys(chain + [parent]))
+    for name in ("To", "Cc"):
+        if name == "Cc" and not cc:
+            continue
+        field = msg[name]
+        if (
+            not field.addresses
+            or field.defects
+            or any(not p.username or not p.domain for p in field.addresses)
+        ):
+            raise MailError("Specify complete recipient addresses.")
+    msg["Subject"] = subject
     msg["Message-ID"] = "<" + identifier("bok-draft", cfg["key"], draft["id"]) + "@bok.invalid>"
     msg["Date"] = formatdate(localtime=True)
     signature = cfg.get("signatures", {}).get(sender, "")
     text = draft["body"].strip()
     if signature and not text.endswith(signature):
         text += "\n\n" + signature
+    msg.set_content(text)
+    return msg
+
+
+def compose(cfg, letter, draft, reply_all, selected, *, sender=None):
+    parent = str(letter["Message-ID"] or "").strip().strip("<>")
+    if not re.fullmatch(r"[^<>\s@]+@[^<>\s@]+", parent):
+        raise MailError("A threaded reply needs a valid Message-ID.")
+    identity, to, cc = recipients(cfg, letter, reply_all)
+    subject = str(letter.get("Subject", ""))
+    subject = subject if re.match(r"(?i)^re\s*:", subject) else "Re: " + subject
+    msg = new_message(cfg, draft, sender or identity, to, cc, subject)
+    msg["In-Reply-To"] = "<" + parent + ">"
+    chain = refs(letter["References"]) or refs(letter["In-Reply-To"])
+    msg["References"] = " ".join("<" + x + ">" for x in dict.fromkeys(chain + [parent]))
+    text = msg.get_content().rstrip("\r\n")
     body = letter.get_body(preferencelist=("plain",))
     if body:
         quote = "\n".join("> " + line for line in body.get_content().splitlines())
@@ -201,6 +233,8 @@ def fingerprint(msg):
 def save_verified(client, cfg, msg):
     if cfg.get("allow_changes") is not True:
         raise MailError("Mailbox changes are disabled for this account.")
+    if len(msg.as_bytes()) > 30 * 1024 * 1024:
+        raise MailError("The complete draft exceeds 30 MiB.")
     folder = special(cfg, folders(client), "drafts")
     mid = str(msg["Message-ID"])
 

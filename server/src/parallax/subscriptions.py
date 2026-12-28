@@ -71,7 +71,7 @@ def apply(db, client, cfg, row, action):
         cfg.get("allow_changes") is not True
         or meta.get("outgoing")
         or not meta["address"]
-        or meta["folder"].upper() != "INBOX"
+        or (action != "unblock" and meta["folder"].upper() != "INBOX")
     ):
         raise MailError("This action requires an incoming message and mailbox change permission.")
     if action == "block":
