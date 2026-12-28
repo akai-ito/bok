@@ -4,16 +4,13 @@ import SwiftUI
 struct Sidebar: View {
   @Environment(Session.self) private var m
   @Environment(\.solidControls) private var solid
-  #if DEBUG
-    @State private var lab = false
-  #endif
 
   var body: some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0) {
         ForEach(Area.allCases) { area in
           Button {
-            m.area = area
+            if area == .home { m.fresh() } else { m.area = area }
             m.menu = false
           } label: {
             HStack(spacing: 15) {
@@ -28,26 +25,9 @@ struct Sidebar: View {
               Text(area.rawValue).font(TypeStyle.title).tracking(-0.35)
               Spacer()
             }.frame(minHeight: 54).contentShape(Rectangle())
-          }.accessibilityLabel(area.rawValue).accessibilityAddTraits(
+          }.accessibilityIdentifier("Sidebar " + area.rawValue).accessibilityLabel(area.rawValue).accessibilityAddTraits(
             m.area == area ? .isSelected : [])
         }
-        Button {
-          m.menu = false
-          m.sheet = .usage
-        } label: {
-          Label("Server activity", systemImage: "chart.bar")
-            .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        #if DEBUG
-          Button { lab = true } label: {
-            Label("Design Lab", systemImage: "swatchpalette")
-              .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
-              .contentShape(Rectangle())
-          }.fullScreenCover(isPresented: $lab) {
-            Specimens(embedded: true).preferredColorScheme(.dark)
-          }
-        #endif
         Color.clear.frame(height: 22)
         if m.recent.isEmpty {
           if m.connection == nil {
@@ -64,20 +44,20 @@ struct Sidebar: View {
             Text("No recent chats.").foregroundStyle(Ink.secondary)
           }
         }
-        ForEach(LibraryGroup.sections(m.recent)) { group in
-          Text(group.title).libraryHeading()
-          ForEach(group.items) { item in
-            let current = item.id == m.thread
-            Button {
-              Task { await m.open(item) }
-            } label: {
-              HStack(spacing: 10) {
-                Text(item.title).lineLimit(1).tracking(-0.2)
-                Spacer(minLength: 0)
-                if current { Image(systemName: "checkmark").glyph(14).foregroundStyle(Ink.accent) }
-              }.frame(minHeight: 48).contentShape(Rectangle())
-            }.accessibilityAddTraits(current ? .isSelected : [])
-          }
+        ForEach(LibraryGroup.sections(m.recent), id: \.title) { group in
+          ChatSection(group: group)
+        }
+        if m.connection != nil {
+          Button {
+            m.sheet = .chats
+          } label: {
+            HStack {
+              Label("Older and archived chats", systemImage: "clock.arrow.circlepath")
+                .font(TypeStyle.detail)
+              Spacer()
+              Image(systemName: "chevron.right").glyph(12)
+            }.foregroundStyle(Ink.secondary).frame(minHeight: Measure.hit).contentShape(Rectangle())
+          }.accessibilityIdentifier("All chats").padding(.top, Measure.gap)
         }
       }.padding(.horizontal, 28).padding(.top, 18).padding(.bottom, 36)
     }
@@ -129,6 +109,9 @@ struct Destination: View {
     NavigationStack {
       Group {
         switch page {
+        case .chats: ChatHistory()
+        case .message: MessageConversations()
+        case .mail: MailActivity()
         case .settings: SettingsView()
         case .usage: UsagePage()
         case .saved:

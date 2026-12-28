@@ -129,6 +129,10 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
   }
 
+  private var foregroundThread: String? {
+    model.area == .home && !model.menu && model.sheet == nil && phase == .active ? model.thread : nil
+  }
+
   private var home: some View {
     Shell()
       .task { await model.refresh() }
@@ -147,8 +151,9 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
           Task { await model.refresh() }
         }
       }
-      .onChange(of: model.area == .home && !model.menu && model.sheet == nil && phase == .active
-        ? model.thread : nil, initial: true) { _, thread in LocalAlerts.visibleThread = thread }
+      .onChange(of: foregroundThread, initial: true) { _, thread in LocalAlerts.visibleThread = thread }
+      .onChange(of: !model.opening && model.openFailure == nil && !model.turns.isEmpty
+        ? foregroundThread : nil, initial: true) { _, thread in model.visibleChat = thread }
       .task(id: model.connection == nil ? "" : pendingThread) {
         guard model.connection != nil, !pendingThread.isEmpty else { return }
         let id = pendingThread

@@ -45,7 +45,7 @@ enum Area: String, CaseIterable, Identifiable {
   }
 }
 enum Sheet: String, Identifiable {
-  case passage, finding, settings, usage, search, saved, mail, message, draft, train, attach,
+  case chats, passage, finding, settings, usage, search, saved, mail, message, draft, train, attach,
     workout, words, plans
   var id: String { rawValue }
   var title: String {
@@ -232,6 +232,12 @@ struct Exchange: Identifiable {
     }
   }
   var recent: [Item] = []
+  private(set) var chatActivity = ChatActivity.load() {
+    didSet { if chatActivity != oldValue { chatActivity.save() } }
+  }
+  var visibleChat: String? {
+    didSet { if let visibleChat { chatActivity.read(visibleChat) } }
+  }
   var drafts: [Item] = []
   var warning: String?
   var hasStudio = false
@@ -264,6 +270,8 @@ struct Exchange: Identifiable {
   var localEdits: [String: String] = [:]
   var checks: [UUID: Set<Int>] = [:]
   func resetAccount() {
+    visibleChat = nil
+    chatActivity = ChatActivity()
     TodayReading.shared.clear()
     lastSeenUpdate = ""
     recentPlans = nil
@@ -416,6 +424,7 @@ struct Exchange: Identifiable {
     warning = nil
   }
   private func failed(_ id: UUID, _ target: String?, _ message: String) {
+    if let target { chatActivity.finish(id, in: target, completed: false, visible: false) }
     let backup = sending.removeValue(forKey: id)
     tasks[id] = nil
     if turns.last?.id == id {
@@ -457,7 +466,12 @@ struct Exchange: Identifiable {
       let home: Home = try await connection.fetch("home")
       guard version == refreshVersion, !Task.isCancelled else { return }
       latestUpdate = home.update
-      recent = home.recent
+      // A refresh may arrive before the server has registered a new turn.
+      let ids = Set(home.recent.map(\.id))
+      let starting = recent.filter {
+        !ids.contains($0.id) && chatActivity.running[$0.id].map { sending[$0] != nil } == true
+      }
+      recent = starting + home.recent
       drafts = home.drafts
       hasStudio = home.studio
       apply(home.shelf)
@@ -474,6 +488,40 @@ struct Exchange: Identifiable {
   func apply(_ shelf: Shelf) {
     findings = shelf.items
     if sheet != .finding { featured = findings.first { $0.id == shelf.featured } }
+  }
+  func changeChat(_ item: Item, action: ChatChange) async throws {
+    guard let c = connection else { throw Failure("Connect to the server to manage chats.") }
+    let id = item.id
+    let history = thread == id ? turns : cached[id] ?? []
+    if let last = history.last, tasks[last.id] != nil {
+      throw Failure("Wait for this answer to finish first.")
+    }
+    let data: Data?
+    switch action {
+    case .rename(let title): data = try JSONEncoder().encode(["title": title])
+    case .archive(let value): data = try JSONEncoder().encode(["archived": value])
+    case .delete: data = nil
+    }
+    let result: [String: Bool] = try await c.fetch(
+      "threads/" + id, method: data == nil ? "DELETE" : "PATCH", json: data)
+    guard c == connection, result["ok"] == true else {
+      throw Failure("The chat couldn’t be updated.")
+    }
+    if case .delete = action {
+      chatActivity.remove(id)
+      if thread == id {
+        let page = sheet
+        let drawer = menu
+        clear()
+        menu = drawer
+        sheet = page
+      }
+      cached[id] = nil
+      order.removeAll { $0 == id }
+      reading[id] = nil
+      discardLocalState(history)
+    }
+    await refresh()
   }
   func retryOpening() {
     guard let item = openingItem else { return }
@@ -643,6 +691,9 @@ struct Exchange: Identifiable {
     busy = true
     area = .home
     warning = nil
+    if let target {
+      chatActivity.start(id, in: target)
+    }
     tasks[id] = Task {
       do {
         try await connection.stream(data) { [weak self] event in
@@ -659,6 +710,10 @@ struct Exchange: Identifiable {
         self.tasks[id] = nil
         self.sending[id] = nil
         if self.turns.last?.id == id { self.busy = false }
+        if let target {
+          self.chatActivity.finish(id, in: target, completed: true,
+                                   visible: self.visibleChat == target)
+        }
         if target != nil { await self.refresh() }
       } catch {
         if !Task.isCancelled { self.failed(id, target, error.localizedDescription) }
