@@ -14,7 +14,7 @@ from icalendar import Calendar
 from PIL import Image, ImageOps
 from pypdf import PdfReader
 
-from .mail import addresses, identifier, refs
+from .mail import addresses, identifier, message_id, refs
 from .mailbox import MailError, check_origin, folders, special
 
 
@@ -42,7 +42,7 @@ def raw_message(client, uid):
 
 def read(client, uid, mid):
     letter = BytesParser(policy=policy.default).parsebytes(raw_message(client, uid))
-    if mid and str(letter["Message-ID"]).strip().strip("<>") != mid:
+    if mid and message_id(letter) != mid:
         raise MailError("The exact message could not be verified.")
     return letter
 
@@ -181,8 +181,8 @@ def new_message(cfg, draft, sender, to, cc, subject):
 
 
 def compose(cfg, letter, draft, reply_all, selected, *, sender=None):
-    parent = str(letter["Message-ID"] or "").strip().strip("<>")
-    if not re.fullmatch(r"[^<>\s@]+@[^<>\s@]+", parent):
+    parent = message_id(letter)
+    if not parent:
         raise MailError("A threaded reply needs a valid Message-ID.")
     identity, to, cc = recipients(cfg, letter, reply_all)
     subject = str(letter.get("Subject", ""))
@@ -243,7 +243,7 @@ def save_verified(client, cfg, msg):
         found = []
         for uid in client.search(["HEADER", "Message-ID", mid]):
             candidate = read(client, uid, None)
-            if str(candidate["Message-ID"]) == mid:
+            if message_id(candidate) == mid.strip("<>"):
                 found.append(candidate)
         if len(found) > 1:
             raise MailError("More than one copy exists. Review Drafts in Mail.")

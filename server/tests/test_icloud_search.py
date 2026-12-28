@@ -112,3 +112,42 @@ def test_failed_folder_is_not_an_empty_match(tmp_path, folders, monkeypatch):
     with pytest.raises(mail.MailError, match="Search failed"):
         list(mail.scan(tmp_path, "icloud", "receipt", None, None, None, 4))
     assert all(s.closed for s in sessions)
+
+
+def test_login_overlap_and_early_priority_hits(tmp_path, folders, monkeypatch):
+    client, searches, _ = folders
+    login = Barrier(3, timeout=3)
+    open_archive = Event()
+    select = client.select_folder
+    previews = []
+
+    def together(self):
+        login.wait()
+
+    def gated(self, name, readonly):
+        if name in {"Archive", "Trips"}:
+            assert open_archive.wait(3), "priority results must precede slower folders"
+        return select(self, name, readonly)
+
+    def publish(rows):
+        previews.append(rows)
+        open_archive.set()
+
+    monkeypatch.setattr(client, "__init__", together)
+    monkeypatch.setattr(client, "select_folder", gated)
+    rows = list(mail.scan(tmp_path, "icloud", "receipt", None, None, None, 4, preview=publish))
+    assert previews == [rows[:3]]
+    assert len(rows) == 5
+    assert sorted(folder for folder, _ in searches) == ["Archive", "INBOX", "Sent", "Trips"]
+
+
+def test_failed_list_releases_waiting_helpers(tmp_path, folders, monkeypatch):
+    client, _, sessions = folders
+
+    def fail(self):
+        raise mail.MailError("Listing failed")
+
+    monkeypatch.setattr(client, "list_folders", fail)
+    with pytest.raises(mail.MailError, match="Listing failed"):
+        list(mail.scan(tmp_path, "icloud", "receipt", None, None, None, 4))
+    assert all(s.closed for s in sessions)

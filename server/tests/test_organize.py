@@ -332,3 +332,25 @@ def test_all_day_uses_local_day_and_not_neighbouring_dates(tmp_path, cloud, time
             "search_sources", source="calendar", start=f"2031-05-0{day}", end=f"2031-05-0{day + 1}"
         )
         assert len(rows) == int(day == 6)
+
+
+def test_quiet_calendar_context_has_no_alarm_or_busy_time(cloud):
+    server, run = cloud
+    result = run(
+        "calendar_event",
+        action="create",
+        role="assistant",
+        title="Account closure",
+        start="2031-05-09",
+        end="2031-05-10",
+        free=True,
+    )
+    assert result["saved"] and result["role"] == "assistant"
+    (row,) = agenda(run)
+    run("calendar_event", action="update", id=row["id"], start="2031-05-10", end="2031-05-11")
+    (resource,) = server.files
+    assert resource.startswith("/notes/")
+    (event,) = Calendar.from_ical(server.files[resource]).walk("VEVENT")
+    assert str(event["TRANSP"]) == "TRANSPARENT"
+    assert not event.walk("VALARM")
+    assert event.start.isoformat() == "2031-05-10"

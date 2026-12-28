@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from queue import Empty, SimpleQueue
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Event, Lock
 
 from . import mail_drafts as drafts
 from . import mailbox as imap
@@ -126,65 +126,92 @@ def unique(row, seen):
 _icloud_helpers = BoundedSemaphore(2)
 
 
-def scan(home, provider, query, folder, start, end, count, *, recent=False, cancelled=None):
+def scan(
+    home, provider, query, folder, start, end, count, *, recent=False, cancelled=None, preview=None
+):
     if cancelled and cancelled.is_set():
         return
     cfg = imap.account(home, provider)
     seen = set()
-    with imap.session(home, cfg) as client:
-        if cancelled and cancelled.is_set():
-            return
-        plan = list(folder_plan(client, cfg, query, folder, start, end, count, recent=recent))
-        if provider != "icloud" or len(plan) < 2:
+    if provider != "icloud" or folder:
+        with imap.session(home, cfg) as client:
+            plan = folder_plan(client, cfg, query, folder, start, end, count, recent=recent)
             for selection in selections(
                 client, plan, query, count, recent=recent, cancelled=cancelled
             ):
-                yield from rows(client, cfg, seen, *selection, cancelled=cancelled)
-            return
+                batch = list(rows(client, cfg, seen, *selection, cancelled=cancelled))
+                if batch and preview and not folder and not recent:
+                    preview(batch)
+                    preview = None
+                yield from batch
+        return
 
-        # iCloud spends most of a search waiting for individual folders. Reuse
-        # each session across folders, but never share a selected IMAP connection.
-        pending = SimpleQueue()
-        for item in plan:
-            pending.put(item)
-        matches = {}
+    # Authenticate the existing helper sessions while the first logs in and
+    # lists folders. Each connection selects, searches and fetches its own work.
+    ready = Event()
+    pending = SimpleQueue()
+    matches = {}
+    lock = Lock()
 
-        def jobs():
-            while True:
-                try:
-                    yield pending.get_nowait()
-                except Empty:
-                    return
-
-        def read(session):
-            for selection in selections(
-                session, jobs(), query, count, recent=recent, cancelled=cancelled
-            ):
-                matches[selection[0]] = list(
-                    rows(session, cfg, set(), *selection, cancelled=cancelled)
-                )
-
-        def assist():
-            if pending.empty() or (cancelled and cancelled.is_set()):
-                return
-            if not _icloud_helpers.acquire(blocking=False):
-                return
-            try:
-                with imap.session(home, cfg) as other:
-                    read(other)
-            finally:
-                _icloud_helpers.release()
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            helpers = [pool.submit(assist) for _ in range(min(2, len(plan) - 1))]
-            read(client)
-            for future in helpers:
-                future.result()
-        # Match the original serial search's priority for duplicate Message-IDs.
-        for name, *_ in plan:
-            for row in matches.get(name, ()):
-                if unique(row, seen):
+    def merged(folders):
+        emitted = set()
+        for name, *_ in folders:
+            for row in matches[name]:
+                if unique(row, emitted):
                     yield row
+
+    def read(client):
+        nonlocal preview
+        while not (cancelled and cancelled.is_set()):
+            try:
+                item = pending.get_nowait()
+            except Empty:
+                return
+            selection = selections(client, [item], query, count, recent=recent, cancelled=cancelled)
+            batch = [
+                row
+                for selected in selection
+                for row in rows(client, cfg, set(), *selected, cancelled=cancelled)
+            ]
+            with lock:
+                matches[item[0]] = batch
+                # Inbox and Sent have priority over every other copy. Only
+                # publish once both are known, regardless of completion order.
+                if preview and len(plan) > 2 and all(p[0] in matches for p in plan[:2]):
+                    if first := list(merged(plan[:2])):
+                        preview(first)
+                    preview = None
+
+    def assist():
+        if (cancelled and cancelled.is_set()) or not _icloud_helpers.acquire(blocking=False):
+            return
+        try:
+            with imap.session(home, cfg) as client:
+                ready.wait()
+                read(client)
+        finally:
+            _icloud_helpers.release()
+
+    workers = 1 if recent else 2
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        helpers = [pool.submit(assist) for _ in range(workers)]
+        try:
+            with imap.session(home, cfg) as client:
+                if cancelled and cancelled.is_set():
+                    return
+                plan = list(
+                    folder_plan(client, cfg, query, folder, start, end, count, recent=recent)
+                )
+                for item in plan:
+                    pending.put(item)
+                ready.set()
+                read(client)
+        finally:
+            ready.set()
+        for future in helpers:
+            future.result()
+    if not (cancelled and cancelled.is_set()):
+        yield from merged(plan)
 
 
 def mail_history(home, provider, days):

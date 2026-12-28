@@ -9,8 +9,10 @@ checks account permissions, identity, input types and the provider's response.
 
 - **search_sources** takes literal text, an optional source, a page limit and offset.
   By default one request checks each service in parallel. Use mail, calendar, contacts,
-  whatsapp, telegram, memory, chat, saved or discovery to narrow it. A mail provider or
-  folder limits the request to mail. Dates use YYYY-MM-DD, with an exclusive end.
+  whatsapp, telegram, memory, chat, saved or discovery to narrow it. A list such as
+  `source=["memory","calendar"]` looks in just those places concurrently with one
+  combined page. Do not mix `all` with a named source. A mail provider or folder
+  limits the request to mail and cannot be combined with other named sources. Dates use YYYY-MM-DD, with an exclusive end.
   Results include item IDs and source errors. A failed source says nothing about matches.
 - Mail searches query IMAP, including Sent. Drafts require choosing their folder explicitly.
   Reading uses read-only selects and BODY.PEEK. The calendar reads CalDAV, normally from
@@ -93,11 +95,18 @@ title is never a contact match. The contact viewer asks the owner to select a ca
 for name-only or ambiguous matches. Opening a message with a file can return exact
 matches or possible visual matches. Neither establishes the original author.
 
+Authenticated `GET /v1/messages/{id}/image` and `GET /v1/conversations/{chat}/photo`
+serve JPEG previews from available files and private profile caches. Profile collection
+covers up to 128 recent conversations per service daily. A message attachment includes
+the selected message, up to 19 previous messages in its chat and its quoted parent when available.
+The assistant can retrieve further history with the thread tool.
+
 The linked WhatsApp watcher asks the phone for earlier history within the chosen range.
 It requests up to 1,000 messages per chat per batch. WhatsApp can return fewer, limit
 access, or show a sync notification on the phone for each batch. A request needs an
 actual provider message ID. Continuation positions stay on the private server and are
-cleared when disconnecting. Older records are inserted without running new-message
+cleared when disconnecting. A completed pass, including limited conversations,
+is remembered across service restarts until the history range changes. Older records are inserted without running new-message
 actions. The history status describes message batches. Attachment downloads can still
 be incomplete, even for a conversation that has reached the beginning.
 
@@ -107,8 +116,11 @@ mailbox action summaries. These are recorded outcomes. To check current folder o
 flag state, open the provider. Learning from historical mail does not file it.
 
 Tool events can include `detail`, `outcome`, `failed`, `startedAt` (Unix seconds) and
-`elapsed` (seconds). Use the latest event per ref. Shell descriptions omit raw
-commands. After the stream advertises `steerable`, send a text correction as
+`elapsed` (seconds). Use the latest event per ref. Search and open steps can include `matches` with IDs, titles, short excerpts and source
+metadata for opening originals. Shell steps can include up to 4,096 characters of
+`command`. Recognised sensitive arguments are withheld. Shell output stays out of
+the activity feed. Public progress updates appear under `detail` and collapse into
+Activity when the answer arrives. Earlier turns only show what was recorded. After the stream advertises `steerable`, send a text correction as
 `POST /v1/turns/{turn}/steer` with a unique `id` and `text`. The response, stream event
 `steer` and saved reply include the accepted `steers`. Codex uses the active native turn ID.
 Studio incorporates changes at the next response or tool boundary. A `revision` event
@@ -121,9 +133,27 @@ history. Temporary questions stay in memory.
 
 After setup, `GET /v1/quote` chooses a reading for the configured local date on first
 request. `POST /v1/quote` requests another. Both return `day`, `text`, `author`, `source`
-and a private `reason`. The server uses the configured chat model with recent question
-excerpts, upcoming event titles, saved titles, profile and recent selections. There are
-no assistant action tools in this call. Codex can search for the public text. Attribution
+and a private `reason`. The configured chat model sees saved titles, previous selections
+and up to 2,600 characters of the optional Notebook page `topics/daily-reading.md`.
+Without a reading guide, it sees the profile and up to four recent opening questions from
+different unarchived conversations. The server rejects the last seven authors and repeated
+lines. A refresh asks for a different mood and subject. The reason explains the line.
+This call has no assistant action tools. Codex can check the public text and consider
+a verified public event or anniversary on the first pick of the day. Attribution
 is model checked and can be wrong. The server retains the most recent 30 choices and
 keeps the prior one when a replacement fails. Saving to Library is a separate action.
-The standalone widget continues to use bundled text.
+Home publishes only the quotation, author and local expiry to a dedicated shared Keychain
+group and asks WidgetKit to reload on a new selection. WidgetKit controls display timing.
+After midnight, open Bok to pick the new line. The widget has no server credentials.
+
+## Opening results and returning to answers
+
+HTML mail may include `hasHTML` in metadata. Fetching `/v1/mail/{key}/full` can also
+return ephemeral `mailBlocks` with native text runs, HTTP(S) links and embedded image
+previews. Reading a message does not fetch remote images.
+
+A completed non-temporary chat can send a generic answer-ready alert with the thread
+ID in `bok_thread` to the registered device. Foreground readers of that chat see no
+banner. Studio names new chats using excerpts from the first exchange. The title
+is only replaced while it still matches the initial automatic title. The attach
+menu can insert approximate coordinates in an editable draft with one location fix.

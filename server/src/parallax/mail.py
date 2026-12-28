@@ -53,6 +53,17 @@ def refs(value):
     return list(dict.fromkeys(re.findall(r"<([^<>\s]{1,995})>", str(value or ""))))
 
 
+def message_id(letter):
+    # Some imported mail has an empty or malformed Message-ID. Python 3.12's
+    # header parser can raise IndexError even for "Message-ID: <>".
+    try:
+        header = str(letter.get("Message-ID", "")).strip()
+    except IndexError:
+        return None
+    value = header[1:-1] if header.startswith("<") and header.endswith(">") else header
+    return value if re.fullmatch(r"[^<>\s@]+@[^<>\s@]+", value) else None
+
+
 def envelope(raw, uid, now, *, complete=True, body_limit=16000, reading=False):
     letter = email.message_from_bytes(raw, policy=email.policy.default)
     part = letter.get_body(preferencelist=("plain", "html"))
@@ -75,9 +86,6 @@ def envelope(raw, uid, now, *, complete=True, body_limit=16000, reading=False):
     sender = str(letter.get("From", ""))
     name, address = parseaddr(sender)
     _, reply = parseaddr(str(letter.get("Reply-To") or sender))
-    mid = str(letter.get("Message-ID", "")).strip().strip("<>")
-    if not mid or any(c.isspace() or c in "<>" for c in mid):
-        mid = None
     meta = {"hasHTML": letter.get_body(preferencelist=("html",)) is not None}
     if reading and meta["hasHTML"]:
         from .mail_reading import blocks
@@ -134,7 +142,7 @@ def envelope(raw, uid, now, *, complete=True, body_limit=16000, reading=False):
             "name": name,
             "address": address,
             "recipient": reply,
-            "messageID": mid,
+            "messageID": message_id(letter),
             "plain": bool(part) and not html,
             "complete": bool(
                 complete

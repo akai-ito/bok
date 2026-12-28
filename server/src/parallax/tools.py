@@ -5,7 +5,7 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -45,7 +45,7 @@ class Args(BaseModel):
 
 class Search(Args):
     query: str = Field(default="", max_length=500)
-    source: Source = "all"
+    source: Source | Annotated[list[Source], Field(min_length=1, max_length=9)] = "all"
     provider: Provider | None = None
     folder: str | None = None
     start: str | None = None
@@ -115,7 +115,7 @@ class Contact(Args):
 SPECS = {
     "search_sources": (
         Search,
-        "Search all sources in parallel including live mail (sent and received), calendar, contacts, synced WhatsApp and Telegram, notebook memory, past Bok chats, saves and discoveries. Narrow with source if needed. Use simple literal text or empty query. Optional YYYY-MM-DD start inclusive, end exclusive. Memory dates are edits. Default calendar window -90 to +366 days. Use returned ids and check errors and sync freshness. For another page use exactly next_offset. Stop at null. Messaging matches text, chat, sender, quote and media type. Try image for photos. History can be partial.",
+        "Search all sources in parallel including live mail (sent and received), calendar, contacts, synced WhatsApp and Telegram, notebook memory, past Bok chats, saves and discoveries. Narrow with source, a single name or list (e.g. [\"memory\",\"calendar\"] in one call). Do not mix all with named sources. Use simple literal text or empty query. Optional YYYY-MM-DD start inclusive, end exclusive. Memory dates are edits. Default calendar window -90 to +366 days. Use returned ids and check errors and sync freshness. For another page use exactly next_offset. Stop at null. Messaging matches text, chat, sender, quote and media type. Try image for photos. History can be partial.",
     ),
     "open_item": (
         Open,
@@ -132,7 +132,7 @@ SPECS = {
     ),
     "calendar_event": (
         Calendar,
-        "Edit live iCloud. Primary for user commitments, assistant for context. Use ISO times with offset or all-day dates, end exclusive. Infer duration from context. Use id for edits and scope for recurring. Cancel keeps a visible free event. Restore reinstates it. Delete removes it.",
+        "Edit live iCloud. Primary for user commitments, assistant for context. For a quiet informational date, check for an existing entry, use role=assistant and free=true, without a reminder. Use ISO times with offset or all-day dates, end exclusive. Infer duration from context. Use id for edits and scope for recurring. Cancel keeps a visible free event. Restore reinstates it. Delete removes it.",
     ),
     "contact_card": (
         Contact,
@@ -149,7 +149,8 @@ def catalog():
             if "$ref" in data:
                 return compact(defs[data["$ref"].split("/")[-1]])
             if "anyOf" in data:
-                return compact(next(t for t in data["anyOf"] if t["type"] != "null"))
+                choices = [compact(t) for t in data["anyOf"] if t["type"] != "null"]
+                return choices[0] if len(choices) == 1 else {"anyOf": choices}
             return {
                 k: compact(v)
                 for k, v in data.items()
@@ -497,9 +498,12 @@ def search(
     limit=10,
     offset=0,
 ):
-    sources = set(get_args(Source)) - {"all"} if source == "all" else {source}
+    selected = set(source) if isinstance(source, list) else {source}
+    if "all" in selected and len(selected) > 1:
+        raise MailError("Choose all or individual sources.")
+    sources = set(get_args(Source)) - {"all"} if selected == {"all"} else selected
     if provider or folder:
-        if "mail" not in sources:
+        if selected not in ({"all"}, {"mail"}):
             raise MailError("Provider and folder are for mail only.")
         sources = {"mail"}
 
@@ -599,7 +603,7 @@ def library_sources(home, kind, query):
     return sources
 
 
-def source_rows(home, db, query, kind, count, source, cancelled):
+def source_rows(home, db, query, kind, count, source, cancelled, preview=None):
     if source == "Notebook":
         return list(notebook(home, query))
     if source == "Bok":
@@ -607,7 +611,16 @@ def source_rows(home, db, query, kind, count, source, cancelled):
     if source in mailbox.HOSTS:
         return list(
             tools_mail.scan(
-                home, source, query, None, None, None, count, recent=not query, cancelled=cancelled
+                home,
+                source,
+                query,
+                None,
+                None,
+                None,
+                count,
+                recent=not query,
+                cancelled=cancelled,
+                preview=preview,
             )
         )
     cfg = mailbox.account(home, "icloud")
@@ -621,41 +634,44 @@ def source_rows(home, db, query, kind, count, source, cancelled):
 
 
 async def search_pages(home, db, query, kind, limit, offset):
-    """Publish the merged top page again as each provider finishes."""
+    """Replace provisional mail hits with the same live scan's complete result."""
     pending = library_sources(home, kind, query)
     cancelled = threading.Event()
+    updates = asyncio.Queue()
+    loop = asyncio.get_running_loop()
 
     async def run(source):
+        def preview(items):
+            if not cancelled.is_set():
+                loop.call_soon_threadsafe(updates.put_nowait, (source, items, False, None))
+
         try:
             rows = await asyncio.to_thread(
-                source_rows, home, db, query, kind, limit + offset, source, cancelled
+                source_rows, home, db, query, kind, limit + offset, source, cancelled, preview
             )
-            return source, rows, None
+            updates.put_nowait((source, rows, True, None))
         except Exception as exc:  # noqa: BLE001 - isolate and redact remote failures
-            return (
-                source,
-                [],
-                source
-                + " · "
-                + (
-                    str(exc)
-                    if isinstance(exc, MailError)
-                    else "Search failed. Check the connection."
-                ),
+            reason = (
+                str(exc) if isinstance(exc, MailError) else "Search failed. Check the connection."
             )
+            updates.put_nowait((source, [], True, source + " · " + reason))
 
     jobs = [asyncio.create_task(run(s)) for s in pending]
-    rows = []
+    grouped = {}
     errors = []
     try:
         if not jobs:
             yield {"items": [], "pending": [], "errors": []}
-        for future in asyncio.as_completed(jobs):
-            source, items, error = await future
-            pending.remove(source)
-            rows.extend(items)
+        while pending:
+            source, items, finished, error = await updates.get()
+            if source not in pending:
+                continue
+            if finished:
+                pending.remove(source)
             if error:
                 errors.append(error)
+            grouped[source] = items
+            rows = [row for group in grouped.values() for row in group]
             results = page(rows, limit, offset, query)
             await asyncio.to_thread(remember, db, results)
             yield {"items": results, "pending": list(pending), "errors": list(errors)}
@@ -668,11 +684,17 @@ async def search_pages(home, db, query, kind, limit, offset):
 
 def library_search(home, db, query, kind, limit, offset):
     rows = []
-    for source in library_sources(home, kind, query):
-        try:
-            rows.extend(source_rows(home, db, query, kind, limit + offset, source, None))
-        except Exception:  # noqa: BLE001 - private transport diagnostics
-            raise MailError(source + " · Search failed. Check the connection.") from None
+    sources = library_sources(home, kind, query)
+    with ThreadPoolExecutor(max_workers=max(1, len(sources))) as pool:
+        jobs = {
+            source: pool.submit(source_rows, home, db, query, kind, limit + offset, source, None)
+            for source in sources
+        }
+        for source, job in jobs.items():
+            try:
+                rows.extend(job.result())
+            except Exception:  # noqa: BLE001 - private transport diagnostics
+                raise MailError(source + " · Search failed. Check the connection.") from None
     results = page(rows, limit, offset, query)
     remember(db, results)
     return results
