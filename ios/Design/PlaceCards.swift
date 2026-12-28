@@ -81,26 +81,40 @@ import SwiftUI
       return nil
     }
 
-    let matches = await find(request, venue: venue, pin: pin)
+    let results = await find(request)
+    let matches = matching(results, venue: venue, pin: pin)
     if matches.count == 1 { return matches.first }
-    guard matches.isEmpty, let query = venue?.localityQuery, !Task.isCancelled else { return nil }
-    request.naturalLanguageQuery = query
-    let nearby = await find(request, venue: venue, pin: pin)
+    guard matches.isEmpty, let venue, !Task.isCancelled else { return nil }
+    if let query = venue.localityQuery {
+      request.naturalLanguageQuery = query
+    } else if results.count == 1, let building = results.first, Self.candidate(building) != nil {
+      // A city-wide query can return the building. Look inside that area for
+      // the requested venue and still require the original name and locality.
+      request.naturalLanguageQuery = venue.name
+      request.region = MKCoordinateRegion(
+        center: building.location.coordinate, latitudinalMeters: 1400, longitudinalMeters: 1400)
+    } else {
+      return nil
+    }
+    let nearby = matching(await find(request), venue: venue, pin: nil)
     return nearby.count == 1 ? nearby.first : nil
   }
 
-  private func find(
-    _ request: MKLocalSearch.Request, venue: AnswerVenue?, pin: AnswerPlace?
-  ) async -> [MKMapItem] {
+  private func find(_ request: MKLocalSearch.Request) async -> [MKMapItem] {
     let search = MKLocalSearch(request: request)
     let deadline = Task {
       try await Task.sleep(for: .seconds(5))
       search.cancel()
     }
     defer { deadline.cancel() }
-    guard let response = try? await search.start() else { return [] }
+    return (try? await search.start().mapItems) ?? []
+  }
+
+  private func matching(
+    _ items: [MKMapItem], venue: AnswerVenue?, pin: AnswerPlace?
+  ) -> [MKMapItem] {
     var matches: [MKMapItem.Identifier: MKMapItem] = [:]
-    for item in response.mapItems {
+    for item in items {
       guard let id = item.identifier, let result = Self.candidate(item) else { continue }
       if let venue {
         guard venue.matchListing(result, site: item.url, linked: sites[venue.link] ?? []) != nil

@@ -56,3 +56,18 @@ func untrustedDestinationsStayOutOfGallery(_ input: String) throws {
     #expect(preview.image(in: Data(html.utf8), from: direct) == nil)
   }
 }
+
+@Test func productionPreviewRequiresAnExplicitTitleAndPublisherMatch() throws {
+  let place = try #require(URL(string: "https://maps.apple.com/?q=Playhouse%2C+York"))
+  let venue = try #require(URL(string: "https://playhouse.example.org/"))
+  let show = try #require(URL(string: "https://paperboats.example.org/tickets/"))
+  let links = [place, venue, show]
+  let preview = try #require(VenuePreview(links: links, allowLookup: true, workTitle: "Paper Boats"))
+  #expect(preview.page == show)
+  #expect(preview.name == "Paper Boats")
+  #expect(VenuePreview(links: links, allowLookup: true, workTitle: "Boats")?.page == venue)
+  #expect(VenuePreview(links: links, allowLookup: false, workTitle: "Paper Boats") == nil)
+  let html = "<meta property='og:image' content='/poster.jpg'>"
+  #expect(preview.image(in: Data(html.utf8), from: show)?.url.path == "/poster.jpg")
+  #expect(preview.image(in: Data(html.utf8), from: venue) == nil)
+}

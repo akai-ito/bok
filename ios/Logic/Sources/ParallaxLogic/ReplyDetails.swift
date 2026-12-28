@@ -131,7 +131,12 @@ public struct AnswerVenue: Hashable, Sendable {
   }
 
   public static func sameName(_ lhs: String, _ rhs: String) -> Bool {
-    words(lhs).joined() == words(rhs).joined()
+    func normalized(_ text: String) -> String {
+      let tokens = words(text)
+      if tokens.first == "the", tokens.count >= 3 { return tokens.dropFirst().joined() }
+      return tokens.joined()
+    }
+    return normalized(lhs) == normalized(rhs)
   }
 
   public typealias Candidate = (name: String, address: String, latitude: Double, longitude: Double)

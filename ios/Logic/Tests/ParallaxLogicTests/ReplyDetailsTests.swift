@@ -128,6 +128,15 @@ import Testing
   #expect(AnswerVenue(city)?.localityQuery == nil)
 }
 
+@Test func aLeadingArticleCanVaryOnMultiwordVenueNames() throws {
+  let link = try #require(URL(string: "https://maps.apple.com/?q=Oak+Hill+Theatre,+Bayton"))
+  let venue = try #require(AnswerVenue(link))
+  #expect(venue.match([("The Oak Hill Theatre", "32 West St, Bayton", 41, 0)]) != nil)
+  #expect(venue.match([("The Oak Hill Theatre", "32 West St, Westport", 41, 0)]) == nil)
+  #expect(venue.match([("The Oak Hill Theatre Shop", "32 West St, Bayton", 41, 0)]) == nil)
+  #expect(!AnswerVenue.sameName("The Rise", "Rise"))
+}
+
 @Test func sameBuildingRequiresMatchingNameAddressAndWebsite() throws {
   let first: AnswerVenue.Candidate = ("Camera Hall", "20 W Road, Bayton 12345", 41, 0)
   let second: AnswerVenue.Candidate = ("Camera Hall", "20 West Rd, Bayton  12345", 41.0001, 0)

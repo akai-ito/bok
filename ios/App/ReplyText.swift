@@ -200,7 +200,12 @@ private actor ReplyLayout {
     var line = block(style, parts.text)
     if !previewing, parts.items.isEmpty, case .item = style,
       completed.lazy.compactMap(\.preview).prefix(6).count < 6 {
-      line.preview = VenuePreview(links: parts.text.runs.compactMap(\.link), allowLookup: true)
+      let titles = parts.text.runs.compactMap { run -> String? in
+        guard run.link == nil, run.inlinePresentationIntent?.contains(.emphasized) == true else { return nil }
+        return String(parts.text[run.range].characters).trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+      line.preview = VenuePreview(links: parts.text.runs.compactMap(\.link), allowLookup: true,
+                                  workTitle: titles.count == 1 ? titles.first : nil)
     }
     completed.append(line)
     paragraph = false

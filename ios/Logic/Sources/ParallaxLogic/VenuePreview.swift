@@ -5,7 +5,7 @@ public struct VenuePreview: Sendable, Hashable {
   public let name: String
   public let page: URL
 
-  public init?(links: [URL], allowLookup: Bool) {
+  public init?(links: [URL], allowLookup: Bool, workTitle: String? = nil) {
     guard allowLookup else { return nil }
     let places = AnswerVenue.requests(in: links, allowLookup: true).map(\.name)
       + AnswerPlace.pins(in: links).map(\.name)
@@ -14,6 +14,17 @@ public struct VenuePreview: Sendable, Hashable {
       AnswerMedia.canEmbed($0) && $0.host?.lowercased() != "maps.apple.com"
         && $0.query == nil && $0.absoluteString.utf8.count <= 1024
         && !["pdf", "zip", "ics"].contains($0.pathExtension.lowercased())
+    }
+    // A theatre is the map pin, while the publisher may be the production.
+    // Only an explicit title with an exact domain label or path segment qualifies.
+    if let workTitle, (4...100).contains(Self.key(workTitle).count),
+      let publisher = sites.first(where: { site in
+        let labels = (site.host ?? "").split(separator: ".").dropLast().map(String.init)
+        return (labels + site.pathComponents).contains { Self.key($0) == Self.key(workTitle) }
+      }) {
+      self.name = workTitle
+      self.page = publisher
+      return
     }
     guard let page = sites.first(where: { Self.identifies(name, in: $0) }) ?? sites.first else {
       return nil
