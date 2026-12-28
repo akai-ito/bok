@@ -554,6 +554,63 @@ def test_outlook_estimated_size_does_not_destroy_a_complete_message(account, mon
         drafts.raw_message(box, 1)
 
 
+def test_repeat_history_skips_known_bodies_and_duplicate_labels(tmp_path, account, monkeypatch):
+    from parallax import learning, tools
+
+    _, box = account
+    db = Store(tmp_path)
+    # Identical mail under two labels. An item without a Message-ID is still
+    # identified by its own scoped UID on later passes.
+    known = letter()
+    known["Date"] = "Fri, 03 Jan 2020 10:02:00 +0000"
+    box.folders["INBOX"][1] = box.folders["Archive"][9] = known.as_bytes()
+    anonymous = letter()
+    anonymous["Date"] = "Fri, 03 Jan 2020 10:00:00 +0000"
+    del anonymous["Message-ID"]
+    box.folders["INBOX"][2] = anonymous.as_bytes()
+    initial = list(tools.mail_history(tmp_path, "gmail", None))
+    assert len(initial) == 2
+    with db.db() as c:
+        c.execute("CREATE TABLE learned(source TEXT,id TEXT, PRIMARY KEY(source,id))")
+        c.executemany("INSERT INTO learned VALUES('gmail',?)", [(r["id"],) for r in initial])
+
+    fetched = []
+    fetch = box.fetch
+
+    def record(ids, fields):
+        if "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]" in fields:
+            return {
+                i: {
+                    b"BODY[HEADER.FIELDS (MESSAGE-ID)]": box.folders[box.folder][i].split(
+                        b"\n\n", 1
+                    )[0],
+                    b"FLAGS": (),
+                }
+                for i in ids
+            }
+        fetched.extend((box.folder, i) for i in ids)
+        return fetch(ids, fields)
+
+    monkeypatch.setattr(box, "fetch", record)
+    assert not list(learning.batches(tmp_path, db, "gmail", None))
+    assert not fetched
+    fresh = letter()
+    fresh["Date"] = "Fri, 03 Jan 2020 10:01:00 +0000"
+    fresh.replace_header("Message-ID", "<second@example.org>")
+    box.folders["INBOX"][3] = fresh.as_bytes()
+    box.folders["Archive"][10] = fresh.as_bytes()
+    assert len(next(learning.batches(tmp_path, db, "gmail", None))) == 1
+    assert fetched == [("INBOX", 3)]
+    # A reused UID in a new folder generation is not the old message.
+    box.validity += 1
+    assert len(next(learning.batches(tmp_path, db, "gmail", None))) == 3
+    assert not box.writes and box.readonly
+
+    monkeypatch.setattr(box, "fetch", lambda *_: {})
+    with pytest.raises(mail.MissingMessage):
+        list(learning.batches(tmp_path, db, "gmail", None))
+
+
 def test_live_search_links_and_drafts_without_sending_or_mirroring(tmp_path, account):
     from parallax import tools
 

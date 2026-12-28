@@ -56,9 +56,9 @@ def cutoff(db, provider):
     return r[0] if r else stamp()
 
 
-def records(home, db, provider, days):
+def records(home, db, provider, days, *, learned=None):
     if provider in mailbox.HOSTS:
-        yield from tools.mail_history(home, provider, days)
+        yield from tools.mail_history(home, provider, days, learned=learned)
     elif provider == "calendar":
         yield from calendar(mailbox.account(home, "icloud"), days)
     elif provider == "contacts":
@@ -93,7 +93,7 @@ def batches(home, db, provider, days):
     batch = {}
     length = 0
     until = cutoff(db, provider)
-    for row in records(home, db, provider, days):
+    for row in records(home, db, provider, days, learned=seen):
         if provider in mailbox.HOSTS and row["date"] >= until:
             continue
         if row["id"] in seen:

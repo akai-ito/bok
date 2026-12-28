@@ -11,7 +11,7 @@ from threading import BoundedSemaphore, Event, Lock
 from . import mail_drafts as drafts
 from . import mailbox as imap
 from . import subscriptions, tools_files
-from .mail import envelope, identifier
+from .mail import envelope, envelope_id, identifier, message_id, parse_message
 from .mailbox import MailError
 
 
@@ -214,7 +214,28 @@ def scan(
         yield from merged(plan)
 
 
-def mail_history(home, provider, days):
+def pending_history(client, cfg, name, validity, ids, learned, seen):
+    # The same letter can have different UIDs under multiple labels. Remember
+    # its Message-ID even when we can skip downloading its body on this pass.
+    headers = client.fetch(ids, ["FLAGS", "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]"])
+    pending = []
+    for uid in ids:
+        if uid not in headers:
+            raise imap.MissingMessage("A message changed during history retrieval.")
+        fields = headers[uid]
+        if b"\\draft" in {flag.lower() for flag in fields[b"FLAGS"]}:
+            continue
+        raw = fields[b"BODY[HEADER.FIELDS (MESSAGE-ID)]"]
+        mid = message_id(parse_message(raw)[0])
+        if envelope_id(imap.scoped_uid(cfg, name, validity, uid)) in learned:
+            if mid:
+                seen.add(mid)
+        elif not mid or mid not in seen:
+            pending.append(uid)
+    return pending
+
+
+def mail_history(home, provider, days, *, learned=None):
     """Close IMAP before yielding to potentially long-running learning turns."""
     cfg = imap.account(home, provider)
     since = datetime.now(UTC).date() - timedelta(days=days) if days is not None else None
@@ -231,13 +252,16 @@ def mail_history(home, provider, days):
             with imap.session(home, current_cfg) as client:
                 if client.select_folder(name, readonly=True)[b"UIDVALIDITY"] != validity:
                     raise MailError("The mailbox changed during learning.")
+                batch = ids[offset : offset + 500]
+                if learned:
+                    batch = pending_history(client, cfg, name, validity, batch, learned, seen)
                 for row in rows(
                     client,
                     cfg,
                     seen,
                     name,
                     validity,
-                    ids[offset : offset + 500],
+                    batch,
                     sent,
                     drafts_folder,
                 ):

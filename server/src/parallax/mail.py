@@ -77,6 +77,10 @@ def parse_message(raw):
     return letter, broken
 
 
+def envelope_id(uid):
+    return identifier("mail", uid)
+
+
 def envelope(raw, uid, now, *, complete=True, body_limit=16000, reading=False):
     letter, broken = parse_message(raw)
     complete = complete and not broken
@@ -106,7 +110,7 @@ def envelope(raw, uid, now, *, complete=True, body_limit=16000, reading=False):
 
         meta["mailBlocks"] = blocks(letter)
     return {
-        "id": identifier("mail", uid),
+        "id": envelope_id(uid),
         "kind": "mail",
         "title": str(letter.get("Subject") or "No subject")[:300],
         "body": sender + "\n\n" + body.strip()[:body_limit],

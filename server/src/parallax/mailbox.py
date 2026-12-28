@@ -139,6 +139,10 @@ def flags_of(flags):
     return {"seen": b"\\seen" in names, "flagged": b"\\flagged" in names}
 
 
+def scoped_uid(cfg, folder, validity, uid):
+    return identifier(cfg["key"], folder, validity, uid)
+
+
 def fetch_rows(client, cfg, folder, validity, uids, *, sent=False, preview=PREVIEW):
     if not uids:
         return []
@@ -161,7 +165,7 @@ def fetch_rows(client, cfg, folder, validity, uids, *, sent=False, preview=PREVI
         )
         row = envelope(
             raw,
-            identifier(cfg["key"], folder, validity, uid),
+            scoped_uid(cfg, folder, validity, uid),
             fields.get(b"INTERNALDATE") or datetime.now(UTC),
             complete=complete,
         )
