@@ -18,6 +18,12 @@ def directory(db, source, *, unread_only=False):
         unread = chat_unread.current(conn)
         if unread_only and not unread:
             return
+        hidden = {
+            key.removeprefix(chat_unread.HIDDEN_TELEGRAM)
+            for (key,) in conn.execute(
+                "SELECT key FROM preferences WHERE key GLOB ?", (chat_unread.HIDDEN_TELEGRAM + "*",)
+            )
+        }
         latest = [
             db.unpack(row)
             for row in conn.execute(
@@ -36,6 +42,8 @@ def directory(db, source, *, unread_only=False):
             )
         ]
 
+    # Exclude archived deleted accounts before pairing direct chats across services.
+    latest = [item for item in latest if item["meta"]["chat"] not in hidden]
     by_number = defaultdict(list)
     for item in latest:
         meta = item["meta"]

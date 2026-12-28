@@ -67,6 +67,9 @@ boundary independently checks every selected record and its provenance.
 Directory rows include `selfChat` and optional `unread`. A positive value counts messages, zero
 means explicitly marked unread, and absence supplies no positive evidence. WhatsApp snapshots
 can be incomplete. Reading a conversation here sends no read acknowledgement.
+An archived private Telegram chat with a deleted account is excluded from the directory
+and unread count. Unarchiving restores it. Its messages remain searchable until the provider
+reports a message deletion. Channel deletions are scoped to that channel.
 `GET /v1/conversations/{key}/senders` returns observed `people` with an ID and optional name or
 phone, and a separate list of unverified `names`. It makes no claim about current membership.
 
@@ -96,9 +99,15 @@ original selection key. Untagged entries remain available under All.
 `meta.discovery` contains `origins` (incoming record IDs), `references` (title and URL),
 `images` (title, URL and source page) and `followUps` (editable questions). Discoveries
 can link to several messages without editing any of them. Routine repeats reuse an entry.
+For a new mention that suggests change, a dated, sourced development can return a read
+article to Unread. Later stays Later. Hidden stays out of the feed. The original article
+remains intact. Optional `meta.updates` lists newest first with `date`, `title`, `body`,
+`link` and additional `sources`. For you sorts by `meta.priority` (2 for current plans,
+1 for general interest, 0 for passing mentions), breaking ties by recency. Images must
+come from observed sources or the credited publisher page.
 The iPhone opens on Unread. `meta.reading` defaults to unread. Opening a card alone leaves
 its status untouched. Hidden findings remain retrievable and can return to Unread. Saving
-preserves a copy independently. Dismissed findings stay hidden. Automatic findings never trigger alerts or featured placement.
+preserves a copy with subsequent updates. Dismissed findings stay hidden. Automatic findings never trigger alerts or featured placement.
 On iPhone, **Remind me** in a discovery schedules one local notification only after Schedule
 is tapped. The device stores the record ID and chosen time. Tapping the notification reopens
 the record. Rescheduling replaces it, and dismissal cancels it. No calendar entry is created.

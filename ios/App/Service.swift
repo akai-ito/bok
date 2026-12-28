@@ -36,11 +36,18 @@ struct StoredTurn: Decodable, Sendable {
   let date: String?
   let result: Event
 }
+struct DiscoveryUpdate: Decodable, Sendable {
+  let date, title, body, link: String
+  let sources: [WebLink]
+}
+
 struct Item: Decodable, Identifiable, Sendable {
   struct Meta: Decodable, Sendable {
     struct Field: Decodable, Sendable { let field, value: String }
     var fields: [Field]?
     var discovery: DiscoveryDetails?
+    var updates: [DiscoveryUpdate]?
+    var priority: Int?
     var mailBlocks: [MailBlock]?
     var hasHTML: Bool?
     var to, cc: [String]?

@@ -4,12 +4,12 @@ import asyncio
 import json
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
-from . import discoveries, memory, setup
+from . import discoveries, discovery_art, memory, setup
 from .engine import INSTRUCTIONS, ModelError
 from .mail import identifier
 from .store import stamp
@@ -37,6 +37,7 @@ class Topic(BaseModel):
     public: Literal[True]
     why: str = Field(min_length=5, max_length=240)
     changed: bool = False
+    priority: Literal[0, 1, 2] = 1
 
 
 class Reference(BaseModel):
@@ -91,7 +92,12 @@ def private_context(home, db, items):
         if score or path.parts[0] in ("projects", "topics"):
             snippets.append((score, text[:550]))
     recent = [
-        {"subject": r["meta"]["topic"], "state": r["meta"]["state"], "date": r["date"]}
+        {
+            "subject": r["meta"]["topic"],
+            "category": topic_category(r),
+            "state": r["meta"].get("reading", r["meta"]["state"]),
+            "date": r["date"],
+        }
         for r in db.search("", "discovery", 50, 0, include_hidden=True)
         if r["meta"].get("discovery")
     ]
@@ -117,12 +123,16 @@ An incidental reference or someone else's interest is enough. Split multiple dis
 public subjects such as books, destinations, films or venues. Ignore vague personal
 plans and generic promotions. Check current project relevance for newsletters, workshops
 and opportunities. Skip dismissed topics, explicit pauses and repeated publicity with
-no engagement. For a repeated event mark changed only for a meaningful new development
-such as a changed venue, programme or availability. Do not assume attendance or taste.
+no engagement. For an existing subject reuse its exact category. Return repeated mentions
+to connect their source. Mark changed only if the person points to a new development,
+such as a release, materially changed capabilities, programme or availability. A name,
+definition request, general praise or forwarded publicity is not a change. Do not assume
+attendance or taste. Set priority to 2 for a clear link to a current decision or active
+project, 1 for a useful topic, 0 for an incidental reference. No guesswork about importance.
 Return only a JSON array, [] for nothing, up to six subjects. Each object contains:
 item (incoming number), subject (short exact public name from that item), public (true),
 category (company, book, essay, travel, event, festival, restaurant, activity, venue, film,
-technology, workshop or service), changed (boolean), why (one short plain sentence
+technology, workshop or service), changed (boolean), priority (0, 1 or 2), why (one short plain sentence
 explaining the connection, grounded in the exchange or active project, no speculation).
 """
 
@@ -175,15 +185,69 @@ For restaurants show dishes, hours, attributed ratings and the original menu. Fo
 give practical transit times, local costs, cafés and highlights, seasonal weather and real
 sale windows with dates where relevant. For tools or activities explain how they work,
 limitations, availability and cost. Give facts and trade-offs without prescribing taste.
-Include representative direct HTTPS images from checked source pages when available.
-Open each image URL to verify that it is an image and the page that credits it. Never
-guess URLs, availability, dates, or image captions. If no suitable image return images [].
+Treat the lead image as part of the research. Actively look for a specific, compelling
+image before finishing. Check the primary page, then relevant official press, gallery,
+product, publisher or museum pages. For a book prefer the edition cover, for a film or
+festival its poster or a still, for food a signature dish, for travel a recognisable
+place, and for software a clear product image or official mark. Avoid generic stock,
+site-wide banners, tracking images and unrelated thumbnails. Open the direct HTTPS
+image as well as its exact source page so both appear in web activity. Put the best
+one first. Supply its credit and include any extra source page in references. Never
+invent a URL. Only use an empty image list after checking for relevant artwork.
 Return ONLY JSON. No Markdown links or images in prose. Required keys:
 title (4–72 characters), hook (8–115, concrete summary), body (40–2400, readable Markdown),
 publisher (2–80), url (primary HTTPS page you opened), references (0–6 other checked
 pages with title and url), images (0–4 objects with title including credit, url for the
 image and source for its page), followUps (1–3 short questions ready to ask in chat).
 """
+
+
+UPDATE = """
+Use web search to check for a material, publicly confirmed development about this exact
+subject AFTER the supplied date. Look for a specific feature, release, rule, substantial
+availability change or new announcement. Open a dated primary source. A new mention, an
+updated page timestamp, speculative report, recap or rewording is not news. Do not repeat
+background. Return NONE if uncertain, ambiguous or nothing has changed. Otherwise return
+one JSON object only with date (YYYY-MM-DD of the announcement), title (4–90 characters),
+body (30–900 characters describing what changed and the practical difference), url (HTTPS
+primary evidence page actually opened), and references (up to 3 other pages with title
+and url). No embedded links or images. Use facts only. Do not look up private people.
+"""
+
+
+class Development(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    date: date
+    title: str = Field(min_length=4, max_length=90)
+    body: str = Field(min_length=30, max_length=900)
+    url: HttpUrl
+    references: list[Reference] = Field(default_factory=list, max_length=3)
+
+
+def development(text, links, since):
+    if text in ("NONE", "null"):
+        return None
+    item = Development.model_validate_json(text)
+    if not since < item.date <= datetime.now(UTC).date():
+        return None
+    observed = {checked_link(link.get("url")) for link in links if isinstance(link, dict)}
+    if str(item.url) not in observed or re.search(
+        r"(?i)https?://|\]\(|<img\b", item.title + item.body
+    ):
+        raise ValueError("Unverified update.")
+    seen = {str(item.url)}
+    sources = []
+    for ref in item.references:
+        if str(ref.url) in observed - seen:
+            sources.append(ref.model_dump(mode="json"))
+            seen.add(str(ref.url))
+    return {
+        "date": item.date.isoformat(),
+        "title": item.title,
+        "body": item.body,
+        "link": str(item.url),
+        "sources": sources,
+    }
 
 
 def checked_link(url):
@@ -236,7 +300,7 @@ def enabled(home):
     return cfg["complete"] and cfg["background"]
 
 
-def attach(db, key, origins, row):
+def attach(db, key, origins, row, *, update=None):
     # Owner actions can arrive during research. A dismissal must always win.
     with db.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -246,13 +310,11 @@ def attach(db, key, origins, row):
         prior = json.loads(current[0]) if current else {}
         if prior.get("state") == "dismissed" or (not current and not row):
             return
-        meta = row["meta"] if row else prior
-        meta["state"] = prior.get("state", "new")
-        if "reading" in prior:
-            meta["reading"] = prior["reading"]
-        old = prior.get("discovery", {}).get("origins", [])
+        # A second worker finishing the first article must not overwrite the original.
+        meta = prior if current else row["meta"]
+        old = meta["discovery"].get("origins", [])
         meta["discovery"]["origins"] = list(dict.fromkeys([*old, *origins]))
-        if row:
+        if not current:
             conn.execute(
                 "INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,?,?)",
                 (
@@ -265,8 +327,26 @@ def attach(db, key, origins, row):
                     json.dumps(meta),
                 ),
             )
-        else:
-            conn.execute("UPDATE records SET meta=? WHERE id=?", (json.dumps(meta), key))
+            return
+        # Serialize the duplicate check with reader actions and other workers.
+        updates = meta.get("updates", [])
+        fresh = (
+            update
+            and meta.get("reading") != "hidden"
+            and any(ref not in old for ref in origins)
+            and (not updates or updates[0]["date"] < update["date"])
+            and all(words(update["body"]) != words(entry["body"]) for entry in updates)
+        )
+        if fresh:
+            meta["updates"] = [update, *updates]
+            if meta.get("reading") == "read":
+                meta["reading"] = "unread"
+        conn.execute(
+            "UPDATE records SET meta=?,date=coalesce(?,date) WHERE id=?",
+            (json.dumps(meta), stamp() if fresh else None, key),
+        )
+        # Saved articles should still open the same story, including its current status.
+        discoveries.refresh_saved(conn, key, meta)
 
 
 def current(db, item):
@@ -318,7 +398,10 @@ async def consider(home, db, state, runner):
     grouped = {}
     for topic in topics:
         key = topic_key(topic.category, topic.subject)
-        grouped.setdefault(key, (topic, []))[1].append(incoming[topic.item - 1]["id"])
+        chosen, refs = grouped.setdefault(key, (topic, []))
+        refs.append(incoming[topic.item - 1]["id"])
+        if topic.changed and not chosen.changed:
+            grouped[key] = topic, refs
     for key, (topic, origins) in grouped.items():
         if not enabled(home):
             return
@@ -328,29 +411,51 @@ async def consider(home, db, state, runner):
         old = db.get(key)
         if old and old["meta"]["state"] == "dismissed":
             continue
-        row = None
-        if not old or topic.changed:
+        row = update = None
+        should_check = (
+            old
+            and topic.changed
+            and old["meta"].get("reading") != "hidden"
+            and any(ref not in old["meta"]["discovery"]["origins"] for ref in origins)
+        )
+        if not old or should_check:
             public = {
                 "date": datetime.now(UTC).date().isoformat(),
                 "category": topic.category,
                 "subject": topic.subject,
             }
             try:
-                row = await discoveries.generate(
-                    db,
-                    topic.subject,
-                    INSTRUCTIONS + PUBLIC + json.dumps(public, ensure_ascii=False),
-                    runner,
-                    evidence,
-                )
+                if old:
+                    since = datetime.fromisoformat(old["date"]).date()
+                    public["after"] = since.isoformat()
+                    update = await discoveries.generate(
+                        db,
+                        topic.subject,
+                        INSTRUCTIONS + UPDATE + json.dumps(public),
+                        runner,
+                        lambda text, links, since=since: development(text, links, since),
+                    )
+                else:
+                    row = await discoveries.generate(
+                        db,
+                        topic.subject,
+                        INSTRUCTIONS + PUBLIC + json.dumps(public, ensure_ascii=False),
+                        runner,
+                        evidence,
+                    )
+                    if not row:
+                        continue
+                    row["meta"].update(topic=topic.subject, why=topic.why, priority=topic.priority)
+                    if not row["meta"]["discovery"]["images"] and enabled(home):
+                        picture = await discovery_art.publisher_art(row, topic.category)
+                        if picture:
+                            row["meta"]["discovery"]["images"] = [picture]
             except (ModelError, TimeoutError, OSError) as exc:
                 logging.getLogger(__name__).info(
                     "Discovery research incomplete (%s)", type(exc).__name__
                 )
-                continue
-            if not row:
-                continue
-            row["meta"].update(topic=topic.subject, why=topic.why)
+                if not old:
+                    continue
         origins = [ref for ref in origins if current(db, selected[ref])]
         if origins and enabled(home):
-            attach(db, key, origins, row)
+            attach(db, key, origins, row, update=update)

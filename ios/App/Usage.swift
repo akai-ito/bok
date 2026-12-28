@@ -11,7 +11,7 @@ struct Usage: Decodable, Identifiable, Sendable {
     switch engine {
     case "decider": Ink.Data.decider
     case "studio": Ink.Data.studio
-    case "web": Ink.Data.web
+    case "web", "research": Ink.Data.web
     default: Ink.Data.hosted
     }
   }
@@ -54,10 +54,21 @@ struct UsagePage: View {
             VStack(alignment: .leading, spacing: 14) {
               HStack {
                 Circle().fill(r.color).frame(width: 8, height: 8)
-                Text(r.engine == "web" ? "Codex with web search" : r.engine.capitalized).font(
+                Text(r.engine == "web" ? "With web search" : r.engine.capitalized).font(
                   TypeStyle.headline)
                 Spacer()
                 Text("\(r.calls.formatted()) calls").foregroundStyle(.secondary)
+              }
+              if r.engine == "research" {
+                VStack(alignment: .leading, spacing: 4) {
+                  Text("Codex web research for Discoveries")
+                  if let current = model.catalogue?.defaults["discovery"] {
+                    Text("Current model · " + (model.catalogue?.lookup(current)?.name ?? current))
+                  }
+                }.font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+              } else if r.engine == "studio" {
+                Text("Includes private topic selection and categorisation on Mac Studio.")
+                  .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
               }
               Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 12) {
                 GridRow {

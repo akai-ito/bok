@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -232,3 +233,81 @@ def test_read_later_and_hidden_can_be_reversed_independently_from_save(db, tmp_p
             if action != "later":
                 assert updated["state"] == "saved"
             assert updated["discovery"]["origins"] == ["one", "two"]
+
+
+class Changes(Research):
+    def __init__(self, *picks):
+        super().__init__(*picks)
+        self.news = {
+            "date": datetime.now(UTC).date().isoformat(),
+            "title": "A new edition",
+            "body": "A new edition of the illustrated book adds a chapter about printmaking.",
+            "url": BASE + "wheel",
+            "references": entry()["references"],
+        }
+
+    async def __call__(self, mode, query, prompt, **opts):
+        if mode == "studio":
+            async for result in super().__call__(mode, query, prompt, **opts):
+                yield result
+            return
+        assert opts["search"] and "AFTER" in prompt
+        assert "Private" not in prompt and "private local reason" not in prompt
+        self.web.append(query)
+        yield {"type": "tool", "label": "Web search", "state": "finished", "links": self.links}
+        yield {"type": "delta", "text": json.dumps(self.news) if self.news else "NONE"}
+
+
+@pytest.mark.parametrize(
+    "status,after", [("read", "unread"), ("later", "later"), ("hidden", "hidden")]
+)
+async def test_dated_change_keeps_original_and_respects_reader(db, tmp_path, status, after):
+    await consider(tmp_path, db, exchange(db), Research(topic(priority=2)))
+    first = discoveries.shelf(db)["items"][0]
+    key = first["id"]
+    assert first["meta"]["priority"] == 2
+    with db.db() as conn:
+        conn.execute("UPDATE records SET date='2023-01-01T12:00:00+00:00' WHERE id=?", (key,))
+    discoveries.respond(db, key, status)
+    discoveries.respond(db, key, "saved")
+    runner = Changes(topic(changed=True))
+    item = exchange(db, "later")
+    await consider(tmp_path, db, item, runner)
+    await consider(tmp_path, db, item, runner)
+    result = db.get(key)
+    m = result["meta"]
+    assert result["body"] == first["body"]
+    assert m["reading"] == after and m["state"] == "saved"
+    assert m["discovery"]["origins"] == ["one", "later"]
+    saved = db.search("", "saved", 1, 0)[0]["meta"]
+    assert saved["reading"] == after and saved.get("updates") == m.get("updates")
+    if status == "hidden":
+        assert not runner.web and "updates" not in m
+    else:
+        assert runner.web == [SUBJECT]
+        assert len(m["updates"]) == 1
+        assert m["updates"][0]["sources"] == runner.news["references"][:1]
+        assert m["updates"][0]["link"] == runner.news["url"]
+
+
+@pytest.mark.parametrize("case", ["old", "future", "unsupported", "uncertain"])
+async def test_failed_change_cannot_resurface_or_replace_article(db, tmp_path, case):
+    await consider(tmp_path, db, exchange(db), Research(topic()))
+    key = discoveries.shelf(db)["items"][0]["id"]
+    assert discoveries.respond(db, key, "read")
+    with db.db() as conn:
+        conn.execute("UPDATE records SET date='2023-01-01T12:00:00+00:00' WHERE id=?", (key,))
+    runner = Changes(topic(changed=True))
+    if case == "old":
+        runner.news["date"] = "2022-01-01"
+    if case == "future":
+        runner.news["date"] = "2999-01-01"
+    if case == "unsupported":
+        runner.links = []
+    if case == "uncertain":
+        runner.news = None
+    await consider(tmp_path, db, exchange(db, "again"), runner)
+    result = db.get(key)
+    assert result["date"].startswith("2023-01-01") and result["body"] == entry()["body"]
+    assert result["meta"]["reading"] == "read" and "updates" not in result["meta"]
+    assert result["meta"]["discovery"]["origins"] == ["one", "again"]

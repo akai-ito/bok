@@ -201,7 +201,7 @@ def telegram_row(msg, channel, title, routing=None):
     return row
 
 
-async def import_dialog(db, client, dialog, cutoff, choice, linked):
+async def import_dialog(db, client, dialog, cutoff, choice, linked, deletions=None):
     # After a complete scan, read only newer history on reconnect. Live updates win races.
     key = "telegram.history." + identifier(dialog.id)
     routing = telegram_chat(dialog.entity)
@@ -242,6 +242,14 @@ async def import_dialog(db, client, dialog, cutoff, choice, linked):
     rows = []
     count = 0
     newest = last
+
+    def flush():
+        # A deletion can arrive between pages of an in-progress history scan.
+        kept = [row for mid, row in rows if not deletions or not deletions.deleted(dialog.id, mid)]
+        if kept:
+            db.put(kept, insert_only=True)
+        rows.clear()
+
     async for msg in client.iter_messages(dialog.entity, limit=None, min_id=last):
         if msg.date and msg.date < cutoff:
             break
@@ -255,14 +263,14 @@ async def import_dialog(db, client, dialog, cutoff, choice, linked):
                 # Replayed history must not replace a newer edit or enqueue a
                 # second job when the title or attachment preview has changed.
                 if not db.get(row["id"]):
-                    await telegram_live(db, msg, row, catchup=True)
+                    await telegram_live(
+                        db, msg, row, catchup=True, deletions=deletions, peer=dialog.id
+                    )
                 continue
-            rows.append(row)
+            rows.append((msg.id, row))
             if len(rows) >= 200:
-                db.put(rows, insert_only=True)
-                rows = []
-    if rows:
-        db.put(rows, insert_only=True)
+                flush()
+    flush()
     with db.db() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO preferences VALUES(?,?)", (key, json.dumps([choice, newest]))
@@ -415,7 +423,7 @@ async def telegram_images(db, client, dialogs, linked, choice):
             log.info("Telegram image retrieval incomplete (%s)", type(error).__name__)
 
 
-async def telegram_live(db, msg, row, *, catchup=False):
+async def telegram_live(db, msg, row, *, catchup=False, deletions=None, peer=None):
     from telethon import errors, utils
 
     meta = row["meta"]
@@ -440,6 +448,10 @@ async def telegram_live(db, msg, row, *, catchup=False):
         except (errors.RPCError, OSError, ValueError):
             meta["quote_unavailable"] = True
     await download(db.path.parent, row, lambda: msg.download_media(file=bytes))
+    if deletions and deletions.deleted(peer, msg.id):
+        if path := meta.get("media", {}).get("path"):
+            tools_files.remove_export(db.path.parent, path)
+        return
     store_message(db, row, catchup=catchup)
 
 
@@ -461,9 +473,10 @@ async def monitor_connection(db, service, tasks, connected, seconds=None):
 
 
 async def read_telegram(db, watch=False):
-    from telethon import errors, events, utils
+    from telethon import errors, events, types, utils
 
     from .pair import telegram
+    from .telegram_deletions import TelegramDeletions
 
     home = db.path.parent
     client = telegram()
@@ -473,6 +486,7 @@ async def read_telegram(db, watch=False):
     choice = setup.load(home)["history"]
     dialogs = {}
     unread = chat_unread.TelegramUnread(db)
+    deletions = TelegramDeletions(db, dialogs, unread)
 
     async def peers():
         return dialogs
@@ -486,37 +500,37 @@ async def read_telegram(db, watch=False):
         msg = event.message
         if expires(msg) or event.chat_id is None:
             return
-        chat = await event.get_chat()
-        dialogs[identifier("Telegram", event.chat_id)] = event.chat_id
-        row = telegram_row(msg, event.chat_id, utils.get_display_name(chat), telegram_chat(chat))
-        if not row:
-            return
-        if linked and msg.date < linked:
-            if msg.date >= history_cutoff(choice):
-                db.put([row], insert_only=True)
-            return
-        await telegram_live(db, msg, row)
-        count += 1
-        if ready:
-            db.status("Telegram", count, "Receiving")
+        peer = event.chat_id
+        dialogs[identifier("Telegram", peer)] = peer
+        with deletions.delivery(peer, msg.id):
+            chat = await event.get_chat()
+            if deletions.deleted(peer, msg.id):
+                return
+            row = telegram_row(msg, peer, utils.get_display_name(chat), telegram_chat(chat))
+            if not row:
+                return
+            if linked and msg.date < linked:
+                if msg.date >= history_cutoff(choice):
+                    db.put([row], insert_only=True)
+                return
+            await telegram_live(db, msg, row, deletions=deletions, peer=peer)
+            count += 1
+            if ready:
+                db.status("Telegram", count, "Receiving")
 
     async def deleted(event):
-        unread.changed(event.chat_id)
-        if event.chat_id is not None:
-            with db.db() as conn:
-                for mid in event.deleted_ids:
-                    key = identifier("Telegram", event.chat_id, mid)
-                    removed = conn.execute(
-                        """DELETE FROM records WHERE kind='message' AND source='Telegram'
-                                         AND id=? RETURNING json_extract(meta,'$.media.path')""",
-                        (key,),
-                    ).fetchone()
-                    if removed and removed[0]:
-                        tools_files.remove_export(home, removed[0])
+        deletions.remove(event.chat_id, event.deleted_ids)
 
     async def read(event):
         if not event.contents:
             unread.changed(event.chat_id)
+
+    async def dialog_changed(update):
+        if isinstance(update, types.UpdateFolderPeers):
+            for folder in update.folder_peers:
+                unread.changed(utils.get_peer_id(folder.peer))
+        elif identifier("Telegram", update.user_id) in dialogs:
+            unread.changed(update.user_id)
 
     if watch:
         chat_unread.reset(db, "Telegram")
@@ -524,6 +538,9 @@ async def read_telegram(db, watch=False):
         client.add_event_handler(receive, events.NewMessage())
         client.add_event_handler(receive, events.MessageEdited())
         client.add_event_handler(deleted, events.MessageDeleted())
+        client.add_event_handler(
+            dialog_changed, events.Raw((types.UpdateFolderPeers, types.UpdateUser))
+        )
     try:
         db.status("Telegram", 0, "Loading history")
         await client.connect()
@@ -536,21 +553,13 @@ async def read_telegram(db, watch=False):
             async for dialog in client.iter_dialogs(ignore_migrated=True):
                 if watch:
                     dialogs[identifier("Telegram", dialog.id)] = dialog.id
-                    if dialog.id not in unread.pending:
-                        chat_unread.store(
-                            db,
-                            "Telegram",
-                            [
-                                (
-                                    dialog.id,
-                                    getattr(dialog, "unread_count", None),
-                                    getattr(getattr(dialog, "dialog", None), "unread_mark", False),
-                                )
-                            ],
-                        )
-                loaded = await import_dialog(db, client, dialog, cutoff, choice, linked)
+                unread.snapshot(
+                    dialog.id, getattr(dialog, "dialog", dialog), dialog.entity, watch=watch
+                )
+                loaded = await import_dialog(db, client, dialog, cutoff, choice, linked, deletions)
                 count += loaded
                 db.status("Telegram", count, "Loading history")
+        deletions.loaded()
         ready = True
         db.status("Telegram", count, "Receiving" if watch else "History imported")
         if watch:
