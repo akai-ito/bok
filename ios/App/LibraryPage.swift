@@ -1,17 +1,39 @@
 import SwiftUI
 import ParallaxLogic
 
+enum LibrarySection: String, Hashable {
+  case discoveries = "Discoveries"
+  case mail = "Mail"
+  case messages = "Messages"
+  case notebook = "Notebook"
+  case saved = "Saved"
+  case drafts = "Drafts"
+
+  @MainActor @ViewBuilder func page(for session: Session) -> some View {
+    switch self {
+    case .discoveries: DiscoveriesPage()
+    case .messages: MessageConversations()
+    case .mail: MailActivity()
+    case .notebook:
+      if let connection = session.connection { MemoryPages(connection: connection) }
+      else { ContentUnavailableView("Connect to open Notebook", systemImage: "wifi.slash") }
+    case .saved: IndexPage(page: .saved)
+    case .drafts: IndexPage(page: .draft)
+    }
+  }
+}
+
 struct LibraryPage: View {
   @Environment(Session.self) private var m
   @Environment(\.dynamicTypeSize) private var size
   @State private var bookmarks: [Item]?
   @State private var request = UUID()
-  @State private var notebook = false
+  @Binding var section: LibrarySection?
   #if DEBUG
     @State private var lab = false
   #endif
 
-  private var visible: Bool { m.area == .library && m.sheet == nil && !notebook }
+  private var visible: Bool { m.area == .library && m.sheet == nil && section == nil }
 
   var body: some View {
     ScrollView {
@@ -38,18 +60,6 @@ struct LibraryPage: View {
     .refreshable {
       await m.refresh()
       if visible { await load() }
-    }
-    .sheet(isPresented: $notebook) {
-      if let connection = m.connection {
-        NavigationStack {
-          MemoryPages(connection: connection)
-            .toolbar {
-              ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { notebook = false }
-              }
-            }
-        }
-      }
     }
   }
 
@@ -97,7 +107,7 @@ struct LibraryPage: View {
   private var drafts: some View {
     VStack(alignment: .leading, spacing: 0) {
       Button {
-        m.sheet = .draft
+        section = .drafts
       } label: {
         HStack(spacing: Measure.gap) {
           Image(systemName: "square.and.pencil")
@@ -129,7 +139,7 @@ struct LibraryPage: View {
     let cover = m.findings.lazy.compactMap { $0.meta?.discovery?.photos.first?.url }.first
     return Button {
       m.libraryItem = nil
-      m.sheet = .train
+      section = .discoveries
     } label: {
       DiscoveryCover(count: m.findings.count, topics: topics, image: cover)
     }
@@ -141,7 +151,7 @@ struct LibraryPage: View {
   private var saved: some View {
     Button {
       m.libraryItem = nil
-      m.sheet = .saved
+      section = .saved
     } label: {
       HStack(spacing: Measure.inset) {
         Image(systemName: "bookmark.fill").font(.title3).foregroundStyle(Ink.Data.strength)
@@ -167,12 +177,12 @@ struct LibraryPage: View {
       ? AnyLayout(VStackLayout(spacing: Measure.gap))
       : AnyLayout(HStackLayout(spacing: Measure.gap))
     return layout {
-      shortcut("Mail", symbol: "tray", colour: Ink.Figure.blue) { m.sheet = .mail }
+      shortcut("Mail", symbol: "tray", colour: Ink.Figure.blue) { section = .mail }
       shortcut("Messages", symbol: "bubble.left.and.bubble.right", colour: Ink.Figure.teal) {
-        m.sheet = .message
+        section = .messages
       }
       if m.connection != nil {
-        shortcut("Notebook", symbol: "book.closed", colour: Ink.Figure.gold) { notebook = true }
+        shortcut("Notebook", symbol: "book.closed", colour: Ink.Figure.gold) { section = .notebook }
       }
     }
   }

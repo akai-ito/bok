@@ -355,7 +355,7 @@ private struct DiscoveryOrigin: View {
     } else if unavailable {
       Text("Original unavailable").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
     } else {
-      ProgressView("Finding original").task(id: id) {
+      WorkingLabel(title: "Finding original").task(id: id) {
         guard let connection = session.connection, !id.isEmpty,
           id.allSatisfy({ $0.isHexDigit || $0 == "-" })
         else { unavailable = true; return }

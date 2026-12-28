@@ -176,7 +176,7 @@ private struct WebPhoto: View {
           Link("Open original", destination: item.url).font(TypeStyle.detail).underline()
         }
       } else {
-        ProgressView().accessibilityLabel("Loading photo")
+        LoadingMark().accessibilityLabel("Loading photo")
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -367,7 +367,7 @@ struct ReplyMap: View {
       }
       let pending = venues.filter { !checked.contains($0) }.count
       if pending > 0 {
-        ProgressView("Finding places on the map")
+        WorkingLabel(title: "Finding places on the map")
           .font(TypeStyle.caption).controlSize(.small).frame(minHeight: Measure.hit)
       } else {
         let missing = venues.filter { matches[$0] == nil }

@@ -28,30 +28,6 @@ struct PreviewRow<Art: View>: View {
   }
 }
 
-struct WorkingLabel: View {
-  var title = "Working"
-  @Environment(\.reducedMotion) private var reduce
-  @State private var progress: CGFloat = -0.6
-  var body: some View {
-    Text(title).font(TypeStyle.detail).foregroundStyle(Ink.control)
-      .overlay {
-        if !reduce {
-          LinearGradient(
-            colors: [.clear, .white.opacity(0.85), .clear],
-            startPoint: .init(x: progress - 0.45, y: 0.5),
-            endPoint: .init(x: progress + 0.45, y: 0.5)
-          )
-          .mask(Text(title).font(TypeStyle.detail))
-          .allowsHitTesting(false)
-        }
-      }
-      .onChange(of: reduce, initial: true) { _, reduced in
-        if reduced { progress = -0.6 } else { withAnimation(Rhythm.shimmer) { progress = 1.6 } }
-      }
-      .accessibilityLabel(title)
-  }
-}
-
 struct CheckRow: View {
   let label: String
   @Environment(\.reducedMotion) private var reduce

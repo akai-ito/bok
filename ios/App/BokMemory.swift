@@ -1,7 +1,7 @@
 import ParallaxLogic
 import SwiftUI
 
-private struct PageSummary: Identifiable, Decodable, Sendable {
+struct PageSummary: Identifiable, Decodable, Sendable {
   let id, title, preview: String
   let selected, imported: Bool?
   let folder: String?
@@ -36,7 +36,7 @@ struct NotebookSection: View {
           MemoryImport(connection: connection, pages: archive, didImport: check)
         }
       } else if archive == nil {
-        ProgressView("Checking for pages")
+        WorkingLabel(title: "Checking for pages")
       }
       NavigationLink("My memory pages") { MemoryPages(connection: connection) }
     } header: {
@@ -86,7 +86,7 @@ private struct MemoryImport: View {
     List {
       if let problem { Text(problem).foregroundStyle(Ink.warning) }
       if busy {
-        ProgressView()
+        WorkingLabel(title: "Importing pages")
       } else {
         Section {
           Button("Select all available pages") {
@@ -123,6 +123,7 @@ private struct MemoryImport: View {
         }
       }
     }
+    .scrollContentBackground(.hidden).readingPage()
     .navigationTitle("Import memory")
     .searchable(text: $query, prompt: "Titles and previews")
     .safeAreaInset(edge: .bottom) {
@@ -133,7 +134,7 @@ private struct MemoryImport: View {
           ContinueLabel("Import selected (\(chosen.count))")
         }
         .padding(.horizontal, Measure.gutter).padding(.vertical, Measure.inset)
-        .background(Ink.canvas)
+        .readingPage()
         .confirmationDialog(
           "Import \(chosen.count) selected pages into Bok now?", isPresented: $confirming,
           titleVisibility: .visible
@@ -191,7 +192,7 @@ struct MemoryPages: View {
             Text(problem).foregroundStyle(Ink.warning)
             Button("Try again") { Task { await load() } }.frame(minHeight: Measure.hit)
           } else if busy && displayedTerm != term {
-            NotebookProgress(title: term.isEmpty ? "Opening notebook" : "Searching pages")
+            LoadingRows(term.isEmpty ? "Opening notebook" : "Searching pages")
           } else if pages.isEmpty {
             if term.isEmpty {
               ContentUnavailableView("No memory pages yet", systemImage: "book.closed")
@@ -244,7 +245,7 @@ struct MemoryPages: View {
         }
       }
     }
-    .background(Ink.canvas)
+    .readingPage()
     .navigationTitle("Memory pages")
     .searchable(text: $query, prompt: "Search all pages and journal entries")
     .scrollDismissesKeyboard(.interactively)
@@ -274,19 +275,9 @@ struct MemoryPages: View {
       NavigationLink {
         MemoryPage(connection: connection, id: page.id)
       } label: {
-        VStack(alignment: .leading, spacing: Measure.tight) {
-          Text(verbatim: LibraryMarkdown.preview(page.title))
-            .font(.system(.title3, design: .serif, weight: .medium))
-            .foregroundStyle(Ink.primary)
-          if !page.preview.isEmpty {
-            Text(verbatim: LibraryMarkdown.preview(page.preview, matching: term))
-              .lineLimit(2).font(TypeStyle.detail).lineSpacing(2).foregroundStyle(Ink.secondary)
-          }
-        }
-        .multilineTextAlignment(.leading)
-        .padding(.vertical, Measure.inset)
-        .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
-        .contentShape(Rectangle())
+        ReadingRow(
+          title: LibraryMarkdown.preview(page.title),
+          preview: LibraryMarkdown.preview(page.preview, matching: term))
       }.buttonStyle(.plain)
     }
   }
@@ -311,28 +302,13 @@ struct MemoryPages: View {
   }
 }
 
-/// Quietly skip the loading label for fast reads and while typing.
-private struct NotebookProgress: View {
-  let title: String
-  @State private var visible = false
-  var body: some View {
-    WorkingLabel(title: title)
-      .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
-      .opacity(visible ? 1 : 0)
-      .task(id: title) {
-        visible = false
-        try? await Task.sleep(for: .milliseconds(280))
-        if !Task.isCancelled { visible = true }
-      }
-  }
-}
-
 struct MemoryPage: View {
   private struct Page: Codable, Equatable, Sendable {
     var title = ""
     var body = ""
     var revision: String?
     var links: [String: String]?
+    var folder: String?
   }
   let connection: Connection
   let id: String
@@ -363,7 +339,7 @@ struct MemoryPage: View {
         VStack(alignment: .leading, spacing: Measure.content) {
           if let problem { Text(problem).foregroundStyle(Ink.warning) }
           TextField("Title", text: $page.title, axis: .vertical)
-            .font(.system(.title, design: .serif, weight: .medium))
+            .font(TypeStyle.readingTitle)
             .lineLimit(1...2)
             .accessibilityLabel("Page title")
           TextEditor(text: $page.body)
@@ -375,9 +351,10 @@ struct MemoryPage: View {
       } else if original != nil {
         ScrollView {
           VStack(alignment: .leading, spacing: Measure.gutter) {
-            Text(LibraryMarkdown.inline(page.title))
-              .font(.system(.title, design: .serif, weight: .medium))
-              .tint(Ink.Data.water).accessibilityAddTraits(.isHeader)
+            ReadingHeading(LibraryMarkdown.inline(page.title))
+            if page.folder?.lowercased() == "people" {
+              NotebookContact(name: page.title)
+            }
             ReplyText(text: displayBody, streaming: false, citations: [], loadPhotos: false,
                       originals: linkedPages) { UIPasteboard.general.string = $0 }
               .id(page.revision)
@@ -389,11 +366,11 @@ struct MemoryPage: View {
           Button("Try again") { Task { await load() } }.frame(minHeight: Measure.hit)
         }.padding(Measure.gutter)
       } else {
-        NotebookProgress(title: "Opening page").padding(Measure.gutter)
+        LoadingRows("Opening page").padding(Measure.gutter)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .background(Ink.canvas)
+    .readingPage()
     .navigationTitle(editing ? "Edit memory" : "Notebook").navigationBarTitleDisplayMode(.inline)
     .scrollDismissesKeyboard(.interactively)
     .toolbar {

@@ -11,6 +11,7 @@ extension InkRole {
 
 enum Ink {
   static let canvas = InkRole.canvas.color
+  static let reading = InkRole.reading.color
   static let surface = InkRole.card.color
   static let message = InkRole.message.color
   static let primary = InkRole.text.color
@@ -61,6 +62,8 @@ enum Ink {
 enum TypeStyle {
   static let title = Font.title3.weight(.medium)
   static let headline = Font.headline
+  static let readingTitle = Font.system(.title, design: .serif, weight: .medium)
+  static let readingRow = Font.system(.title3, design: .serif, weight: .medium)
   static let label = Font.body.weight(.medium)
   static let cardTitle = Font.callout.weight(.medium)
   static let body = Font.body

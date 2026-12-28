@@ -20,7 +20,6 @@ enum Rhythm {
   static func tap(_ reduce: Bool) -> Animation? { reduce ? nil : movement(.tap, false) }
   static let arrival = Animation.easeOut(duration: Timing.typing.seconds(reduceMotion: false))
   static let line = Animation.easeOut(duration: Timing.line.seconds(reduceMotion: false))
-  static let shimmer = Animation.linear(duration: 1.48).repeatForever(autoreverses: false)
   static func lift(_ reduce: Bool) -> AnyTransition {
     reduce ? .opacity : .offset(y: 14).combined(with: .opacity)
   }

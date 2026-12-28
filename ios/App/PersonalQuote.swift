@@ -193,7 +193,7 @@ struct PersonalQuote: View {
       } label: {
         Group {
           if saving {
-            ProgressView().controlSize(.small)
+            LoadingMark().controlSize(.small)
           } else {
             Label(saved == quote ? "Saved" : "Save", systemImage: saved == quote ? "bookmark.fill" : "bookmark")
               .font(TypeStyle.detail)

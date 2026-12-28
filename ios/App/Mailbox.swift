@@ -79,7 +79,13 @@ struct MailboxSearch: View {
       } footer: {
         Text("Searches the account directly, including older mail. Reading here keeps mail unread.")
       }.disabled(busy)
-      if busy { WorkingLabel(title: "Checking mailbox") }
+      if busy {
+        if results.isEmpty {
+          LoadingRows(folder.isEmpty ? "Checking folders" : "Checking mailbox")
+        } else {
+          WorkingLabel(title: "Checking mailbox")
+        }
+      }
       if let problem { Text(problem).foregroundStyle(Ink.warning) }
       if submitted == query && !busy && results.isEmpty && problem == nil {
         Text("No matching messages").foregroundStyle(Ink.secondary)
@@ -100,7 +106,7 @@ struct MailboxSearch: View {
         }
         if more { Button("Earlier messages") { Task { await search(next: true) } }.disabled(busy) }
       }
-    }.navigationTitle("Search mailbox")
+    }.scrollContentBackground(.hidden).readingPage().navigationTitle("Search mailbox")
       .task {
         guard let c = session.connection, providers.isEmpty else { return }
         do {
@@ -153,6 +159,7 @@ struct MailControls: View {
   let item: Item
   let onUpdate: ((Item?) -> Void)?
   @Environment(Session.self) private var session
+  @Environment(\.dynamicTypeSize) private var size
   @Environment(\.dismiss) private var dismiss
   @State private var updated: Item?
   @State private var problem: String?
@@ -175,7 +182,10 @@ struct MailControls: View {
           Button("Unblock sender") { action("unblock") }.disabled(busy)
         }
       } else {
-        HStack {
+        let layout = size >= .xxLarge
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: Measure.gap))
+          : AnyLayout(HStackLayout(spacing: Measure.gap))
+        layout {
           Menu("Mailbox", systemImage: "envelope") {
             Button(meta?.seen == true ? "Mark unread" : "Mark read") {
               action(meta?.seen == true ? "unread" : "read")
@@ -244,10 +254,9 @@ struct MailControls: View {
               NavigationLink {
                 ItemPage(item: entry)
               } label: {
-                VStack(alignment: .leading, spacing: Measure.tight) {
-                  Text(verbatim: entry.meta?.address ?? entry.title).font(TypeStyle.headline)
-                  Text(verbatim: entry.displayPreview).lineLimit(2).foregroundStyle(Ink.secondary)
-                }.multilineTextAlignment(.leading).padding(.vertical, Measure.gap)
+                ReadingRow(
+                  title: entry.meta?.address ?? entry.title, preview: entry.displayPreview,
+                  detail: LibraryGroup.date(entry.date)?.formatted(date: .abbreviated, time: .shortened))
               }
             }
           }

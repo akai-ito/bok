@@ -156,7 +156,7 @@ private struct SetupLoading: View {
           NavigationLink("Server settings") { SettingsView().navigationTitle("Settings") }
         }
       } else {
-        ProgressView("Opening Bok")
+        WorkingLabel(title: "Opening Bok")
       }
     }
   }
@@ -373,7 +373,7 @@ private struct SetupStatus: ViewModifier {
         }
       }
       .overlay(alignment: .top) {
-        if setup.saving { ProgressView().padding().glass() }
+        if setup.saving { LoadingMark().accessibilityLabel("Saving setup").padding().glass() }
       }
   }
 }

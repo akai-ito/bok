@@ -10,9 +10,9 @@ private func luminance(_ color: InkRole) -> Double {
   return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
 }
 
-@Test(arguments: [InkRole.canvas, .card, .message, .raised])
+@Test(arguments: [InkRole.canvas, .reading, .card, .message, .raised])
 func textAndStatusRemainLegible(_ surface: InkRole) {
-  let roles: [InkRole] = [.text, .secondary, .accent, .passage, .success, .danger, .warning]
+  let roles: [InkRole] = [.text, .secondary, .accent, .passage, .success, .danger, .warning, .water, .figureHighlight]
   for role in roles {
     let ratio = (luminance(role) + 0.05) / (luminance(surface) + 0.05)
     #expect(ratio >= 4.5, "\(role) on \(surface) has ratio \(ratio)")

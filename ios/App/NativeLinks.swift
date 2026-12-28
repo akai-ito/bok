@@ -1,7 +1,6 @@
 import ContactsUI
 import EventKitUI
 import MessageUI
-import NaturalLanguage
 import SwiftUI
 import UserNotifications
 
@@ -112,11 +111,63 @@ struct ContactViewer: UIViewControllerRepresentable {
   func updateUIViewController(_ vc: CNContactViewController, context: Context) {}
 }
 
+/// Suggest a name on a people page only when Contacts access is already granted.
+/// The user chooses whether to inspect the card. This never saves an identity link.
+struct NotebookContact: View {
+  let name: String
+  @State private var candidate: CNContact?
+
+  var body: some View {
+    Group {
+      if let candidate {
+        NavigationLink {
+          ContactViewer(contact: candidate)
+            .navigationTitle("Contact").navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
+            .navigationBarBackButtonHidden()
+        } label: {
+          let title = CNContactFormatter.string(from: candidate, style: .fullName) ?? name
+          HStack(spacing: Measure.inset) {
+            ContactAvatar(title: title, phone: candidate.phoneNumbers.first?.value.stringValue,
+                          email: candidate.emailAddresses.first?.value as String?)
+            VStack(alignment: .leading, spacing: Measure.tight) {
+              Text("Possible contact").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+              Text(verbatim: title).font(TypeStyle.cardTitle).foregroundStyle(Ink.primary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").glyph(12).foregroundStyle(Ink.secondary)
+          }.padding(Measure.inset).background(Ink.surface, in: .rect(cornerRadius: Measure.cardRadius))
+        }.buttonStyle(.plain).accessibilityIdentifier("Possible contact")
+      } else {
+        PersonLink(label: name, address: nil, confirmName: true, buttonTitle: "Find in Contacts")
+          .buttonStyle(.glass).tint(Ink.Data.water)
+      }
+    }
+    .task(id: name) {
+      candidate = nil
+      let access = CNContactStore.authorizationStatus(for: .contacts)
+      guard (access == .authorized || access == .limited), name.count >= 2,
+        let cards = try? CNContactStore().unifiedContacts(
+          matching: CNContact.predicateForContacts(matchingName: name),
+          keysToFetch: [CNContactViewController.descriptorForRequiredKeys(),
+            CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
+            CNContactGivenNameKey as CNKeyDescriptor, CNContactPhoneNumbersKey as CNKeyDescriptor,
+            CNContactEmailAddressesKey as CNKeyDescriptor]),
+        cards.count == 1, let card = cards.first,
+        [card.givenName, CNContactFormatter.string(from: card, style: .fullName) ?? ""]
+          .contains(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame })
+      else { return }
+      candidate = card
+    }
+  }
+}
+
 struct PersonLink: View {
   let label: String
   let address: String?
   var phone: String? = nil
   var confirmName = false
+  var buttonTitle: String?
   @State private var contacts: [CNContact] = []
   @State private var showing = false
   @State private var errorText = ""
@@ -126,13 +177,16 @@ struct PersonLink: View {
     if let phone, !contact.phoneNumbers.contains(where: {
       $0.value.stringValue.filter(\.isNumber) == phone.filter(\.isNumber)
     }) { return nil }
+    if let address, !address.isEmpty, !contact.emailAddresses.contains(where: {
+      ($0.value as String).caseInsensitiveCompare(address) == .orderedSame
+    }) { return nil }
     return contact
   }
   var body: some View {
     Button {
       Task { await show() }
     } label: {
-      Label(label, systemImage: "person.crop.circle").lineLimit(1)
+      Label(buttonTitle ?? label, systemImage: "person.crop.circle").lineLimit(1)
         .frame(minHeight: Measure.hit)
     }
     .accessibilityHint(nameOnly ? "Find possible contacts by name" : "View contact")
@@ -318,7 +372,6 @@ struct NativeLinks: View {
   @Environment(\.openURL) private var openURL
   @State private var composer = false
   @State private var note = ""
-  @State private var mentions: [String] = []
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       if item.kind == "event" {
@@ -366,31 +419,8 @@ struct NativeLinks: View {
         }
         ItemReminder(draft: item.id)
       }
-      if !mentions.isEmpty {
-        DisclosureGroup("People mentioned") {
-          ForEach(mentions, id: \.self) { name in
-            PersonLink(label: name, address: nil).padding(.top, 7)
-          }
-        }
-      }
       if !note.isEmpty { Text(note).font(TypeStyle.caption).foregroundStyle(.secondary) }
-    }.font(TypeStyle.detail).task(id: item.id) {
-      if item.kind != "mail" { mentions = await Self.names(String(item.body.prefix(5000))) }
-    }
-  }
-  @concurrent static func names(_ text: String) async -> [String] {
-    let tagger = NLTagger(tagSchemes: [.nameType])
-    tagger.string = text
-    var names: [String] = []
-    tagger.enumerateTags(
-      in: text.startIndex..<text.endIndex, unit: .word, scheme: .nameType,
-      options: [.omitPunctuation, .omitWhitespace, .joinNames]
-    ) { tag, range in
-      let name = String(text[range])
-      if tag == .personalName && !names.contains(name) { names.append(name) }
-      return names.count < 6
-    }
-    return names
+    }.font(TypeStyle.detail)
   }
   static func mailLink(_ mid: String) -> URL? {
     let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-@_+"))

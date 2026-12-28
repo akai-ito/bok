@@ -24,7 +24,10 @@ import SwiftUI
       return
     }
     let status = await withCheckedContinuation { continuation in
-      SFSpeechRecognizer.requestAuthorization { result in continuation.resume(returning: result) }
+      // Speech calls back on a private queue. Only the awaiting task is main-actor isolated.
+      SFSpeechRecognizer.requestAuthorization { @Sendable result in
+        continuation.resume(returning: result)
+      }
     }
     guard !Task.isCancelled else { return }
     guard status == .authorized else {

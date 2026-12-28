@@ -28,9 +28,6 @@ struct AgendaLine: View {
         if tentative { Label("Tentative", systemImage: "circle.dashed") }
         if overlap > 0 { Label("\(overlap) min overlap", systemImage: "square.on.square") }
       }.font(TypeStyle.caption).frame(maxWidth: .infinity, alignment: .leading)
-      if !size.isAccessibilitySize {
-        Image(systemName: "chevron.right").glyph(11).foregroundStyle(.tertiary).padding(.top, 5)
-      }
     }.padding(.vertical, 12).frame(minHeight: Measure.hit).contentShape(Rectangle())
       .multilineTextAlignment(.leading).accessibilityElement(children: .combine)
   }

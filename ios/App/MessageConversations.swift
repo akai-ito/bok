@@ -53,7 +53,7 @@ struct MessageConversations: View {
     ScrollView {
       LazyVStack(spacing: 0) {
         if loaded != source {
-          ProgressView().accessibilityLabel("Loading conversations").padding(Measure.gutter)
+          LoadingRows("Loading conversations", count: 4)
         } else if let issue {
           Text(issue).font(TypeStyle.detail).foregroundStyle(Ink.warning)
           Button("Try again") { Task { await load() } }.frame(minHeight: Measure.hit)
@@ -215,7 +215,7 @@ private struct MessageHistory: View {
         }
       }
     }
-    .background(Ink.canvas)
+    .readingPage()
     .task { if rows.isEmpty { await load() } }
     .refreshable { await load() }
     .sheet(item: $exploring) { message in
@@ -247,34 +247,38 @@ private struct MessageHistory: View {
   }
 
   private func timeline(_ chat: MessageChat) -> some View {
-    ScrollView {
-      status
-      if discoveries.unavailable {
-        Button("Retry discoveries", systemImage: "arrow.clockwise") {
-          Task { await discoveries.load(rows.map(\.id), in: session) }
-        }.font(TypeStyle.caption).frame(minHeight: Measure.hit)
-      }
-      // The API pages backwards. Keep the oldest visible ID anchored as we prepend a page.
-      LazyVStack(spacing: Measure.tight) {
-        ForEach(rows.enumerated().reversed(), id: \.element.id) { index, row in
-          MessageLine(
-            item: row, previous: index + 1 < rows.count ? rows[index + 1] : nil,
-            next: index > 0 ? rows[index - 1] : nil, chat: chat, discoveries: discoveries,
-            showDetails: { details = row }, explore: { exploring = row })
-            .containerRelativeFrame(.horizontal) { width, _ in
-              max(0, width - 2 * Measure.content)
-            }
-            .id(row.id)
+    // Resolve the row width from the visible screen before laying out lazy text views.
+    GeometryReader { viewport in
+      let lineWidth = max(0, viewport.size.width - 2 * Measure.content)
+      ScrollView {
+        status
+        if discoveries.unavailable {
+          Button("Retry discoveries", systemImage: "arrow.clockwise") {
+            Task { await discoveries.load(rows.map(\.id), in: session) }
+          }.font(TypeStyle.caption).frame(minHeight: Measure.hit)
         }
-      }.frame(maxWidth: .infinity).scrollTargetLayout()
-        .padding(.horizontal, Measure.content).padding(.bottom, Measure.gutter)
-    }
-    .defaultScrollAnchor(.bottom)
-    .task(id: discoveryPage) { await discoveries.load(rows.map(\.id), in: session) }
-    .scrollPosition($position)
-    .onChange(of: rows.last?.id) { prior, _ in
-      if let prior, rows.contains(where: { $0.id == prior }) {
-        position.scrollTo(id: prior, anchor: .top)
+        // The API pages backwards. Keep the oldest visible ID anchored as we prepend a page.
+        LazyVStack(spacing: Measure.tight) {
+          ForEach(rows.enumerated().reversed(), id: \.element.id) { index, row in
+            MessageLine(
+              item: row, previous: index + 1 < rows.count ? rows[index + 1] : nil,
+              next: index > 0 ? rows[index - 1] : nil, chat: chat, discoveries: discoveries,
+              showDetails: { details = row }, explore: { exploring = row })
+              .frame(width: lineWidth)
+              .id(row.id)
+          }
+        }
+        .scrollTargetLayout()
+        .frame(width: viewport.size.width)
+        .padding(.bottom, Measure.gutter)
+      }
+      .defaultScrollAnchor(.bottom)
+      .task(id: discoveryPage) { await discoveries.load(rows.map(\.id), in: session) }
+      .scrollPosition($position)
+      .onChange(of: rows.last?.id) { prior, _ in
+        if let prior, rows.contains(where: { $0.id == prior }) {
+          position.scrollTo(id: prior, anchor: .top)
+        }
       }
     }
     .toolbar {
@@ -289,7 +293,7 @@ private struct MessageHistory: View {
 
   @ViewBuilder private var status: some View {
     if busy {
-      ProgressView().accessibilityLabel(chat == nil ? "Searching messages" : "Loading messages")
+      WorkingLabel(title: chat == nil ? "Searching messages" : "Loading messages")
         .frame(minHeight: Measure.hit)
     } else if let issue {
       Text(issue).font(TypeStyle.detail).foregroundStyle(Ink.warning)
@@ -374,6 +378,8 @@ private struct MessageLine: View {
       }) ?? true {
         Text(time.formatted(.dateTime.day().month(.wide).weekday(.abbreviated).year()))
           .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+          .padding(.horizontal, Measure.inset).padding(.vertical, Measure.gap)
+          .background(Ink.surface, in: Capsule())
           .padding(.vertical, Measure.inset).accessibilityAddTraits(.isHeader)
       }
       VStack(alignment: mine ? .trailing : .leading, spacing: Measure.tight) {
@@ -479,8 +485,10 @@ private struct MessageLine: View {
       .fixedSize(horizontal: false, vertical: true)
       .padding(.vertical, Measure.gap).padding(.horizontal, Measure.inset)
       .frame(minWidth: Measure.hit, minHeight: Measure.hit)
-      .background(mine ? Ink.Data.water.opacity(0.19) : Ink.underlay,
-                  in: .rect(cornerRadius: Measure.gutter))
+      .background(mine ? Ink.Data.water.opacity(0.19) : Ink.surface,
+                  in: UnevenRoundedRectangle(
+                    topLeadingRadius: Measure.gutter, bottomLeadingRadius: mine ? Measure.gutter : Measure.gap,
+                    bottomTrailingRadius: mine ? Measure.gap : Measure.gutter, topTrailingRadius: Measure.gutter))
       .contentShape(Rectangle())
   }
 }
@@ -504,7 +512,7 @@ private struct ConversationPicture: View {
           Label("Photo unavailable", systemImage: "photo")
             .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
         } else {
-          ProgressView().accessibilityLabel("Loading photo")
+          LoadingMark().accessibilityLabel("Loading photo")
         }
       }
       .clipShape(.rect(cornerRadius: Measure.inset))

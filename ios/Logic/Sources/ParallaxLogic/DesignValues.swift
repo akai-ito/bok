@@ -2,6 +2,7 @@
 /// No app, user data or UI framework is needed to check a combination.
 public enum InkRole: Int, CaseIterable, Sendable {
   case canvas = 0x000000
+  case reading = 0x141416
   case card = 0x1c1c1c
   case message = 0x242424
   case underlay = 0x161616

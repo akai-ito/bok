@@ -5,7 +5,9 @@ import XCTest
     let app = XCUIApplication()
     app.launch()
     XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 8))
-    app.buttons["Menu"].tap()
+    app.buttons["Library"].tap()
+    app.buttons["Utilities"].tap()
+    app.swipeUp()
     let lab = app.buttons["Design Lab"]
     XCTAssertTrue(lab.waitForExistence(timeout: 4))
     lab.tap()
@@ -15,6 +17,7 @@ import XCTest
     XCTAssertTrue(row.isSelected)
     row.tap()
     XCTAssertFalse(row.isSelected)
+    for _ in 0..<5 where !app.buttons["Scope Saved"].isHittable { app.swipeUp() }
     app.buttons["Scope Saved"].tap()
     XCTAssertTrue(app.buttons["Scope Saved"].isSelected)
     app.buttons["Motion"].tap()
@@ -243,7 +246,8 @@ import XCTest
     XCTAssertFalse(app.buttons["Word practice"].exists)
     app.buttons["Messages"].firstMatch.tap()
     XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 4))
-    app.buttons["Done"].firstMatch.tap()
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+    XCTAssertTrue(app.buttons["Discoveries"].waitForExistence(timeout: 4))
     app.buttons["Mail"].firstMatch.tap()
     XCTAssertTrue(app.navigationBars["Mail"].waitForExistence(timeout: 4))
   }

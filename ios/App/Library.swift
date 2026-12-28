@@ -246,6 +246,7 @@ struct IndexPage: View {
 
   var body: some View {
     hits
+    .background([Sheet.saved, .mail, .draft].contains(page) ? Ink.reading : Color.clear)
     .searchable(text: $query, prompt: prompt)
     .onAppear {
       if page == .search && requested.isEmpty { query = m.searchTerm; scope = m.searchScope }
@@ -293,10 +294,11 @@ struct IndexPage: View {
               .frame(minHeight: Measure.hit).disabled(loading)
           }
           if loading || requested != requestKey {
-            HStack(spacing: Measure.gap) {
-              ProgressView().controlSize(.small).accessibilityHidden(true)
-              Text(progressLabel).font(TypeStyle.caption).foregroundStyle(Ink.secondary)
-            }.padding(.vertical, Measure.gap)
+            if rows.isEmpty || requested != requestKey {
+              LoadingRows(progressLabel)
+            } else {
+              WorkingLabel(title: progressLabel).padding(.vertical, Measure.gap)
+            }
           }
           if requested == requestKey {
             if page == .search && scope.isEmpty && term.isEmpty && !rows.isEmpty {
@@ -392,8 +394,25 @@ struct IndexPage: View {
           }
         }
       } label: {
-        LibraryRow(item: item, query: term)
-      }
+        if page == .saved && term.isEmpty {
+          let source = item.meta?.from ?? item.meta?.publisher ?? item.source
+          let date = LibraryGroup.date(item.date)?.formatted(date: .abbreviated, time: .omitted)
+          ReadingRow(
+            title: item.displayTitle, preview: item.displayPreview,
+            detail: [source, date].compactMap { $0 }.joined(separator: " · "))
+        } else if page == .mail && term.isEmpty {
+          HStack(alignment: .top, spacing: Measure.inset) {
+            ContactAvatar(item: item, diameter: 36).padding(.top, Measure.inset)
+            let name = item.meta?.name ?? item.meta?.address ?? item.source
+            let date = LibraryGroup.date(item.date)?.formatted(date: .abbreviated, time: .shortened)
+            let detail = [name, name == item.source ? nil : item.source, date].compactMap { $0 }
+              .joined(separator: " · ")
+            ReadingRow(title: item.displayTitle, preview: item.displayPreview, detail: detail)
+          }.contentShape(Rectangle())
+        } else {
+          LibraryRow(item: item, query: term)
+        }
+      }.accessibilityIdentifier(item.kind.capitalized + " result")
     }
   }
 
@@ -484,6 +503,16 @@ struct LibraryRow: View {
   }
 
   private var preview: String {
+    if item.kind == "contact" {
+      let fields = item.meta?.fields ?? []
+      let details = ["job", "company", "email", "phone"].compactMap { field in
+        fields.first { $0.field == field && !$0.value.isEmpty }?.value
+      }
+      if !query.isEmpty, let hit = details.first(where: { $0.localizedCaseInsensitiveContains(query) }) {
+        return hit
+      }
+      return details.prefix(2).joined(separator: " · ")
+    }
     if query.isEmpty { return item.displayPreview }
     if ["memory", "chat", "saved", "discovery"].contains(item.kind) {
       return LibraryMarkdown.preview(item.body, matching: query)
@@ -516,7 +545,7 @@ struct LibraryRow: View {
         HStack(alignment: .firstTextBaseline, spacing: Measure.gap) {
           marked(item.displayTitle).font(TypeStyle.cardTitle).foregroundStyle(Ink.primary).lineLimit(1)
           Spacer(minLength: 0)
-          if let date = LibraryGroup.date(item.date) {
+          if item.kind != "contact", let date = LibraryGroup.date(item.date) {
             Text(date, format: Calendar.current.isDateInToday(date)
               ? .dateTime.hour().minute() : .dateTime.day().month(.abbreviated))
               .font(.caption).foregroundStyle(Ink.secondary).fixedSize()
@@ -574,19 +603,43 @@ struct ItemPage: View {
   private var edited: String { m.localEdits[item.id] ?? savedBody ?? item.body }
   private var changed: Bool { edited != (savedBody ?? item.body) }
   private var removeTitle: String { draft ? "Dismiss draft" : "Remove from Saved" }
+  private var isReadingPage: Bool { ["mail", "saved", "draft"].contains(item.kind) }
+  private var readingDate: String? {
+    guard let date = LibraryGroup.date(item.date) else { return nil }
+    return date.formatted(date: .abbreviated, time: item.date.count > 10 ? .shortened : .omitted)
+  }
 
-  var body: some View {
+  @ViewBuilder var body: some View {
+    if item.kind == "contact" {
+      ContactRecord(item: item)
+    } else if item.kind == "event" {
+      EventRecord(item: item)
+    } else {
+      standardPage
+    }
+  }
+
+  private var standardPage: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
-        HStack {
-          Text(item.meta?.publisher ?? item.source)
-          if let date = LibraryGroup.date(item.date) {
-            Text("·")
-            Text(date, style: .date)
-            if item.date.count > 10 { Text(date, style: .time) }
-          }
-        }.font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-        item.readingTitle.font(.title2.weight(.medium)).tracking(-0.45)
+        if let quote = item.quote {
+          ReadingHeading(quote.line, eyebrow: "Daily quote", detail: readingDate)
+        } else if isReadingPage {
+          ReadingHeading(
+            item.kind == "saved" ? LibraryMarkdown.inline(item.title) : AttributedString(item.title),
+            eyebrow: item.meta?.publisher ?? item.meta?.from ?? item.source,
+            detail: readingDate)
+        } else {
+          HStack {
+            Text(item.meta?.publisher ?? item.source)
+            if let date = LibraryGroup.date(item.date) {
+              Text("·")
+              Text(date, style: .date)
+              if item.date.count > 10 { Text(date, style: .time) }
+            }
+          }.font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+          item.readingTitle.font(.title2.weight(.medium)).tracking(-0.45)
+        }
         if item.kind == "mail" {
           MailPeople(item: item)
           DiscoveryCues(index: discoveries, origin: initial.id)
@@ -669,7 +722,7 @@ struct ItemPage: View {
         }
       }.frame(maxWidth: .infinity, alignment: .leading).padding(21)
     }
-    .background(Ink.canvas).scrollDismissesKeyboard(.interactively)
+    .background(isReadingPage ? Ink.reading : Ink.canvas).scrollDismissesKeyboard(.interactively)
     .task(id: initial.id) {
       if initial.kind == "mail" { await discoveries.load([initial.id], in: m) }
     }
@@ -709,6 +762,9 @@ struct ItemPage: View {
   }
 
   @ViewBuilder private var reading: some View {
+    if item.kind == "saved" {
+      item.readingBody
+    }
     if item.kind == "mail" {
       if loading { WorkingLabel(title: "Opening full message") }
       if let mailError {
@@ -732,7 +788,7 @@ struct ItemPage: View {
     }
     if item.kind == "message" {
       MessageContext(item: item)
-    } else if item.kind != "mail" {
+    } else if item.kind != "mail" && item.kind != "saved" {
       item.readingBody
     }
     if let why = item.meta?.why, !why.isEmpty {
@@ -1009,7 +1065,7 @@ struct SettingsView: View {
         Section("Models") {
           NavigationLink("Model defaults") { ModelDefaults() }
         }
-        Section("Routine replies") { ReceiptsToggle() }
+        Section("Email drafts") { ReceiptsToggle() }
         Section("Sources") {
           if status.sources.isEmpty {
             Text("No sources synced yet.").foregroundStyle(Ink.secondary)
@@ -1130,13 +1186,13 @@ struct ReceiptsToggle: View {
   var body: some View {
     Toggle(isOn: Binding(get: { enabled }, set: { value in Task { await update(value) } })) {
       HStack {
-        Text("Draft receipt confirmations")
-        if busy { ProgressView().controlSize(.small) }
+        Text("Draft “I received your email” replies")
+        if busy { LoadingMark().controlSize(.small) }
       }
     }.disabled(busy || !errorText.isEmpty).tint(Ink.accent).task { await update(nil) }
     if errorText.isEmpty {
       Text(
-        "For new emails asking only for confirmation of receipt. You review each draft and send it in Mail."
+        "Only when someone asks you to confirm that their email arrived. You review and send the draft in Mail."
       )
       .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
     } else {

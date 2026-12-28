@@ -332,7 +332,7 @@ private struct ReplyActions: View {
         } label: {
           Group {
             if saving {
-              ProgressView().controlSize(.small)
+              LoadingMark().controlSize(.small)
             } else {
               Image(systemName: saved ? "bookmark.fill" : "bookmark")
             }
@@ -398,7 +398,7 @@ private struct ReplyDocument: View {
           if let saved { preview = saved } else { Task { await open() } }
         } label: {
           HStack {
-            if loading { ProgressView() } else { Image(systemName: "doc") }
+            if loading { LoadingMark() } else { Image(systemName: "doc") }
             VStack(alignment: .leading) {
               Text(verbatim: file.name).font(TypeStyle.detail).lineLimit(2)
               Text(ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))

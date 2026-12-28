@@ -52,7 +52,7 @@ struct AccountSections: View {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(Ink.success)
               .accessibilityLabel("Connected")
           } else if account.waiting {
-            ProgressView().accessibilityHidden(true)
+            LoadingMark().accessibilityHidden(true)
           }
         }.frame(minHeight: Measure.hit)
       }
@@ -365,7 +365,7 @@ struct ProviderSettings: View {
     if account.stage == "connecting" || account.stage == "link" {
       Section {
         HStack {
-          ProgressView().accessibilityHidden(true)
+          LoadingMark().accessibilityHidden(true)
           Text(account.progress)
         }
       } footer: {

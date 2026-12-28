@@ -17,7 +17,7 @@ extension Item {
   private var formatted: Bool { kind == "saved" || kind == "discovery" || kind == "chat" }
 
   // A quote's saved title is a shortened copy of its first line. Show it just once.
-  private var quote: (line: String, details: String)? {
+  var quote: (line: String, details: String)? {
     guard kind == "saved", meta?.from == "Daily quote", body.hasPrefix(title),
       let breakAt = body.firstIndex(where: \.isNewline)
     else { return nil }

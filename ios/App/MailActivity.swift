@@ -36,38 +36,35 @@ struct MailActivity: View {
         Text(problem).foregroundStyle(Ink.warning)
         Button("Try again") { Task { await load() } }
       } else if let report {
-        Section("What Bok reviewed") {
+        Section {
           Label(report.enabled ? "Reviewing new mail" : "Automatic review is off",
                 systemImage: report.enabled ? "envelope.badge" : "pause.circle")
-          Text("Bok learns from older mail without reorganizing it. Ask in chat to review older messages. Each account controls which changes are allowed.")
-            .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+            .foregroundStyle(report.enabled ? Ink.success : Ink.secondary)
+        } footer: {
+          Text("Bok learns from older mail without reorganizing it. Ask in chat to review older messages.")
         }
-        Section("Latest reviews") {
+        Section {
           if report.reviews.isEmpty {
             Text("No new mail reviewed yet.").foregroundStyle(Ink.secondary)
           }
           ForEach(report.reviews.indices, id: \.self) { index in
             let review = report.reviews[index]
-            VStack(alignment: .leading, spacing: Measure.gap) {
-              HStack {
-                Text(review.source)
-                Spacer()
-                if let date = LibraryGroup.date(review.date) { Text(date, style: .relative) }
-              }.font(TypeStyle.caption).foregroundStyle(Ink.secondary)
-              Text(verbatim: review.title).font(TypeStyle.label)
-              if review.status != "complete" {
-                Text(review.status.capitalized).font(TypeStyle.detail).foregroundStyle(Ink.warning)
-              } else if review.actions.isEmpty {
-                Text("Reviewed without a mailbox change").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-              }
-              ForEach(review.actions.indices, id: \.self) { i in
-                Text(verbatim: review.actions[i]).font(TypeStyle.detail)
-              }
-            }.padding(.vertical, Measure.tight)
+            MailReviewRow(
+              title: review.title, source: review.source, queued: LibraryGroup.date(review.date),
+              status: review.status, actions: review.actions)
           }
-        }
-      } else { ProgressView("Checking mail activity") }
+        } header: {
+          VStack(alignment: .leading, spacing: Measure.tight) {
+            Text("Latest reviews").font(TypeStyle.readingRow).foregroundStyle(Ink.primary)
+            Text("Times show when Bok queued each review, in your local time.")
+              .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+          }.textCase(nil)
+        }.listRowBackground(Color.clear)
+      } else {
+        LoadingRows("Checking mail activity").listRowBackground(Color.clear)
+      }
     }
+    .scrollContentBackground(.hidden).readingPage()
     .navigationTitle("Mail").navigationBarTitleDisplayMode(.inline)
     .task { await load() }.refreshable { await load() }
   }

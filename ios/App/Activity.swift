@@ -322,7 +322,7 @@ private struct ActivityStep: View {
         }
       }.frame(maxWidth: .infinity, alignment: .leading)
       if live {
-        ProgressView().controlSize(.small).accessibilityLabel("In progress")
+        LoadingMark().controlSize(.small).accessibilityLabel("In progress")
       } else if canExpand {
         Image(systemName: expanded ? "chevron.up" : "chevron.down")
           .glyph(11).foregroundStyle(Ink.secondary).frame(height: Measure.glyph)
@@ -355,7 +355,7 @@ struct ActivitySource: View {
           ContentUnavailableView("Couldn’t open item", systemImage: "doc.text",
             description: Text(verbatim: issue))
         } else {
-          ProgressView("Opening original").task(id: match.id) {
+          WorkingLabel(title: "Opening original").task(id: match.id) {
             do {
               let item: Item = try await connection.fetch("records/" + match.id)
               guard !Task.isCancelled, session.connection == connection else { return }

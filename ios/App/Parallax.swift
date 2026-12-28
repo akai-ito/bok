@@ -197,6 +197,8 @@ struct Shell: View {
   @Environment(\.reducedMotion) var reduce
   @Namespace private var hero
   @State private var activeSheetSource = false
+  @State private var librarySection: LibrarySection?
+  private var readingLibrary: Bool { m.area == .library && librarySection != nil }
   @AppStorage("training.inprogress") private var pendingTraining = Data()
   var body: some View {
     @Bindable var m = m
@@ -236,7 +238,7 @@ struct Shell: View {
                     m.composerBoundary = $0
                   }
               }
-              if !m.composerFocused {
+              if !m.composerFocused && !readingLibrary {
                 Dock().padding(.top, m.area == .home ? -13 : 0).transition(.opacity)
               }
             }
@@ -248,17 +250,20 @@ struct Shell: View {
                 .allowsHitTesting(false)
             }
           }
-          .overlay(alignment: .top) { header.controlBackdrop(top: true) }
+          .overlay(alignment: .top) {
+            if m.area != .library { header.controlBackdrop(top: true) }
+          }
+          .onChange(of: m.account) { librarySection = nil }
       }.blur(radius: m.menu ? (reduce ? 0 : 14) : 0)
         .allowsHitTesting(!m.menu).accessibilityHidden(m.menu)
-      if m.menu { Sidebar().transition(Rhythm.slide(reduce)).zIndex(1) }
+      if m.menu { Sidebar().accessibilityHidden(m.sheet != nil).transition(Rhythm.slide(reduce)).zIndex(1) }
     }
     .animation(Rhythm.layer(reduce), value: m.menu)
     .animation(Rhythm.change(reduce), value: m.area)
 
     .simultaneousGesture(
       DragGesture(minimumDistance: 20, coordinateSpace: .global).onEnded { v in
-        if !m.menu && v.startLocation.x < 34 && v.translation.width > 48
+        if !m.menu && !readingLibrary && v.startLocation.x < 34 && v.translation.width > 48
           && v.translation.width > abs(v.translation.height) * 1.7
         {
           m.composerFocused = false
@@ -299,7 +304,18 @@ struct Shell: View {
     switch area {
     case .home: HomePage(hero: hero)
     case .health: HealthPage()
-    case .library: LibraryPage()
+    case .library:
+      NavigationStack {
+        LibraryPage(section: $librarySection)
+          .overlay(alignment: .top) { header.controlBackdrop(top: true) }
+          .navigationTitle("Library")
+          .toolbar(.hidden, for: .navigationBar)
+          .navigationDestination(item: $librarySection) { section in
+            section.page(for: m).navigationTitle(section.rawValue)
+              .navigationBarTitleDisplayMode(.inline)
+              .toolbar(.visible, for: .navigationBar)
+          }
+      }
     }
   }
   private var header: some View {

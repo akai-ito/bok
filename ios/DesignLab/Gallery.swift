@@ -129,37 +129,106 @@ private struct Components: View {
 }
 
 private struct Palette: View {
-  let roles: [(String, Color)] = [
-    ("Canvas", Ink.canvas), ("Card", Ink.surface), ("Message", Ink.message), ("Raised", Ink.raised),
+  private let surfaces: [(String, InkRole)] = [
+    ("Canvas", .canvas), ("Reading", .reading), ("Card", .card), ("Message", .message),
+    ("Raised", .raised), ("Drawer", .drawer),
   ]
+  private let accents: [(String, InkRole)] = [
+    ("Water", .water), ("Violet", .violet), ("Sage", .sage), ("Rose", .rose),
+    ("Amber", .amber), ("Gold", .figureHighlight),
+  ]
+  @State private var surface = InkRole.reading
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 20) {
+    VStack(alignment: .leading, spacing: Measure.gutter) {
       GroupLabel("Surfaces and text")
-      VStack(spacing: 8) {
-        ForEach(roles, id: \.0) { name, color in
-          HStack {
-            Text(name).font(TypeStyle.label).foregroundStyle(Ink.primary)
-            Spacer()
-            Text("Secondary").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-          }.padding(16).background(color, in: .rect(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Ink.border))
+      VStack(alignment: .leading, spacing: Measure.inset) {
+        ReadingHeading("The harbour at dusk", eyebrow: "Field notebook", detail: "Reading title")
+        Text("The last ferry turns west as the harbour lights come on.")
+          .font(TypeStyle.body).foregroundStyle(Ink.passage).lineSpacing(4)
+        Text("A quieter second line").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        Label("Source", systemImage: "arrow.up.right")
+          .font(TypeStyle.filter).foregroundStyle(Ink.Data.water)
+      }
+      .padding(Measure.content).background(surface.color, in: .rect(cornerRadius: Measure.cardRadius))
+      .overlay(RoundedRectangle(cornerRadius: Measure.cardRadius).strokeBorder(Ink.border))
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 136))], spacing: Measure.gap) {
+        ForEach(surfaces, id: \.1) { name, role in
+          Button { surface = role } label: {
+            swatch(name, role)
+              .overlay(alignment: .topTrailing) {
+                if role == surface {
+                  Image(systemName: "checkmark").font(.footnote).foregroundStyle(Ink.Data.water)
+                }
+              }
+          }.buttonStyle(.plain).accessibilityHint("Applies this colour to the reading sample")
+            .accessibilityAddTraits(role == surface ? .isSelected : [])
         }
       }
+      GroupLabel("Highlights")
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 136))], spacing: Measure.gap) {
+        ForEach(accents, id: \.1) { name, role in swatch(name, role) }
+      }
       GroupLabel("Status")
-      VStack(alignment: .leading, spacing: 15) {
+      VStack(alignment: .leading, spacing: Measure.content) {
         Label("Saved", systemImage: "checkmark.circle").foregroundStyle(Ink.success)
         Label("Connection interrupted", systemImage: "exclamationmark.triangle").foregroundStyle(
           Ink.warning)
         Label("Remove draft", systemImage: "trash").foregroundStyle(Ink.danger)
-      }.frame(maxWidth: .infinity, alignment: .leading).padding(18).tile()
-      GroupLabel("Type")
-      VStack(alignment: .leading, spacing: 10) {
+      }.frame(maxWidth: .infinity, alignment: .leading).padding(Measure.content).tile()
+      GroupLabel("Typography")
+      VStack(alignment: .leading, spacing: Measure.inset) {
+        Text("Reading title").font(TypeStyle.readingTitle)
         Text("Page title").font(TypeStyle.title)
+        Text("Article preview").font(TypeStyle.readingRow)
         Text("Section heading").font(TypeStyle.headline)
-        Text("The last light over the harbour.").font(TypeStyle.body)
-        Text("A quieter second line.").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-        Text("12 January").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+        Text("Body text").font(TypeStyle.body)
+        Text("Secondary detail").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        Text("Time and source").font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+        Text("12,480").font(TypeStyle.value)
       }
+    }
+  }
+
+  private func swatch(_ name: String, _ role: InkRole) -> some View {
+    HStack(spacing: Measure.gap) {
+      Circle().fill(role.color).overlay(Circle().strokeBorder(Ink.border))
+        .frame(width: 30, height: 30)
+      VStack(alignment: .leading, spacing: Measure.tight) {
+        Text(verbatim: name).font(TypeStyle.filter).foregroundStyle(Ink.primary)
+        Text(verbatim: String(format: "#%06X", role.rawValue)).font(TypeStyle.caption.monospaced())
+          .foregroundStyle(Ink.secondary)
+      }
+    }
+    .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+    .multilineTextAlignment(.leading).contentShape(Rectangle()).accessibilityElement(children: .combine)
+  }
+}
+
+private struct ReadingExample: View {
+  @State private var loading = true
+  @Environment(\.reducedMotion) private var reduce
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Measure.inset) {
+      Text("Loading and reading").font(TypeStyle.title).accessibilityAddTraits(.isHeader)
+      Toggle("Load sample rows", isOn: $loading)
+      VStack(alignment: .leading, spacing: Measure.gap) {
+        if loading {
+          LoadingRows("Opening notebook", count: 2)
+        } else {
+          ReadingRow(title: "Last light", preview: "The best time to see the harbour is after sunset.",
+                     detail: "Notebook")
+          ReadingRow(title: "Travelling with a folding bicycle on the local ferry",
+                     preview: "Where to board and what to bring.", detail: "Saved")
+        }
+      }
+      .padding(Measure.content).readingPage().clipShape(.rect(cornerRadius: Measure.cardRadius))
+      .animation(Rhythm.change(reduce), value: loading)
+      GroupLabel("Mail activity")
+      MailReviewRow(title: "Friday ferry timetable", source: "Mail", queued: Date.now,
+                    status: loading ? "working" : "complete",
+                    actions: loading ? [] : ["Moved to Travel"])
     }
   }
 }
@@ -217,6 +286,7 @@ private struct Motion: View {
       }.accessibilityLabel("Toggle menu").accessibilityValue(menu ? "Open" : "Closed")
         .accessibilityAddTraits(menu ? .isSelected : [])
         .sensoryFeedback(Feedback.layer, trigger: menu)
+      ReadingExample()
       GroupLabel("Feedback")
       Text("Compare the taps used across the app.").font(TypeStyle.detail).foregroundStyle(
         Ink.secondary)
