@@ -137,12 +137,18 @@ def test_failed_calendar_refresh_preserves_previous_snapshot(tmp_path, monkeypat
 
     monkeypatch.setattr(sources.logging, "disable", lambda _: None)
     monkeypatch.setattr(sources, "agenda", timeout)
-    with pytest.raises(SystemExit) as stopped:
+
+    def stop_at_retry(delay):
+        assert delay == 1
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sources, "sleep", stop_at_retry)
+    with pytest.raises(KeyboardInterrupt):
         sources.watch(tmp_path, "calendar")
-    assert "internal diagnostic" not in str(stopped.value)
     assert db.get("old") == old
     status = next(s for s in db.statuses() if s["source"] == "Calendar")
     assert status["count"] == 1 and "TimeoutError" in status["status"]
+    assert "reconnecting" in status["status"] and "internal diagnostic" not in status["status"]
     assert status["last"] == last_good
     assert all(s["source"] != "Mail" for s in db.statuses())
 

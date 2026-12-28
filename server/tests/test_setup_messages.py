@@ -264,3 +264,161 @@ def test_pairing_history_filtered_on_activation(tmp_path):
     (tmp_path / setup_auth.HISTORY).write_text("".join(json.dumps(r) + "\n" for r in rows))
     setup_auth.load_history(tmp_path, db)
     assert db.get(rows[0]["id"]) and not db.get(rows[1]["id"])
+
+
+def activate(db, source, linked, background):
+    with db.db() as conn:
+        conn.executemany(
+            "INSERT INTO preferences VALUES (?,?)",
+            [
+                ("history.start." + source, linked.isoformat()),
+                ("attention.start", background.isoformat()),
+            ],
+        )
+
+
+@pytest.mark.parametrize(("choice", "size"), [("none", 3), ("all", 4)])
+async def test_telegram_resume_only_wakes_once_after_both_grants(
+    tmp_path, monkeypatch, choice, size
+):
+    db = Store(tmp_path)
+    setup_auth.save(tmp_path / "setup.json", {"history": choice})
+    start = datetime.now(UTC) - timedelta(days=4)
+    activate(db, "telegram", start, start + timedelta(days=1))
+    fake = Telegram([message(2, days=4), message(1, days=5)])
+    monkeypatch.setattr(pair, "telegram", lambda: fake)
+    await sources.read_telegram(db)
+    with db.db() as conn:
+        assert not conn.execute("SELECT 1 FROM attention").fetchone()
+
+    fake.history = [message(4, days=1, out=True), message(3, days=2), *fake.history]
+    await sources.read_telegram(db)
+    assert fake.calls[-1] == ("chat", None, 2)
+    assert db.statuses()[0]["count"] == size
+    # Simulate an interrupted history scan and a replay after the last watermark.
+    with db.db() as conn:
+        conn.execute("DELETE FROM preferences WHERE key GLOB 'telegram.history.*'")
+    fake.history[0].message = "Older version of already stored row"
+    await sources.read_telegram(db)
+    assert db.get(mail.identifier("Telegram", 10, 4))["body"] == "Message"
+    with db.db() as conn:
+        jobs = list(conn.execute("SELECT record FROM attention"))
+        assert sorted(row[0] for row in jobs) == sorted(
+            mail.identifier("Telegram", 10, mid) for mid in (3, 4)
+        )
+
+
+@pytest.mark.parametrize("group", [True, False])
+async def test_whatsapp_retains_conversation_title_and_skips_stale_live_events(
+    tmp_path, monkeypatch, group
+):
+    db = Store(tmp_path)
+    server = "g.us" if group else "example.invalid"
+    title = "Workshop team" if group else "Alex"
+    jid = "synthetic@" + server
+    start = datetime.now(UTC) - timedelta(days=1)
+    activate(db, "whatsapp", start, start)
+    history = wa.HistorySync()
+    chat = history.Data.conversations.add()
+    chat.ID = jid
+    chat.name = title
+    earlier = chat.messages.add().message
+    earlier.key.ID = "history"
+    earlier.messageTimestamp = int(start.timestamp()) - 10
+    earlier.message.conversation = "Question"
+    handlers = {}
+
+    class Fake:
+        def __init__(self, path):
+            self.event = lambda kind: lambda fn: handlers.setdefault(kind, fn)
+            self.event.qr = lambda fn: fn
+
+        async def connect(self):
+            await handlers[ConnectedEv](self, None)
+            await handlers[HistorySyncEv](self, history)
+            for mid, mine, seconds in [("old", False, -5), ("new", False, 5), ("mine", True, 10)]:
+                event = incoming()
+                event.Info.ID = mid
+                event.Info.MessageSource.Chat.Server = server
+                event.Info.MessageSource.IsGroup = group
+                event.Info.MessageSource.IsFromMe = mine
+                event.Info.Timestamp = int(start.timestamp()) + seconds
+                event.Info.Pushname = "Owner" if mine else "Alex"
+                event.Message.conversation = "Answer"
+                await handlers[MessageEv](self, event)
+            return asyncio.create_task(asyncio.Event().wait())
+
+        async def disconnect(self):
+            pass
+
+    monkeypatch.setattr(wa_client, "NewAClient", Fake)
+    await sources.read_whatsapp(tmp_path, db, 0)
+    for mid, speaker in [("new", "Alex"), ("mine", "me")]:
+        row = db.get(mail.identifier("WhatsApp", jid, mid))
+        assert row["title"] == title and row["meta"]["speaker"] == speaker
+    with db.db() as conn:
+        jobs = [r[0] for r in conn.execute("SELECT record FROM attention")]
+        assert sorted(jobs) == sorted(
+            mail.identifier("WhatsApp", jid, mid) for mid in ("new", "mine")
+        )
+
+
+@pytest.mark.parametrize("source", ["telegram", "whatsapp", "calendar"])
+def test_watcher_retries_transient_failure_with_bound_but_stops_on_auth_error(
+    tmp_path, monkeypatch, source
+):
+    db = Store(tmp_path)
+    delays = []
+
+    def retry(*args, **kwargs):
+        if len(delays) < 8:
+            raise ConnectionError("Private")
+        raise PermissionError("Private")
+
+    async def reconnect(*args, **kwargs):
+        retry()
+
+    def wait(delay):
+        delays.append(delay)
+        state = db.statuses()[0]["status"]
+        assert "reconnecting" in state and "Private" not in state
+
+    monkeypatch.setattr(sources, "read_telegram", reconnect)
+    monkeypatch.setattr(sources, "read_whatsapp", reconnect)
+    monkeypatch.setattr(sources, "refresh_calendar", retry)
+    monkeypatch.setattr(sources, "sleep", wait)
+    monkeypatch.setattr(sources.logging, "disable", lambda _: None)
+    with pytest.raises(SystemExit, match="PermissionError"):
+        sources.watch(tmp_path, source)
+    assert delays == [1, 2, 4, 8, 16, 32, 60, 60]
+    assert db.statuses()[0]["status"] == "Stopped · PermissionError"
+
+
+@pytest.mark.parametrize("unlink", [False, True])
+async def test_whatsapp_connection_event_distinguishes_sign_out(tmp_path, monkeypatch, unlink):
+    from neonize.aioze.events import ConnectFailureEv, DisconnectedEv
+    from neonize.proto.Neonize_pb2 import ConnectFailureReason
+
+    callbacks = {}
+
+    class Client:
+        def __init__(self, path):
+            self.event = lambda kind: lambda callback: callbacks.setdefault(kind, callback)
+            self.event.qr = lambda callback: callback
+
+        async def connect(self):
+            await callbacks[ConnectedEv](self, None)
+            if unlink:
+                await callbacks[ConnectFailureEv](
+                    self, ConnectFailureEv(Reason=ConnectFailureReason.LOGGED_OUT)
+                )
+            else:
+                await callbacks[DisconnectedEv](self, None)
+            return asyncio.create_task(asyncio.Event().wait())
+
+        async def disconnect(self):
+            pass
+
+    monkeypatch.setattr(wa_client, "NewAClient", Client)
+    with pytest.raises(PermissionError if unlink else ConnectionError):
+        await sources.read_whatsapp(tmp_path, Store(tmp_path), 0)

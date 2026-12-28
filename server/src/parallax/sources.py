@@ -1,9 +1,14 @@
 """Explicit ingestion only. Only live changes enter the opt-in context worker."""
 
 import asyncio
+import errno
 import json
 import logging
+import socket
 from datetime import UTC, datetime, timedelta
+from time import monotonic, sleep
+
+import httpx
 
 from . import mailbox, setup, tools_files
 from .mail import agenda, identifier
@@ -66,9 +71,30 @@ async def download(home, row, fetch):
         item["status"] = "Download failed · " + type(exc).__name__
 
 
-def store_message(db, row):
+def linked_at(db, provider):
+    with db.db() as conn:
+        entry = conn.execute(
+            "SELECT value FROM preferences WHERE key=?", ("history.start." + provider,)
+        ).fetchone()
+    return datetime.fromisoformat(entry[0]) if entry else None
+
+
+def store_message(db, row, *, catchup=False):
     previous = db.get(row["id"])
-    db.put([row], live=True)
+    if previous and catchup:
+        # A concurrent live delivery won while this copy downloaded its files.
+        if path := row["meta"].get("media", {}).get("path"):
+            tools_files.remove_export(db.path.parent, path)
+        return
+    # Link and background grants can start at different times. A delayed callback
+    # before either boundary must not trigger a turn.
+    with db.db() as conn:
+        starts = conn.execute(
+            "SELECT value FROM preferences WHERE key IN ('attention.start',?)",
+            ("history.start." + row["source"].lower(),),
+        ).fetchall()
+    live = all(row["date"] >= r[0] for r in starts if r[0] != "now")
+    db.put([row], live=live and (not previous or previous["body"] != row["body"]))
     if previous:
         path = previous["meta"].get("media", {}).get("path")
         if path and path != row["meta"].get("media", {}).get("path"):
@@ -112,7 +138,7 @@ def telegram_row(msg, channel, title):
     return row
 
 
-async def import_dialog(db, client, dialog, cutoff, choice):
+async def import_dialog(db, client, dialog, cutoff, choice, linked):
     # After a complete scan, read only newer history on reconnect. Live updates win races.
     key = "telegram.history." + identifier(dialog.id)
     with db.db() as conn:
@@ -133,8 +159,14 @@ async def import_dialog(db, client, dialog, cutoff, choice):
         if row:
             if dialog.is_user and dialog.name:
                 row["meta"].setdefault("speaker", dialog.name)
-            rows.append(row)
             count += 1
+            if linked and msg.date >= linked:
+                # Replayed history must not replace a newer edit or enqueue a
+                # second job when the title or attachment preview has changed.
+                if not db.get(row["id"]):
+                    await telegram_live(db, msg, row, catchup=True)
+                continue
+            rows.append(row)
             if len(rows) >= 200:
                 db.put(rows, insert_only=True)
                 rows = []
@@ -147,6 +179,30 @@ async def import_dialog(db, client, dialog, cutoff, choice):
     return count
 
 
+async def telegram_live(db, msg, row, *, catchup=False):
+    from telethon import errors, utils
+
+    meta = row["meta"]
+    if not meta.get("speaker") and msg.sender_id is not None:
+        try:
+            async with asyncio.timeout(12):
+                name = utils.get_display_name(await msg.get_sender())
+            if name:
+                meta["speaker"] = name
+        except (errors.RPCError, OSError, ValueError):
+            meta["speaker_unavailable"] = True
+    if meta.get("reply") and not meta.get("quote") and not db.get(meta["reply"]):
+        try:
+            async with asyncio.timeout(12):
+                original = await msg.get_reply_message()
+            if original and not expires(original) and original.message:
+                meta["quote"] = original.message[:4000]
+        except (errors.RPCError, OSError, ValueError):
+            meta["quote_unavailable"] = True
+    await download(db.path.parent, row, lambda: msg.download_media(file=bytes))
+    store_message(db, row, catchup=catchup)
+
+
 async def read_telegram(db, watch=False):
     from telethon import errors, events, utils
 
@@ -156,6 +212,8 @@ async def read_telegram(db, watch=False):
     client = telegram()
     ready = False
     count = 0
+    linked = linked_at(db, "telegram")
+    choice = setup.load(home)["history"]
 
     async def receive(event):
         nonlocal count
@@ -166,25 +224,11 @@ async def read_telegram(db, watch=False):
         row = telegram_row(msg, event.chat_id, utils.get_display_name(chat))
         if not row:
             return
-        meta = row["meta"]
-        if not meta.get("speaker") and msg.sender_id is not None:
-            try:
-                async with asyncio.timeout(12):
-                    name = utils.get_display_name(await msg.get_sender())
-                if name:
-                    meta["speaker"] = name
-            except (errors.RPCError, OSError, ValueError):
-                meta["speaker_unavailable"] = True
-        if meta.get("reply") and not meta.get("quote") and not db.get(meta["reply"]):
-            try:
-                async with asyncio.timeout(12):
-                    original = await msg.get_reply_message()
-                if original and not expires(original) and original.message:
-                    meta["quote"] = original.message[:4000]
-            except (errors.RPCError, OSError, ValueError):
-                meta["quote_unavailable"] = True
-        await download(home, row, lambda: msg.download_media(file=bytes))
-        store_message(db, row)
+        if linked and msg.date < linked:
+            if msg.date >= history_cutoff(choice):
+                db.put([row], insert_only=True)
+            return
+        await telegram_live(db, msg, row)
         count += 1
         if ready:
             db.status("Telegram", count, "Receiving")
@@ -211,11 +255,12 @@ async def read_telegram(db, watch=False):
         await client.connect()
         if not await client.is_user_authorized():
             raise PermissionError("Pair Telegram first.")
-        choice = setup.load(home)["history"]
-        if choice != "none":
+        if choice != "none" or linked:
             cutoff = history_cutoff(choice)
+            if linked:
+                cutoff = min(cutoff, linked)
             async for dialog in client.iter_dialogs(ignore_migrated=True):
-                loaded = await import_dialog(db, client, dialog, cutoff, choice)
+                loaded = await import_dialog(db, client, dialog, cutoff, choice, linked)
                 count += loaded
                 db.status("Telegram", count, "Loading history")
         ready = True
@@ -223,6 +268,8 @@ async def read_telegram(db, watch=False):
         if watch:
             await client.run_until_disconnected()
             raise ConnectionError("Telegram disconnected.")
+    except (errors.ServerError, errors.TimedOutError) as error:
+        raise ConnectionError("Telegram unavailable.") from error
     finally:
         await client.disconnect()
 
@@ -331,7 +378,9 @@ def history_messages(event):
                 chat.ID,
                 m.key.ID,
                 m.messageTimestamp,
-                chat.name or speaker,
+                chat.name
+                or names.get(chat.ID)
+                or (speaker if not m.key.fromMe and not chat.ID.endswith("@g.us") else None),
                 m.message,
                 m.key.fromMe,
                 speaker,
@@ -340,34 +389,75 @@ def history_messages(event):
                 yield row
 
 
-def live_message(event):
+def live_message(event, db=None):
     if event.IsViewOnce or event.IsViewOnceV2 or event.IsViewOnceV2Extension or event.IsEphemeral:
         return None
     info = event.Info
     source = info.MessageSource
     jid = source.Chat.User + "@" + source.Chat.Server
+    title = None
+    if db is not None:
+        with db.db() as conn:
+            known = conn.execute(
+                """SELECT title FROM records WHERE source='WhatsApp' AND kind='message'
+                AND json_extract(meta,'$.chat')=? AND title<>? ORDER BY date DESC LIMIT 1""",
+                (identifier("WhatsApp", jid), source.Chat.User),
+            ).fetchone()
+        if known:
+            title = known[0]
+    if not title and not (source.IsGroup or source.IsFromMe or source.Chat.Server == "g.us"):
+        title = info.Pushname
     return wa_item(
-        jid, info.ID, info.Timestamp, info.Pushname, event.Message, source.IsFromMe, info.Pushname
+        jid, info.ID, info.Timestamp, title, event.Message, source.IsFromMe, info.Pushname
     )
 
 
 async def read_whatsapp(home, db, seconds):
     from neonize.aioze.client import NewAClient
-    from neonize.aioze.events import ConnectedEv, HistorySyncEv, LoggedOutEv, MessageEv
+    from neonize.aioze.events import (
+        ConnectedEv,
+        ConnectFailureEv,
+        DisconnectedEv,
+        HistorySyncEv,
+        LoggedOutEv,
+        MessageEv,
+    )
+    from neonize.exc import NeonizeError
+    from neonize.proto.Neonize_pb2 import ConnectFailureReason
 
     client = NewAClient(str(home / "whatsapp.db"))
     ready = asyncio.Event()
     lost = asyncio.Event()
+    signed_out = False
     count = 0
+    linked = linked_at(db, "whatsapp")
 
     @client.event.qr
     async def needs_login(*_):
+        nonlocal signed_out
+        signed_out = True
         lost.set()
         ready.set()
 
     @client.event(LoggedOutEv)
     async def logout(*_):
         await needs_login()
+
+    @client.event(DisconnectedEv)
+    async def disconnected(*_):
+        lost.set()
+        ready.set()
+
+    @client.event(ConnectFailureEv)
+    async def failed(_, event):
+        if event.Reason in (
+            ConnectFailureReason.GENERIC,
+            ConnectFailureReason.INTERNAL_SERVER_ERROR,
+            ConnectFailureReason.SERVICE_UNAVAILABLE,
+        ):
+            await disconnected()
+        else:
+            await needs_login()
 
     @client.event(ConnectedEv)
     async def connected(*_):
@@ -385,18 +475,30 @@ async def read_whatsapp(home, db, seconds):
     @client.event(MessageEv)
     async def incoming(_, event):
         nonlocal count
-        row = live_message(event)
+        row = live_message(event, db)
         if row:
+            if linked and row["date"] < linked.isoformat():
+                if row["date"] >= history_cutoff(setup.load(home)["history"]).isoformat():
+                    db.put([row], insert_only=True)
+                return
             await download(home, row, lambda: client.download_any(wa_content(event.Message)))
             store_message(db, row)
             count += 1
             db.status("WhatsApp", count, "Receiving")
 
-    task = await client.connect()
+    def check_connection():
+        if signed_out:
+            raise PermissionError("Pair WhatsApp first.")
+        if lost.is_set():
+            raise ConnectionError("WhatsApp disconnected.")
+
+    try:
+        task = await client.connect()
+    except NeonizeError as error:
+        raise ConnectionError("WhatsApp connection failed.") from error
     try:
         await asyncio.wait_for(ready.wait(), timeout=45)
-        if lost.is_set():
-            raise PermissionError("Pair WhatsApp first.")
+        check_connection()
         db.status("WhatsApp", count, "Receiving")
         monitor = asyncio.create_task(lost.wait())
         try:
@@ -406,12 +508,13 @@ async def read_whatsapp(home, db, seconds):
         finally:
             monitor.cancel()
             await asyncio.gather(monitor, return_exceptions=True)
-        if lost.is_set():
-            raise PermissionError("WhatsApp session expired.")
+        check_connection()
         if task.done():
             task.result()
             raise ConnectionError("Connection ended.")
         db.status("WhatsApp", count, "Delivery window closed")
+    except NeonizeError as error:
+        raise ConnectionError("WhatsApp connection ended.") from error
     finally:
         await client.disconnect()
         if not task.done():
@@ -443,27 +546,52 @@ def sync(home, source, seconds=30):
         print(row["source"], row["count"], row["status"])
 
 
-def watch(home, source):
-    """Independent watcher processes, including one per mail folder."""
-    import time
+def transient(error):
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code in (408, 429) or error.response.status_code >= 500
+    return isinstance(
+        error, (ConnectionError, TimeoutError, socket.gaierror, httpx.TransportError)
+    ) or (
+        isinstance(error, OSError)
+        and error.errno in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH)
+    )
 
+
+def watch(home, source):
+    """Retry transport interruptions. Invalid credentials and bad data need attention."""
     db = Store(home)
     logging.disable(logging.INFO)
-    try:
-        if source == "whatsapp":
-            asyncio.run(read_whatsapp(home, db, None))
-        elif source == "telegram":
-            asyncio.run(read_telegram(db, watch=True))
-        elif source == "calendar":
-            while True:
+    if source.removesuffix("-sent") in mailbox.HOSTS:
+        try:
+            return mailbox.watch_folder(
+                home, db, source.removesuffix("-sent"), source.endswith("-sent")
+            )
+        except Exception as error:  # noqa: BLE001 - redact provider diagnostics
+            raise SystemExit("Sync stopped · " + type(error).__name__) from None
+    name = {"whatsapp": "WhatsApp", "telegram": "Telegram", "calendar": "Calendar"}.get(source)
+    if not name:
+        raise ValueError("Unknown source.")
+    delay = 1
+    while True:
+        began = monotonic()
+        try:
+            if source == "whatsapp":
+                asyncio.run(read_whatsapp(home, db, None))
+            elif source == "telegram":
+                asyncio.run(read_telegram(db, watch=True))
+            else:
                 refresh_calendar(home, db)
-                time.sleep(120)
-        elif source.removesuffix("-sent") in mailbox.HOSTS:
-            mailbox.watch_folder(home, db, source.removesuffix("-sent"), source.endswith("-sent"))
-        else:
-            raise ValueError("Unknown source.")
-    except Exception as exc:  # noqa: BLE001 - redact account errors
-        name = {"whatsapp": "WhatsApp", "telegram": "Telegram", "calendar": "Calendar"}.get(source)
-        if name:
-            db.stopped(name, type(exc).__name__)
-        raise SystemExit("Sync stopped · " + type(exc).__name__) from None
+                delay = 1
+                sleep(120)
+                continue
+            raise ConnectionError("Watcher disconnected.")
+        except Exception as error:  # noqa: BLE001 - redact provider diagnostics
+            reason = type(error).__name__
+            if not transient(error):
+                db.stopped(name, reason)
+                raise SystemExit("Sync stopped · " + reason) from None
+            if monotonic() - began >= 120:
+                delay = 1
+            db.stopped(name, f"{reason} · reconnecting in {delay}s")
+            sleep(delay)
+            delay = min(delay * 2, 60)
