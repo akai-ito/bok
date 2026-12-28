@@ -423,6 +423,11 @@ def wa_item(channel, mid, ts, name, message, mine, speaker=None):
 
 
 def history_messages(event):
+    for row, _ in history_entries(event):
+        yield row
+
+
+def history_entries(event):
     names = {p.ID: p.pushname for p in event.Data.pushnames if p.pushname}
     for chat in event.Data.conversations:
         if chat.ephemeralExpiration:
@@ -449,7 +454,7 @@ def history_messages(event):
             if row:
                 if participant and not m.key.fromMe:
                     row["meta"]["participant"] = identifier("WhatsApp", participant)
-                yield row
+                yield row, m.message
 
 
 def wa_directory(home):
@@ -539,22 +544,23 @@ def refresh_whatsapp(db):
     return directory
 
 
+def known_title(db, jid):
+    with db.db() as conn:
+        known = conn.execute(
+            """SELECT title FROM records WHERE source='WhatsApp' AND kind='message'
+            AND json_extract(meta,'$.chat')=? AND title<>? ORDER BY date DESC LIMIT 1""",
+            (identifier("WhatsApp", jid), jid.partition("@")[0]),
+        ).fetchone()
+        return known[0] if known else None
+
+
 def live_message(event, db=None):
     if event.IsViewOnce or event.IsViewOnceV2 or event.IsViewOnceV2Extension or event.IsEphemeral:
         return None
     info = event.Info
     source = info.MessageSource
     jid = source.Chat.User + "@" + source.Chat.Server
-    title = None
-    if db is not None:
-        with db.db() as conn:
-            known = conn.execute(
-                """SELECT title FROM records WHERE source='WhatsApp' AND kind='message'
-                AND json_extract(meta,'$.chat')=? AND title<>? ORDER BY date DESC LIMIT 1""",
-                (identifier("WhatsApp", jid), source.Chat.User),
-            ).fetchone()
-        if known:
-            title = known[0]
+    title = known_title(db, jid) if db is not None else None
     if not title and not (source.IsGroup or source.IsFromMe or source.Chat.Server == "g.us"):
         title = info.Pushname
     row = wa_item(
@@ -580,7 +586,13 @@ async def read_whatsapp(home, db, seconds):
     from neonize.exc import NeonizeError
     from neonize.proto.Neonize_pb2 import ConnectFailureReason
 
-    client = NewAClient(str(home / "whatsapp.db"))
+    from .whatsapp_history import WatchClient
+
+    # A bounded sync collects deliveries only. The long-running watcher is the sole
+    # owner of the linked session and the only process permitted to ask for history.
+    watch = seconds is None
+    client = WatchClient(home, db) if watch else NewAClient(str(home / "whatsapp.db"))
+    register_qr = client.qr if watch else client.event.qr
     ready = asyncio.Event()
     lost = asyncio.Event()
     signed_out = False
@@ -588,7 +600,7 @@ async def read_whatsapp(home, db, seconds):
     linked = linked_at(db, "whatsapp")
     directory = ({}, set())
 
-    @client.event.qr
+    @register_qr
     async def needs_login(*_):
         nonlocal signed_out
         signed_out = True
@@ -623,13 +635,23 @@ async def read_whatsapp(home, db, seconds):
     async def history(_, event):
         nonlocal count, directory
         cutoff = history_cutoff(setup.load(home)["history"]).isoformat()
-        rows = [r for r in history_messages(event) if r["date"] >= cutoff]
-        if rows:
+        entries = [(r, m) for r, m in history_entries(event) if r["date"] >= cutoff]
+        if entries:
+            titles = {
+                identifier("WhatsApp", chat.ID): known_title(db, chat.ID)
+                for chat in event.Data.conversations
+                if chat.ID.endswith("@g.us") and not chat.name
+            }
             directory = wa_directory(home)
-            for row in rows:
+            for row, _ in entries:
+                if title := titles.get(row["meta"]["chat"]):
+                    row["title"] = title
                 identify_whatsapp(row, directory)
-            db.put(rows, insert_only=True)
-            count += len(rows)
+            db.put([r for r, _ in entries], insert_only=True)
+            count += len(entries)
+        if watch:
+            client.history.received(event.Data)
+            await client.history.restore_files(entries)
 
     @client.event(MessageEv)
     async def incoming(_, event):
@@ -662,12 +684,16 @@ async def read_whatsapp(home, db, seconds):
         directory = await asyncio.to_thread(refresh_whatsapp, db)
         db.status("WhatsApp", count, "Receiving")
         monitor = asyncio.create_task(lost.wait())
+        recovery = asyncio.create_task(client.history.run()) if watch else None
         try:
             await monitor_connection(
                 db, "WhatsApp", [monitor, task], lambda: client.is_connected, seconds
             )
         finally:
             monitor.cancel()
+            if recovery is not None:
+                recovery.cancel()
+                await asyncio.gather(recovery, return_exceptions=True)
             await asyncio.gather(monitor, return_exceptions=True)
         check_connection()
         if task.done():
