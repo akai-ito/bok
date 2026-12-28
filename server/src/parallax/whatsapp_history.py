@@ -9,14 +9,17 @@ from contextlib import closing
 from datetime import datetime
 from typing import NamedTuple
 
+import httpx
 from neonize.client import NewClient
+from neonize.proto.Neonize_pb2 import GetProfilePictureParams
 from neonize.utils.jid import build_jid
 
-from . import setup, tools_files
+from . import chat_images, setup, tools_files
 from .mail import identifier
 
 STATUS = "WhatsApp history"
 KEY = "whatsapp.history"
+PASS = "whatsapp.last_pass"
 PAGE_SIZE = 1000
 
 
@@ -284,7 +287,9 @@ class History:
         # Let initial device history land before selecting anchors. Check for owner
         # changes without restarting the client or repeatedly requesting denied pages.
         await asyncio.sleep(6)
-        previous = None
+        with self.db.db() as conn:
+            saved = conn.execute("SELECT value FROM preferences WHERE key=?", (PASS,)).fetchone()
+        previous = saved[0] if saved else None
         while True:
             try:
                 cfg = setup.load(self.home)
@@ -295,6 +300,11 @@ class History:
                         self.db.status(STATUS, 0, "New activity only")
                     else:
                         await self.recover(scope)
+                    if scope == "none" or setup.load(self.home)["history"] == scope:
+                        with self.db.db() as conn:
+                            conn.execute(
+                                "INSERT OR REPLACE INTO preferences VALUES(?,?)", (PASS, scope)
+                            )
             except Exception as exc:  # noqa: BLE001 - never expose provider payloads or stop live delivery
                 if getattr(exc, "sqlite_errorcode", None) in (
                     sqlite3.SQLITE_BUSY,
@@ -340,6 +350,34 @@ class WatchClient:
     @property
     def is_connected(self):
         return self.client.is_connected
+
+    async def photos(self):
+        async def peers():
+            entries, _ = await asyncio.to_thread(anchors, self.history.db)
+            return {identifier("WhatsApp", entry.chat): entry.chat for entry in entries}
+
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as web:
+
+            async def fetch(chat):
+                jid = build_jid(*chat.split("@"))
+                photo = await asyncio.to_thread(
+                    self.client.get_profile_picture, jid, GetProfilePictureParams(Preview=True)
+                )
+                url = httpx.URL(photo.URL)
+                if url.scheme != "https" or not url.host.endswith(
+                    (".whatsapp.net", ".whatsapp.com")
+                ):
+                    return None
+                async with web.stream("GET", url) as response:
+                    response.raise_for_status()
+                    data = bytearray()
+                    async for block in response.aiter_bytes():
+                        if len(data) + len(block) > chat_images.MAX_PICTURE:
+                            return None
+                        data.extend(block)
+                    return data
+
+            await chat_images.refresh(self.history.db, "WhatsApp", peers, fetch)
 
     async def download_any(self, message):
         return await asyncio.to_thread(self.client.download_any, message)

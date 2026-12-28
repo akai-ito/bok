@@ -3,9 +3,9 @@
 from collections import defaultdict
 from typing import Literal
 
-from fastapi import HTTPException, Query
+from fastapi import HTTPException, Query, Response
 
-from . import tools
+from . import chat_images, tools
 from .sources import international_phone
 
 Source = Literal["", "WhatsApp", "Telegram"]
@@ -60,7 +60,22 @@ def directory(db, source):
             sources.append(other["source"])
             if title.startswith("+") or title == item["source"]:
                 title = other["title"]
+        members = [item, other] if other else [item]
+        aliases = {
+            name
+            for member in members
+            for name in (
+                member["title"],
+                member["meta"].get("contact_name") if not member["meta"].get("group") else None,
+                member["meta"].get("conversation_username"),
+            )
+            if name and name != title
+        }
         yield {
+            "phone": international_phone(meta.get("conversation_phone"))
+            if meta.get("group") is False and not meta.get("self_chat")
+            else None,
+            "aliases": sorted(aliases),
             "id": ",".join(sorted(chats)),
             "title": title,
             "group": bool(meta.get("group")),
@@ -72,6 +87,20 @@ def directory(db, source):
 
 
 def install(app, db):
+    @app.get("/v1/messages/{key}/image")
+    def image(key: str):
+        data = chat_images.message_image(db, key)
+        if not data:
+            raise HTTPException(404)
+        return Response(data, media_type="image/jpeg")
+
+    @app.get("/v1/conversations/{key}/photo")
+    def photo(key: str):
+        for chat in key.split(",")[:2]:
+            if data := chat_images.picture(db, chat):
+                return Response(data, media_type="image/jpeg")
+        raise HTTPException(404)
+
     @app.get("/v1/conversations")
     def conversations(source: Source = ""):
         return list(directory(db, source))

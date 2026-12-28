@@ -136,7 +136,7 @@ def test_personal_quote_daily_and_manual(tmp_path):
             "text": json.dumps(
                 {
                     "text": "Sample reading number " + str(len(prompts)),
-                    "author": "Test",
+                    "author": f"Test {len(prompts)}",
                     "source": "Example source",
                     "reason": "Connects to your current work.",
                 }

@@ -15,7 +15,7 @@ from time import monotonic, sleep
 
 import httpx
 
-from . import mailbox, setup, tools_files
+from . import chat_images, mailbox, setup, tools_files
 from .mail import agenda, identifier
 from .store import Store
 
@@ -33,6 +33,7 @@ def record(service, channel, mid, at, title, text, mine):
 
 
 MEDIA_LIMIT = 50 * 1024**2
+HISTORICAL_MEDIA = "Historical attachment, metadata only"
 
 
 def history_cutoff(choice):
@@ -48,7 +49,7 @@ def media(name, mime, size):
         "name": name or "attachment",
         "mime": mime or "application/octet-stream",
         "bytes": size,
-        "status": "Historical attachment, metadata only",
+        "status": HISTORICAL_MEDIA,
     }
 
 
@@ -68,7 +69,7 @@ def image_signature(data):
     return f"{bits:x}" if bits.bit_count() >= 8 else None
 
 
-async def download(home, row, fetch):
+async def download(home, row, fetch, *, propagate=False):
     item = row["meta"].get("media")
     if not item:
         return
@@ -80,21 +81,30 @@ async def download(home, row, fetch):
             data = await fetch()
             if not data or len(data) > MEDIA_LIMIT:
                 raise ValueError
-            row["meta"]["media"] = await asyncio.to_thread(
-                tools_files.export, home, data, item["name"], item["mime"]
-            )
-        downloaded = row["meta"]["media"]
-        downloaded["sha256"] = hashlib.sha256(data).hexdigest()
-        if item["mime"].startswith("image/") and (
-            signature := await asyncio.to_thread(image_signature, data)
-        ):
-            downloaded["visual"] = signature
+
+            def save():
+                signature = image_signature(data) if item["mime"].startswith("image/") else None
+                result = tools_files.export(home, data, item["name"], item["mime"])
+                result["sha256"] = hashlib.sha256(data).hexdigest()
+                if signature:
+                    result["visual"] = signature
+                return result
+
+            # Cancellation cannot stop a file write already running on another thread.
+            write = asyncio.create_task(asyncio.to_thread(save))
+            try:
+                row["meta"]["media"] = await asyncio.shield(write)
+            except asyncio.CancelledError:
+                tools_files.remove_export(home, (await write)["path"])
+                raise
         if item["mime"].split(";")[0].lower() == "text/calendar" or item["name"].lower().endswith(
             ".ics"
         ):
             row["meta"]["invitation"] = True
             row["body"] += "\n" + data[:16000].decode("utf-8", errors="replace")
-    except Exception as exc:  # noqa: BLE001 - retain the caption and report unavailable media
+    except Exception as exc:  # retain the caption and report unavailable media
+        if propagate:
+            raise
         item["status"] = "Download failed · " + type(exc).__name__
 
 
@@ -258,6 +268,151 @@ async def import_dialog(db, client, dialog, cutoff, choice, linked):
     return count
 
 
+def pending_telegram_images(db, cutoff):
+    # Stored ids are opaque. Search only chats with eligible, never-attempted images.
+    pending = {}
+    with db.db() as conn:
+        for key, chat, when in conn.execute(
+            """SELECT id,json_extract(meta,'$.chat'),date FROM records
+               WHERE source='Telegram' AND kind='message' AND date>=?
+               AND json_extract(meta,'$.media.status')=?
+               AND json_extract(meta,'$.media.mime') LIKE 'image/%'
+               AND json_extract(meta,'$.media.bytes') BETWEEN 1 AND ?
+               AND json_extract(meta,'$.media.path') IS NULL ORDER BY date DESC""",
+            (cutoff.isoformat(), HISTORICAL_MEDIA, MEDIA_LIMIT),
+        ):
+            pending.setdefault(chat, {})[key] = datetime.fromisoformat(when)
+    return pending
+
+
+async def recover_telegram_image(db, msg, peer, key, linked, allowed):
+    if expires(msg) or not allowed() or getattr(msg, "chat_id", None) != peer:
+        return
+    fresh = telegram_row(msg, peer, "Telegram")
+    original = db.get(key)
+    if not original or not fresh or fresh["id"] != key:
+        return
+    prior = original["meta"].get("media", {})
+    media = fresh["meta"].get("media")
+    if (
+        not media
+        or prior != media
+        or not media["mime"].startswith("image/")
+        or not 0 < (media["bytes"] or 0) <= MEDIA_LIMIT
+        or fresh["date"] != original["date"]
+        or fresh["body"] != original["body"]
+        or fresh["meta"]["outgoing"] != original["meta"]["outgoing"]
+        or fresh["meta"]["chat"] != original["meta"]["chat"]
+    ):
+        return
+
+    def check_size(received, _total):
+        if received > MEDIA_LIMIT:
+            raise ValueError("Image too large.")
+
+    await download(
+        db.path.parent,
+        fresh,
+        lambda: msg.download_media(file=bytes, progress_callback=check_size),
+        propagate=True,
+    )
+    saved = fresh["meta"]["media"]
+    changed = 0
+    try:
+        if not allowed():
+            return
+        # Never recreate a deletion or undo a live edit. Patching only the file also
+        # bypasses store_message and therefore never queues assistant work.
+        with db.db() as conn:
+            changed = conn.execute(
+                """UPDATE records SET meta=json_set(meta,'$.media',json(?))
+                   WHERE id=? AND kind='message' AND source='Telegram' AND date=? AND body=?
+                   AND json_extract(meta,'$.media')=json(?)
+                   AND EXISTS (SELECT 1 FROM preferences WHERE key='history.start.telegram'
+                               AND value=?)""",
+                (
+                    json.dumps(saved),
+                    key,
+                    original["date"],
+                    original["body"],
+                    json.dumps(prior),
+                    linked.isoformat(),
+                ),
+            ).rowcount
+    finally:
+        if not changed and saved.get("path"):
+            tools_files.remove_export(db.path.parent, saved["path"])
+    return bool(changed)
+
+
+async def telegram_images(db, client, dialogs, linked, choice):
+    """One pass on the authenticated watcher, independent of the import cursor."""
+    from telethon import errors, types
+
+    log = logging.getLogger(__name__)
+
+    def allowed():
+        state = setup.load(db.path.parent)
+        return (
+            state["complete"] and state["history"] == choice and linked_at(db, "telegram") == linked
+        )
+
+    if not linked or choice == "none" or not allowed():
+        return
+    pending = pending_telegram_images(db, history_cutoff(choice))
+    jobs = list(pending.items())
+    delayed = False
+    for chat, missing in jobs:
+        if (peer := dialogs.get(chat)) is None:
+            continue
+        try:
+            for category in (types.InputMessagesFilterPhotos, types.InputMessagesFilterDocument):
+                if not missing:
+                    break
+                await asyncio.sleep(1)
+                if not allowed():
+                    return
+                earliest = min(missing.values())
+                async for msg in client.iter_messages(
+                    peer,
+                    filter=category(),
+                    offset_date=max(missing.values()) + timedelta(seconds=1),
+                    wait_time=1,
+                ):
+                    if msg.date and msg.date < earliest:
+                        break
+                    key = identifier("Telegram", peer, msg.id)
+                    if key not in missing:
+                        continue
+                    await asyncio.sleep(0.3)
+                    if not allowed():
+                        return
+                    if await recover_telegram_image(db, msg, peer, key, linked, allowed):
+                        del missing[key]
+                        if not missing:
+                            break
+            # A completed filtered pass did not return a matching accessible image.
+            # Do not repeat those searches on every reconnect.
+            if missing and allowed():
+                with db.db() as conn:
+                    conn.executemany(
+                        """UPDATE records SET meta=json_set(meta,'$.media.status','Photo unavailable')
+                           WHERE source='Telegram' AND kind='message' AND id=?
+                           AND json_extract(meta,'$.media.path') IS NULL
+                           AND json_extract(meta,'$.media.status')=?""",
+                        [(key, HISTORICAL_MEDIA) for key in missing],
+                    )
+        except errors.FloodWaitError as error:
+            log.info("Telegram paused image retrieval for %d seconds", error.seconds)
+            await asyncio.sleep(error.seconds + 1)
+            if delayed:
+                return
+            delayed = True
+            jobs.append((chat, missing))
+        except (errors.RPCError, OSError, ValueError) as error:
+            log.info("Telegram image retrieval incomplete (%s)", type(error).__name__)
+
+
 async def telegram_live(db, msg, row, *, catchup=False):
     from telethon import errors, utils
 
@@ -314,6 +469,13 @@ async def read_telegram(db, watch=False):
     count = 0
     linked = linked_at(db, "telegram")
     choice = setup.load(home)["history"]
+    dialogs = {}
+
+    async def peers():
+        return dialogs
+
+    async def picture(peer):
+        return await client.download_profile_photo(peer, file=bytes, download_big=False)
 
     async def receive(event):
         nonlocal count
@@ -321,6 +483,7 @@ async def read_telegram(db, watch=False):
         if expires(msg) or event.chat_id is None:
             return
         chat = await event.get_chat()
+        dialogs[identifier("Telegram", event.chat_id)] = event.chat_id
         row = telegram_row(msg, event.chat_id, utils.get_display_name(chat), telegram_chat(chat))
         if not row:
             return
@@ -360,6 +523,8 @@ async def read_telegram(db, watch=False):
             if linked:
                 cutoff = min(cutoff, linked)
             async for dialog in client.iter_dialogs(ignore_migrated=True):
+                if watch:
+                    dialogs[identifier("Telegram", dialog.id)] = dialog.id
                 loaded = await import_dialog(db, client, dialog, cutoff, choice, linked)
                 count += loaded
                 db.status("Telegram", count, "Loading history")
@@ -367,12 +532,16 @@ async def read_telegram(db, watch=False):
         db.status("Telegram", count, "Receiving" if watch else "History imported")
         if watch:
             listener = asyncio.ensure_future(client.run_until_disconnected())
+            photos = asyncio.create_task(chat_images.refresh(db, "Telegram", peers, picture))
+            images = asyncio.create_task(telegram_images(db, client, dialogs, linked, choice))
             try:
                 await monitor_connection(db, "Telegram", [listener], lambda: client.is_connected())
                 await listener
             finally:
                 listener.cancel()
-                await asyncio.gather(listener, return_exceptions=True)
+                photos.cancel()
+                images.cancel()
+                await asyncio.gather(listener, photos, images, return_exceptions=True)
             raise ConnectionError("Telegram disconnected.")
     except (errors.ServerError, errors.TimedOutError) as error:
         raise ConnectionError("Telegram unavailable.") from error
@@ -837,17 +1006,21 @@ async def read_whatsapp(home, db, seconds):
         directory = await asyncio.to_thread(refresh_whatsapp, db)
         db.status("WhatsApp", count, "Receiving")
         monitor = asyncio.create_task(lost.wait())
-        recovery = asyncio.create_task(client.history.run()) if watch else None
+        background = []
+        if watch:
+            background = [
+                asyncio.create_task(client.history.run()),
+                asyncio.create_task(client.photos()),
+            ]
         try:
             await monitor_connection(
                 db, "WhatsApp", [monitor, task], lambda: client.is_connected, seconds
             )
         finally:
             monitor.cancel()
-            if recovery is not None:
-                recovery.cancel()
-                await asyncio.gather(recovery, return_exceptions=True)
-            await asyncio.gather(monitor, return_exceptions=True)
+            for job in background:
+                job.cancel()
+            await asyncio.gather(monitor, *background, return_exceptions=True)
         check_connection()
         if task.done():
             task.result()

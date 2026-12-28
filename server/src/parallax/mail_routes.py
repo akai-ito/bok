@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import mail_drafts as drafts
 from . import mailbox as mail
-from . import subscriptions
+from . import subscriptions, tools_mail
 from .mail import envelope, identifier
 
 
@@ -73,10 +73,10 @@ def install(app, home, db):
 
     changes = Lock()
 
-    def message(key, allow_moved=False):
+    def message(key, allow_moved=False, *, pointer=False):
         row = db.get(key)
         if row is None and key:
-            row = tools.library_item(home, db, key)
+            row = tools.lookup(db, key) if pointer else tools.library_item(home, db, key)
         if not row or row["kind"] != "mail" or not row["meta"].get("provider"):
             raise HTTPException(404, "Find this message in the connected account.")
         if row["meta"].get("movedTo") and not allow_moved:
@@ -160,16 +160,16 @@ def install(app, home, db):
     @app.post("/v1/mail/{key}/full")
     def full(key: str):
         with changes:
-            row = message(key)
-            with connect(home, row["meta"]["provider"]) as (client, cfg):
-                uid = mail.check_origin(client, cfg, row)
-                raw = drafts.raw_message(client, uid)
-                loaded = envelope(raw, uid, datetime.fromisoformat(row["date"]), body_limit=None)
-                if loaded["meta"]["messageID"] != row["meta"]["messageID"]:
-                    raise mail.MailError("The exact message could not be verified.")
-                row["body"] = loaded["body"]
-                row["meta"].update(loaded["meta"])
+            # A live search stores a pointer. Reopen it only once, in the same session
+            # used to verify the UID, folder and Message-ID before rendering.
+            ref = message(key, pointer=True)
+            with connect(home, ref["meta"]["provider"]) as (client, cfg):
+                row = tools_mail.current(client, cfg, ref, full=True, reading=True)
+                blocks = row["meta"].pop("mailBlocks", None)
+                tools.remember(db, [row])
                 db.put([row])
+                if blocks is not None:
+                    row["meta"]["mailBlocks"] = blocks
                 return row
 
     @app.post("/v1/mail/{key}/files")

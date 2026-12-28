@@ -742,3 +742,59 @@ def test_historical_mail_moved_back_to_inbox_is_not_new(tmp_path, account, monke
     mail.import_folder(db, box, cfg, "INBOX", False)
     with db.db() as c:
         assert c.execute("SELECT count(*) FROM attention").fetchone()[0] == 0
+
+
+def test_native_mail_reader_is_passive_and_previews_are_transient(tmp_path, account):
+    import base64
+    import io
+
+    from PIL import Image
+
+    _, box = account
+    msg = letter()
+    msg.clear_content()
+    msg.set_content("Text version")
+    msg.add_alternative(
+        """<html><head><title>Hidden</title></head><body>
+        <h1>Invitation</h1><p>View <a href="https://example.org/date">schedule</a></p>
+        <img src="cid:poster%40example.org" alt="Poster">
+        <img src="https://tracker.example.org/pixel">
+        <blockquote><p>Previous message</p></blockquote>
+        <script>secret()</script><a href="javascript:bad()">Unsafe</a>
+        <a href="https://password@example.org/">Credentials</a>
+        </body></html>""",
+        subtype="html",
+    )
+    data = io.BytesIO()
+    Image.new("RGB", (1000, 100), "blue").save(data, format="PNG")
+    msg.get_payload()[1].add_related(
+        data.getvalue(), maintype="image", subtype="png", cid="<poster@example.org>"
+    )
+    box.folders["INBOX"][1] = msg.as_bytes()
+    key = "k" * 40
+    with TestClient(make_app(tmp_path, key), headers={"Authorization": "Bearer " + key}) as c:
+        row = c.post("/v1/mail/search", json={"provider": "gmail", "folder": "INBOX"}).json()[0]
+        assert row["meta"]["hasHTML"] and "mailBlocks" not in row["meta"]
+        loaded = c.post(f"/v1/mail/{row['id']}/full", json={}).json()
+        assert loaded["body"].endswith("Text version")
+        blocks = loaded["meta"]["mailBlocks"]
+        assert blocks[0]["heading"] and blocks[0]["runs"][0]["text"] == "Invitation"
+        assert blocks[1]["runs"][1] == {"text": "schedule", "link": "https://example.org/date"}
+        assert blocks[2]["alt"] == "Poster"
+        assert Image.open(io.BytesIO(base64.b64decode(blocks[2]["image"]))).size == (900, 90)
+        assert blocks[3]["quoted"]
+        for hidden in ("Hidden", "secret", "javascript", "password", "tracker"):
+            assert hidden not in str(blocks)
+        assert "mailBlocks" not in Store(tmp_path).get(row["id"])["meta"]
+        assert box.readonly and not box.writes
+
+
+def test_native_mail_reader_rejects_broken_images_and_unsafe_links():
+    from parallax.mail_reading import blocks, web_link
+
+    msg = EmailMessage()
+    msg.set_content('<img src="cid:test" alt="A map"><p>Next</p>', subtype="html")
+    msg.add_related(b"bad", maintype="image", subtype="png", cid="<test>")
+    assert blocks(msg)[0]["runs"][0]["text"] == "A map"
+    for value in ("file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "https://["):
+        assert web_link(value) is None

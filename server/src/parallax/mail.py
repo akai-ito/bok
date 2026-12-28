@@ -53,7 +53,7 @@ def refs(value):
     return list(dict.fromkeys(re.findall(r"<([^<>\s]{1,995})>", str(value or ""))))
 
 
-def envelope(raw, uid, now, *, complete=True, body_limit=16000):
+def envelope(raw, uid, now, *, complete=True, body_limit=16000, reading=False):
     letter = email.message_from_bytes(raw, policy=email.policy.default)
     part = letter.get_body(preferencelist=("plain", "html"))
     try:
@@ -78,6 +78,11 @@ def envelope(raw, uid, now, *, complete=True, body_limit=16000):
     mid = str(letter.get("Message-ID", "")).strip().strip("<>")
     if not mid or any(c.isspace() or c in "<>" for c in mid):
         mid = None
+    meta = {"hasHTML": letter.get_body(preferencelist=("html",)) is not None}
+    if reading and meta["hasHTML"]:
+        from .mail_reading import blocks
+
+        meta["mailBlocks"] = blocks(letter)
     return {
         "id": identifier("mail", uid),
         "kind": "mail",
@@ -86,6 +91,7 @@ def envelope(raw, uid, now, *, complete=True, body_limit=16000):
         "date": when.astimezone(UTC).isoformat(),
         "source": "Mail",
         "meta": {
+            **meta,
             "sender": sender,
             "to": addresses(letter, "To"),
             "cc": addresses(letter, "Cc"),

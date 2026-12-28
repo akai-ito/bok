@@ -96,12 +96,13 @@ def forget_cache(db, provider, cfg):
         conn.execute("DELETE FROM preferences WHERE key=?", ("history.start." + provider,))
         if provider == "whatsapp":
             conn.execute(
-                "DELETE FROM preferences WHERE key='whatsapp.history' OR key GLOB 'whatsapp.cursor.*'"
+                "DELETE FROM preferences WHERE key IN ('whatsapp.history','whatsapp.last_pass') OR key GLOB 'whatsapp.cursor.*'"
             )
             conn.execute("DELETE FROM sync WHERE source='WhatsApp history'")
         if provider == "telegram":
             conn.execute("DELETE FROM preferences WHERE key GLOB 'telegram.history.*'")
         if provider in setup_auth.SESSIONS:
+            conn.execute("DELETE FROM preferences WHERE key GLOB ?", ("profile." + provider + ".*",))
             files = conn.execute(
                 """SELECT json_extract(meta,'$.media.path') FROM records
                 WHERE source=? AND kind='message' AND json_extract(meta,'$.media.path') IS NOT NULL""",

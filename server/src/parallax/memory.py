@@ -156,10 +156,18 @@ def edit(home, title, body, id=None, revision=None):
 
 def read(home, id):
     root = home / "memory"
-    rel = paths(root).get(id)
+    index = paths(root)
+    rel = index.get(id)
     if not rel:
         raise ValueError("Page not found.")
-    return dict(parse(root / rel, with_revision=True), **details(root, rel))
+    page = parse(root / rel, with_revision=True)
+    links = {}
+    for dest in set(re.findall(r"\]\(memory:([\w./-]+)\)", page["body"])):
+        file = Path(dest if dest.endswith(".md") else dest + ".md")
+        target = key(file)
+        if index.get(target) == file and target != id:
+            links[dest] = target
+    return dict(page, **details(root, rel), **({"links": links} if links else {}))
 
 
 def install(app, home):

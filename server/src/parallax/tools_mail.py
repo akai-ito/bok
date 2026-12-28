@@ -220,7 +220,7 @@ def mail_history(home, provider, days):
             yield from history
 
 
-def current(client, cfg, ref, *, full=False):
+def current(client, cfg, ref, *, full=False, reading=False):
     uid = imap.check_origin(client, cfg, ref)
     m = ref["meta"]
     row = imap.fetch_rows(client, cfg, m["folder"], m["validity"], [uid], sent=m["outgoing"])[0]
@@ -230,7 +230,9 @@ def current(client, cfg, ref, *, full=False):
         row["meta"]["isDraft"] = True
     if full:
         raw = drafts.raw_message(client, uid)
-        loaded = envelope(raw, uid, datetime.fromisoformat(row["date"]), body_limit=None)
+        loaded = envelope(
+            raw, uid, datetime.fromisoformat(row["date"]), body_limit=None, reading=reading
+        )
         if loaded["meta"]["messageID"] != m.get("messageID"):
             raise MailError("The full message did not match its preview.")
         row["body"] = loaded["body"]
