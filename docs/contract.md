@@ -147,11 +147,19 @@ reaches the selected model and aggregate usage still counts.
   earlier `answers`. Studio returns up to three clarifying questions or an editable draft.
 - POST `/v1/voice/speak` with `text` (1–300 characters), `voice`, `language` and Qwen `tone`
   or Voxtral `match_language`. Returns base64 WAV. See [presets](../deploy/voice_studio.py).
-- POST `/v1/voice/live` with WebRTC offer `sdp`, optional `thread` UUID and `model`.
-  Keep the NDJSON stream open for `answer` (remote SDP), `partial`, `exchange` and `error`.
-  Replace exchanges by turn ID. Audio flows directly to OpenAI. Bok saves transcripts,
-  tool activity and interrupted replies without recording audio. Calls use the last three
-  completed turns, current [chat grants](tools.md) and a 20-minute session limit.
+- POST `/v1/voice/live` with WebRTC offer `sdp`, a fresh `call` UUID, the originating
+  `thread` UUID and optional `model`. Keep the NDJSON stream open for `answer` (remote SDP),
+  `partial`, `exchange` and `error`. Keep the call on that thread while navigating.
+  Replace exchanges by turn ID, including late tool results. The `voiceInput` field in
+  the result is `speech` or `liveText`. Audio flows directly to OpenAI. Bok saves
+  transcripts and tool activity without recording audio. Calls use the current
+  [chat grants](tools.md) and a 20-minute session limit.
+- During a call, POST `/v1/voice/live/text` with the same `call` and `thread`, a new
+  `turn` UUID and `text` (1–12,000 characters). HTTP 200 returns `turn` after acknowledgement
+  and persistence. Use the same ID for the streamed exchange. A conflict returns 409.
+  On unconfirmed delivery (502), check the conversation before resending.
+- Chat and call history include up to six recent exchanges. A finished user utterance
+  survives an interrupted reply. Incomplete assistant speech is excluded from context.
 
 ## Notifications
 
