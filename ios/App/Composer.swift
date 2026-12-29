@@ -5,7 +5,9 @@ struct Composer: View {
 
   var body: some View {
     VStack(spacing: Measure.gap) {
-      if let panel = m.spokenChat.panel {
+      if let call = m.liveVoice {
+        LiveVoiceBar(call: call)
+      } else if let panel = m.spokenChat.panel {
         SpokenChatPanel(panel: panel).id(panel.id)
       } else {
         // Keep the editable field independent of the stream's updates to the turns array.
@@ -335,11 +337,14 @@ private struct ComposerField: View {
             }
           }
         }
-        .sheet(isPresented: $liveVoice) {
-          if let connection = m.connection {
-            LiveVoiceSheet(connection: connection, thread: m.thread, model: m.pickedModel)
-              .presentationDetents([.medium, .large])
+        .confirmationDialog("Live Codex Voice", isPresented: $liveVoice, titleVisibility: .visible) {
+          Button("Start live voice") {
+            guard m.spokenChat.canStart(in: m), m.mode == .codex, !m.temporary,
+              m.draftFor == nil, let server = m.connection else { return }
+            m.liveVoice = VoiceCall(in: m, server: server)
           }
+        } message: {
+          Text("OpenAI receives audio and recent chat text. Voice uses your Pro allowance and can search Bok and the web. Bok saves the transcript and activity here.")
         }
     }
   }

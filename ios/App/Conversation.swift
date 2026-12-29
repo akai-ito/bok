@@ -48,7 +48,7 @@ struct Conversation: View {
           }
         }
         ForEach(turns) { turn in
-          ExchangeView(turn: turn, streaming: turn.id == latest && m.busy, copied: $copied)
+          ExchangeView(turn: turn, streaming: turn.id == latest && (m.busy || m.liveVoice?.turn == turn.id), copied: $copied)
             .frame(
               maxWidth: .infinity,
               minHeight: turn.id == latest && turns.count > 1 ? viewport : nil,

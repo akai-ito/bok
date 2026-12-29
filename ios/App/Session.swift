@@ -160,6 +160,7 @@ struct Exchange: Identifiable {
 @MainActor @Observable final class Session {
   let notebookLinks = NotebookLinks()
   let spokenChat = SpokenChat()
+  var liveVoice: VoiceCall?
   var connection: Connection?
   init() {
     do { connection = try Connection.current() } catch { warning = error.localizedDescription }
@@ -430,6 +431,7 @@ struct Exchange: Identifiable {
     } catch {warning=error.localizedDescription}
   }
   func clear() {
+    liveVoice?.stop()
     showingSuggestions = false
     if temporary {
       stop()

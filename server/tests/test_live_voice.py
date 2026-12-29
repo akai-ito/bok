@@ -31,6 +31,7 @@ def voice(tmp_path, monkeypatch):
             assert not params["config"]["features.apps"]
             assert not params["config"]["features.shell_tool"]
             assert params["config"]["mcp_servers"] == {}
+            assert params["config"]["web_search"] == "live"
             assert {t["name"] for t in params["dynamicTools"]} == {
                 "open_item",
                 "search_sources",
@@ -43,6 +44,24 @@ def voice(tmp_path, monkeypatch):
 
         async def events():
             yield {"method": "thread/realtime/sdp", "params": {"sdp": "answer"}}
+            yield {
+                "method": "thread/realtime/transcript/delta",
+                "params": {"role": "user", "delta": "How"},
+            }
+            yield {
+                "method": "thread/realtime/transcript/done",
+                "params": {"role": "user", "text": "How do I greet someone?"},
+            }
+            yield {
+                "method": "item/completed",
+                "params": {
+                    "item": {
+                        "id": "web",
+                        "type": "webSearch",
+                        "action": {"type": "search", "query": "French greetings"},
+                    }
+                },
+            }
             yield {
                 "method": "thread/realtime/transcript/done",
                 "params": {"role": "assistant", "text": "Bonjour"},
@@ -75,9 +94,16 @@ def test_live_session(voice):
     db.finish("done", "Ready", {})
     db.begin("unfinished", thread, "Pending")
     response = client.post("/v1/voice/live", json={**OFFER, "thread": thread})
-    answer, transcript, error = map(json.loads, response.text.splitlines())
+    answer, partial, question, activity, transcript, error = map(
+        json.loads, response.text.splitlines()
+    )
     assert answer == {"type": "answer", "sdp": "answer"}
-    assert transcript["text"] == "Bonjour"
+    assert partial["text"] == "How"
+    assert question["turn"]["question"] == "How do I greet someone?"
+    assert activity["turn"]["result"]["tools"][0]["queries"] == ["French greetings"]
+    assert transcript["turn"]["answer"] == "Bonjour"
+    assert transcript["thread"] == thread
+    assert transcript["turn"]["result"]["tools"][0]["label"] == "Web search"
     assert error["type"] == "error" and "private" not in response.text
     start, stop = sent
     assert start["params"]["transport"] == {"type": "webrtc", **OFFER}
@@ -87,7 +113,11 @@ def test_live_session(voice):
         {"role": "assistant", "text": "Ready"},
     ]
     assert stop["method"] == "thread/realtime/stop"
-    assert len(db.history(thread)) == 2
+    saved = client.get("/v1/threads/" + thread).json()
+    assert len(saved) == 3
+    latest = next(t for t in saved if t["id"] == transcript["turn"]["id"])
+    assert latest["answer"] == "Bonjour"
+    assert latest["result"] == transcript["turn"]["result"]
 
 
 def test_rejects_overrides(voice):
@@ -116,3 +146,38 @@ def test_voice_tool_limits(tmp_path):
         text, _, ok = actor.call(name, args)
         assert not ok
         assert "unavailable" in text or "cannot export" in text
+
+
+def test_spoken_turns_and_interruption(voice):
+    from parallax.live_voice import Transcript
+
+    _, _, _, db = voice
+    log = Transcript(db, None, "sample")
+    assert not log.activity({"ref": "one", "state": "started", "label": "Search sources"})
+    first = log.spoken("user", "Check my notebook")
+    log.spoken("assistant", "I will check.")
+    log.activity({"ref": "one", "state": "finished", "outcome": "1 match"})
+    log.spoken("assistant", "Papillon.")
+    second = log.spoken("user", "And now?")
+    assert first["turn"]["id"] != second["turn"]["id"]
+    a, b = db.history(log.thread)
+    assert a["answer"] == "I will check.\n\nPapillon."
+    assert a["result"]["tools"][0]["state"] == "finished"
+    assert b["result"]["status"] == "interrupted"
+    assert b["result"]["tools"] == []
+
+
+def test_hang_up_preserves_partial_reply_without_duplicating_final(voice):
+    from parallax.live_voice import Transcript
+
+    _, _, _, db = voice
+    log = Transcript(db, None, "sample")
+    log.spoken("user", "Practise French")
+    log.partial = "Bon"
+    log.spoken("assistant", "Bonjour")
+    log.partial = "Ça va"
+    log.interrupted()
+    log.interrupted()
+    (saved,) = db.history(log.thread)
+    assert saved["answer"] == "Bonjour\n\nÇa va"
+    assert saved["result"]["status"] == "interrupted"
