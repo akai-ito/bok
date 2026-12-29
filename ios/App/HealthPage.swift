@@ -156,6 +156,7 @@ struct HealthPage: View {
           }
       }.presentationDetents(p == .add ? [.medium, .large] : [.large]).presentationDragIndicator(
         .visible)
+        .callInset(model.liveVoice, dismiss: { panel = nil })
     }
   }
   private func refreshIfNeeded() {

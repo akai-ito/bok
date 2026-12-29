@@ -105,9 +105,16 @@ struct VoiceSettings: View {
   var body: some View {
     Form {
       Section {
+        Label("Live Codex Voice", systemImage: "phone")
+      } header: {
+        Text("Calls")
+      } footer: {
+        Text("Tap the phone in a Codex chat to call Bok. Audio goes to OpenAI. You can type or move around Bok while talking. End stops the microphone and keeps the conversation.")
+      }
+      Section {
         VoicePickers()
       } header: {
-        Text("Spoken replies")
+        Text("Read aloud")
       } footer: {
         if prefs.voxtral {
           Text(
@@ -115,7 +122,7 @@ struct VoiceSettings: View {
               ? "Voxtral uses your chosen voice for English and a matching preset for other languages. Arabic has a male preset only."
               : "Voxtral keeps your chosen voice across languages. Pronunciation may vary.")
         } else {
-          Text("Qwen uses the selected voice and tone for all spoken replies.")
+          Text("Qwen uses the selected voice and tone for reading aloud.")
         }
       }
       Section {
@@ -130,7 +137,7 @@ struct VoiceSettings: View {
         }
       } footer: {
         Text(
-          "Chat, Read aloud and Mot juste share this choice. Only one speech model runs at a time.")
+          "Read aloud and Mot juste use this Studio voice.")
       }
       Section {
         Toggle("Review with Mot juste", isOn: $refine)
@@ -143,7 +150,7 @@ struct VoiceSettings: View {
       }
       Section {
         Text(
-          "Audio goes to your private Studio for transcription. Mute pauses the microphone. A pause in speech never sends a question."
+          "Tap the microphone to dictate. Audio goes to your private Studio for transcription. Mute pauses the microphone. A pause in speech never sends a question."
         ).font(.subheadline).foregroundStyle(Ink.passage)
       }
     }.onChange(of: prefs.engine) {

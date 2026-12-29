@@ -57,6 +57,10 @@ private struct ChatIndicators: View {
   @Environment(Session.self) private var m
 
   var body: some View {
+    if let call = m.liveVoice, items.contains(where: { $0.id == call.thread }) {
+      Image(systemName: "phone.fill").glyph(13).foregroundStyle(VoiceStyle.mint)
+        .accessibilityLabel("Call in progress")
+    }
     if items.contains(where: { m.chatActivity.running[$0.id] != nil }) {
       LoadingMark().controlSize(.small).accessibilityLabel("In progress")
     }
@@ -144,8 +148,9 @@ struct ChatRow: View {
     Button(
       archived ? "Restore" : "Archive",
       systemImage: archived ? "arrow.uturn.backward" : "archivebox"
-    ) { apply(.archive(!archived)) }
+    ) { apply(.archive(!archived)) }.disabled(m.liveVoice?.thread == item.id)
     Button("Delete", systemImage: "trash", role: .destructive) { deleting = true }
+      .disabled(m.liveVoice?.thread == item.id)
   }
   private func apply(_ action: ChatChange) {
     pending = true

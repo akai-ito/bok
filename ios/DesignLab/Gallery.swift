@@ -233,6 +233,35 @@ private struct ReadingExample: View {
   }
 }
 
+private struct CallExample: View {
+  @State private var began: Date? = Date.now.addingTimeInterval(-162)
+  @State private var muted = false
+  @State private var away = true
+  @State private var speaker = false
+
+  var body: some View {
+    HStack {
+      Spacer(minLength: 0)
+      if let began {
+        CallControls(
+          status: muted ? "Muted" : "Listening", connectedAt: began, muted: muted,
+          canMute: true, speaker: speaker, output: speaker ? "Speaker" : "iPhone",
+          externalOutput: false, audioPaused: false, mute: { muted.toggle() },
+          returnToCall: away ? { away = false } : nil, route: { speaker.toggle() },
+          end: { self.began = nil })
+      } else {
+        StartCallButton {
+          muted = false
+          speaker = false
+          away = true
+          began = .now
+        }
+      }
+      Spacer(minLength: 0)
+    }
+  }
+}
+
 private struct Motion: View {
   @Environment(\.reducedMotion) var reduce
   @State private var open = false
@@ -241,7 +270,9 @@ private struct Motion: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
       EffortPreview()
-      GroupLabel("Voice")
+      GroupLabel("Live call")
+      CallExample()
+      GroupLabel("Dictation")
       VStack(alignment: .leading, spacing: Measure.inset) {
         Label("Listening on Studio", systemImage: "mic.fill").font(TypeStyle.detail).foregroundStyle(VoiceStyle.sky)
         VoiceWords(text: "What makes a sentence succinct?")

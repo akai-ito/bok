@@ -201,6 +201,7 @@ struct Shell: View {
   @Environment(Session.self) var m
   @Environment(\.reducedMotion) var reduce
   @State private var librarySection: LibrarySection?
+  @Namespace private var callShape
   private var readingLibrary: Bool { m.area == .library && librarySection != nil }
   @AppStorage("training.inprogress") private var pendingTraining = Data()
   var body: some View {
@@ -234,6 +235,9 @@ struct Shell: View {
                 }
               }
               if m.area == .home {
+                if let call = m.liveVoice, call.isCurrent(in: m) {
+                  CallCaption(call: call)
+                }
                 Composer().padding(.horizontal, 16).transition(.opacity)
                   .onGeometryChange(for: CGFloat.self) {
                     $0.frame(in: .global).minY.rounded()
@@ -261,7 +265,10 @@ struct Shell: View {
           .onChange(of: m.account) { librarySection = nil }
       }.blur(radius: m.menu ? (reduce ? 0 : 14) : 0)
         .allowsHitTesting(!m.menu).accessibilityHidden(m.menu)
-      if m.menu { Sidebar().accessibilityHidden(m.sheet != nil).transition(Rhythm.slide(reduce)).zIndex(1) }
+      if m.menu {
+        Sidebar().callInset(m.liveVoice)
+          .accessibilityHidden(m.sheet != nil).transition(Rhythm.slide(reduce)).zIndex(1)
+      }
     }
     .animation(Rhythm.layer(reduce), value: m.menu)
     .animation(Rhythm.change(reduce), value: m.area)
@@ -286,8 +293,11 @@ struct Shell: View {
         m.libraryItem = nil
       }
     ) { page in
-      if page == .plans { PlansSheet() } else { Destination(page: page) }
+      Group {
+        if page == .plans { PlansSheet() } else { Destination(page: page) }
+      }.callInset(m.liveVoice)
     }
+    .sensoryFeedback(Feedback.record, trigger: m.liveVoice != nil) { _, active in active }
     .sensoryFeedback(Feedback.layer, trigger: m.menu)
     .sensoryFeedback(Feedback.selection, trigger: m.area)
     .sensoryFeedback(Feedback.send, trigger: m.sentCount)
@@ -300,7 +310,9 @@ struct Shell: View {
     case .library:
       NavigationStack {
         LibraryPage(section: $librarySection)
-          .overlay(alignment: .top) { header.controlBackdrop(top: true) }
+          .overlay(alignment: .top) {
+            if m.area == .library && !readingLibrary { header.controlBackdrop(top: true) }
+          }
           .navigationTitle("Library")
           .toolbar(.hidden, for: .navigationBar)
           .navigationDestination(item: $librarySection) { section in
@@ -308,11 +320,12 @@ struct Shell: View {
               .navigationBarTitleDisplayMode(.inline)
               .toolbar(.visible, for: .navigationBar)
           }
-      }
+      }.callInset(readingLibrary ? m.liveVoice : nil)
     }
   }
+
   private var header: some View {
-    HStack {
+    HStack(spacing: m.liveVoice == nil ? 6 : 2) {
       Button {
         m.composerFocused = false
         m.menu = true
@@ -322,8 +335,10 @@ struct Shell: View {
           Capsule().frame(width: 10, height: 1.8)
         }.roundGlass()
       }.accessibilityLabel("Menu")
-      Spacer()
-      if m.area != .home {
+      Spacer(minLength: 0)
+      if let call = m.liveVoice {
+        LiveVoiceBar(call: call).layoutPriority(1).matchedGeometryEffect(id: "call", in: callShape)
+      } else if m.area != .home {
         Text(m.area.rawValue).font(TypeStyle.headline)
       } else if m.temporary {
         Label("Temporary", systemImage: "clock.badge.xmark").font(TypeStyle.detail)
@@ -333,14 +348,19 @@ struct Shell: View {
         } label: {
           HStack(spacing: 7) {
             Circle().fill(Ink.review).frame(width: 6, height: 6)
-            Text("\(m.drafts.count) to review")
+            Text("\(m.drafts.count) to review").lineLimit(1)
             Image(systemName: "chevron.right").glyph(11)
           }
         }.font(TypeStyle.detail).frame(minHeight: Measure.hit).contentShape(Rectangle())
+        CallLauncher(compact: true).matchedGeometryEffect(id: "call", in: callShape)
+      } else {
+        CallLauncher(compact: false).matchedGeometryEffect(id: "call", in: callShape)
       }
-      Spacer()
+      Spacer(minLength: 0)
       if m.area == .home {
-        if m.turns.isEmpty && m.thread == nil {
+        if m.liveVoice != nil {
+          plans
+        } else if m.turns.isEmpty && m.thread == nil {
           if (m.composerFocused || !m.input.isEmpty || m.temporary) && m.draftFor == nil {
             Button {
               m.switchPrivacy()
@@ -349,6 +369,7 @@ struct Shell: View {
             }.accessibilityLabel("Temporary chat")
               .accessibilityValue(m.temporary ? "On" : "Off")
           }
+          plans
         } else {
           Button {
             m.fresh()
@@ -356,32 +377,19 @@ struct Shell: View {
             Image(systemName: "square.and.pencil").roundGlass()
           }.accessibilityLabel("New chat")
         }
-        if m.turns.isEmpty && m.thread == nil {
-        Button {
-          m.composerFocused = false
-          m.sheet = .plans
-        } label: {
-          TimelineView(.everyMinute) { context in
-            Image(systemName: "calendar").glyph(21)
-              .overlay {
-                Text(context.date.formatted(.dateTime.day())).font(
-                  .system(size: 10, weight: .semibold)
-                ).padding(.top, 5).frame(width: 16, height: 12).background(
-                  Ink.surface, in: .rect(cornerRadius: 2)
-                ).offset(y: 2)
-              }
-          }.roundGlass()
-        }.accessibilityLabel("Plans")
-        }
       } else if m.area == .health {
         Button {
           m.trainingDate = .now
           m.sheet = .workout
         } label: {
-          Label(pendingTraining.isEmpty ? "Start" : "Resume", systemImage: "dumbbell").font(
-            TypeStyle.filter
-          )
-          .padding(.horizontal, 12).frame(height: Measure.hit).glass()
+          if m.liveVoice != nil {
+            Image(systemName: "dumbbell").glyph().roundGlass()
+          } else {
+            Label(pendingTraining.isEmpty ? "Start" : "Resume", systemImage: "dumbbell").font(
+              TypeStyle.filter
+            )
+            .padding(.horizontal, 12).frame(height: Measure.hit).glass()
+          }
         }.accessibilityLabel("Log training")
       } else {
         Button {
@@ -390,12 +398,44 @@ struct Shell: View {
           Image(systemName: "magnifyingglass").glyph(18).roundGlass()
         }.accessibilityLabel("Search")
       }
-    }.padding(.horizontal, 17).padding(.top, 4)
+    }.padding(.horizontal, m.liveVoice == nil ? 17 : 12).padding(.top, 4)
+      .animation(Rhythm.unfold(reduce), value: m.liveVoice != nil)
+  }
+
+  private var plans: some View {
+    Button {
+      m.composerFocused = false
+      m.sheet = .plans
+    } label: {
+      TimelineView(.everyMinute) { context in
+        Image(systemName: "calendar").glyph(21)
+          .overlay {
+            Text(context.date.formatted(.dateTime.day())).font(
+              .system(size: 10, weight: .semibold)
+            ).padding(.top, 5).frame(width: 16, height: 12).background(
+              Ink.surface, in: .rect(cornerRadius: 2)
+            ).offset(y: 2)
+          }
+      }.roundGlass()
+    }.accessibilityLabel("Plans")
+  }
+}
+
+private struct CallCaption: View {
+  let call: VoiceCall
+
+  var body: some View {
+    if !call.partial.isEmpty {
+      Text(verbatim: call.partial).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        .multilineTextAlignment(.trailing).lineLimit(2).truncationMode(.head)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.horizontal, Measure.gutter).allowsHitTesting(false)
+        .accessibilityLabel("Partial transcript, \(call.partial)")
+    }
   }
 }
 
 struct HomePage: View {
-  @Environment(\.reducedMotion) private var reduce
   @Environment(Session.self) var m
   var body: some View {
     if m.opening {
@@ -409,13 +449,7 @@ struct HomePage: View {
         Button("Try again") { m.retryOpening() }.buttonStyle(.glass)
       }
     } else if m.turns.isEmpty {
-      ZStack {
-        if let call = m.liveVoice {
-          VoiceStage(call: call).transition(.opacity)
-        } else {
-          Welcome()
-        }
-      }.animation(Rhythm.unfold(reduce), value: m.liveVoice != nil)
+      Welcome()
     } else {
       Conversation(target: m.searchTurn, turns: m.turns).id(m.thread ?? "temporary")
     }

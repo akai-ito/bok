@@ -88,7 +88,6 @@ import SwiftUI
 struct StudioReader: View {
   let text: String
   let onClose: () -> Void
-  let onTurn: (() -> Void)?
   var language: String?
   var prefs = SpokenPreferences()
   @State private var detected = "English"
@@ -151,6 +150,7 @@ struct StudioReader: View {
         await read(generation)
       }
       .onChange(of: prefs.request("", language: "")) { restart(changedVoice: true) }
+      .onChange(of: model.liveVoice != nil, initial: true) { _, live in if live { close() } }
       .onChange(of: phase) { if phase == .background { close() } }
       .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification))
     { _ in close() }
@@ -173,13 +173,6 @@ struct StudioReader: View {
       Button(player.paused ? "Resume" : "Pause") { player.toggle() }.buttonStyle(VoiceAction())
     }
     Button(player.finished ? "Done" : "Stop") { close() }.buttonStyle(VoiceAction(role: .plain))
-    if let onTurn {
-      Spacer(minLength: 0)
-      Button("Your turn") {
-        player.stop()
-        onTurn()
-      }.buttonStyle(VoiceAction(role: .primary))
-    }
   }
 
   private func close() {
@@ -221,7 +214,8 @@ struct StudioReader: View {
             "voice/speak", method: "POST", json: JSONEncoder().encode(body))
           data = wave.wav
         }
-        guard !Task.isCancelled, generation == ticket, c == model.connection, phase != .background
+        guard !Task.isCancelled, generation == ticket, c == model.connection, phase != .background,
+          model.liveVoice == nil
         else { return }
         guard let clip = VoiceClip(wav: data) else { throw Failure("Invalid audio.") }
         if cache.count < 12 { cache[i] = data }
@@ -269,6 +263,7 @@ struct StudioReader: View {
 }
 
 struct HearPhrase: View {
+  @Environment(Session.self) private var m
   let label: String
   let text: String
   var language = "English"
@@ -279,15 +274,16 @@ struct HearPhrase: View {
       presented = true
     } label: {
       Label(label, systemImage: "speaker.wave.2").font(TypeStyle.detail)
-    }.frame(minHeight: Measure.hit)
+    }.frame(minHeight: Measure.hit).disabled(m.liveVoice != nil)
       .sheet(isPresented: $presented) {
-        StudioReader(text: text, onClose: { presented = false }, onTurn: nil, language: language)
+        StudioReader(text: text, onClose: { presented = false }, language: language)
           .padding().presentationDetents([.medium, .large])
       }
   }
 }
 
 struct SayAnswer: View {
+  @Environment(Session.self) private var m
   @Binding var text: String
   @State private var open = false
   @State private var sample: Data?
@@ -328,7 +324,7 @@ struct SayAnswer: View {
           .font(TypeStyle.detail)
         }
       }
-    }.frame(minHeight: Measure.hit)
+    }.frame(minHeight: Measure.hit).disabled(m.liveVoice != nil)
       .task(id: replay != nil) {
         guard let active = replay else { return }
         while active.isPlaying {
@@ -340,6 +336,7 @@ struct SayAnswer: View {
         stop()
         sample = nil
       }
+      .onChange(of: m.liveVoice != nil) { _, live in if live { stop() } }
       .onChange(of: phase) {
         if phase == .background {
           stop()

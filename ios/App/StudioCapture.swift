@@ -250,13 +250,6 @@ struct StudioCapture: View {
         HStack(spacing: Measure.gap) { actions }.fixedSize(horizontal: false, vertical: true)
         VStack(spacing: Measure.gap) { actions }
       }.padding(.top, Measure.gap)
-      if chat {
-        HStack {
-          Spacer()
-          VoiceChoice().tint(VoiceStyle.sky)
-          Spacer()
-        }
-      }
     }.voicePanel().tint(VoiceStyle.sky)
       .task { await capture() }
       .task {
@@ -270,6 +263,9 @@ struct StudioCapture: View {
         }
       }
       .onDisappear { stop() }
+      .onChange(of: session.liveVoice != nil) { _, live in
+        if live { interrupt() }
+      }
       .onChange(of: phase) { if phase == .background { interrupt() } }
       .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification))
     { _ in interrupt() }
@@ -339,7 +335,7 @@ struct StudioCapture: View {
       error = "Allow microphone access in Settings to speak to Bok."
       return
     }
-    guard !Task.isCancelled, !ended, phase != .background else { return }
+    guard !Task.isCancelled, !ended, phase != .background, session.liveVoice == nil else { return }
     do {
       let stream = try mic.start()
       tape = stream

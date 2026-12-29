@@ -1,29 +1,33 @@
 import SwiftUI
 
 struct Composer: View {
-  @Environment(\.reducedMotion) private var reduce
   @Environment(Session.self) private var m
 
   var body: some View {
     VStack(spacing: Measure.gap) {
-      if let call = m.liveVoice {
-        LiveVoiceBar(call: call).transition(Rhythm.lift(reduce))
-      } else if let panel = m.spokenChat.panel {
-        SpokenChatPanel(panel: panel).id(panel.id)
-      } else {
-        // Keep the editable field independent of the stream's updates to the turns array.
-        ComposerField(isHome: m.turns.isEmpty)
-      }
+      // The editable field, selection and keyboard outlive changes in call state.
+      ComposerField(isHome: m.turns.isEmpty)
     }
     .disabled(m.opening || m.openFailure != nil)
-    .animation(Rhythm.unfold(reduce), value: m.liveVoice != nil)
-    .sensoryFeedback(Feedback.record, trigger: m.liveVoice != nil) { _, active in active }
   }
 }
 
 private struct ComposerField: View {
   let isHome: Bool
-  private var placeholder: String { isHome ? "Ask anything" : "Send a message" }
+  private var currentCall: VoiceCall? {
+    guard let call = m.liveVoice, call.isCurrent(in: m) else { return nil }
+    return call
+  }
+  private var placeholder: String {
+    if currentCall != nil { return "Type to Bok" }
+    if m.liveVoice != nil { return "Message this chat" }
+    return isHome ? "Ask anything" : "Send a message"
+  }
+  private var canSend: Bool {
+    guard let call = currentCall else { return true }
+    return call.connected && !call.reconnecting && !call.sending
+      && m.attachment == nil && m.localFiles.isEmpty && m.draftFor == nil
+  }
   @Environment(Session.self) private var m
   @Environment(\.reducedMotion) private var reduce
   @Environment(\.dynamicTypeSize) private var type
@@ -61,12 +65,12 @@ private struct ComposerField: View {
               if m.input.isEmpty {
                 Text(placeholder).font(expanded ? .body : .callout)
                   .foregroundStyle(Ink.placeholder).lineLimit(1).minimumScaleFactor(0.8)
-                  .frame(maxWidth: .infinity, alignment: expanded ? .leading : .center)
+                  .frame(maxWidth: .infinity, alignment: expanded || currentCall != nil ? .leading : .center)
                   .allowsHitTesting(false).accessibilityHidden(true).transition(.identity)
               }
             }
-            .padding(.leading, expanded ? 17 : 47)
-            .padding(.trailing, long ? 2 : (expanded ? 17 : 47))
+            .padding(.leading, expanded || currentCall != nil ? 17 : 47)
+            .padding(.trailing, long ? 2 : (expanded || currentCall != nil ? 17 : 47))
             .padding(.top, expanded ? 12 : 0).padding(.bottom, expanded ? 7 : 0)
             .frame(minHeight: 45).contentShape(Rectangle()).onTapGesture { focus = true }
           if long {
@@ -80,13 +84,15 @@ private struct ComposerField: View {
           }
         }.padding(.bottom, expanded ? 44 : 0)
         HStack(spacing: 0) {
-          Button {
-            focus = false
-            m.sheet = .attach
-          } label: {
-            Image(systemName: "plus").glyph(21).frame(width: Measure.hit, height: Measure.hit)
-          }.accessibilityLabel("Attach")
-          if expanded { modelMenu }
+          if currentCall == nil {
+            Button {
+              focus = false
+              m.sheet = .attach
+            } label: {
+              Image(systemName: "plus").glyph(21).frame(width: Measure.hit, height: Measure.hit)
+            }.accessibilityLabel("Attach")
+            if expanded { modelMenu }
+          }
           Spacer(minLength: 0)
           if focus {
             Button {
@@ -145,11 +151,12 @@ private struct ComposerField: View {
           .autocorrectionDisabled(m.temporary).tint(.white)
           .accessibilityIdentifier("Large editor")
         HStack {
-          modelMenu
+          if currentCall == nil { modelMenu }
           Spacer()
           submission
         }
       }.padding(16).onAppear { editorFocus = true }
+        .callInset(m.liveVoice, dismiss: { expandedEditor = false })
     }
     .sheet(isPresented: $inspecting) {
       if let item = m.attachment {
@@ -166,7 +173,7 @@ private struct ComposerField: View {
                 Button("Done") { inspecting = false }
               }
             }
-        }
+        }.callInset(m.liveVoice, dismiss: { inspecting = false })
       }
     }
   }
@@ -313,45 +320,9 @@ private struct ComposerField: View {
           .frame(width: Measure.hit, height: Measure.hit)
       }.keyboardShortcut(.return, modifiers: .command)
         .accessibilityLabel("Send").accessibilityIdentifier("Send")
-        .disabled(m.opening || m.openFailure != nil)
-    } else if !expandedEditor && m.spokenChat.canStart(in: m) {
-      let available = m.mode == .codex && !m.temporary && m.draftFor == nil
-      Image(systemName: "waveform").glyph(19)
-        .frame(width: Measure.hit, height: Measure.hit)
-        .contentShape(Rectangle())
-        .gesture(
-          LongPressGesture(minimumDuration: 0.45).exclusively(before: TapGesture())
-            .onEnded { value in
-              switch value {
-              case .first: if available { startLive() }
-              case .second: startStudio()
-              }
-            }
-        )
-        .accessibilityLabel("Start voice chat")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { startStudio() }
-        .accessibilityActions {
-          if available { Button("Live Codex Voice") { startLive() } }
-        }
-        .accessibilityHint(available ? "Hold for Live Codex Voice" : "")
+        .disabled(m.opening || m.openFailure != nil || !canSend)
+    } else if !expandedEditor && m.liveVoice == nil {
+      DictationButton()
     }
-  }
-
-  private func startStudio() {
-    focus = false
-    m.spokenChat.begin(in: m)
-  }
-
-  private func startLive() {
-    guard m.spokenChat.canStart(in: m), m.liveVoice == nil, m.mode == .codex, !m.temporary,
-      m.draftFor == nil, let server = m.connection, m.area == .home, !m.menu, m.sheet == nil,
-      UIApplication.shared.applicationState == .active
-    else { return }
-    focus = false
-    m.composerFocused = false
-    let call = VoiceCall(in: m, server: server)
-    m.liveVoice = call
-    call.start()
   }
 }

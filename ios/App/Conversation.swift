@@ -28,6 +28,12 @@ struct Conversation: View {
     return !last.answer.isEmpty || last.surface != nil
   }
 
+  private func isStreaming(_ turn: Exchange) -> Bool {
+    if m.busy { return true }
+    guard let call = m.liveVoice, call.turn == turn.id else { return false }
+    return call.speaking || turn.tools.contains { $0.state == "started" }
+  }
+
   var body: some View {
     let start = firstUpdate.flatMap { id in m.turns.firstIndex { $0.id == id } } ?? 0
     let turns = m.turns.dropFirst(start)
@@ -48,7 +54,9 @@ struct Conversation: View {
           }
         }
         ForEach(turns) { turn in
-          ExchangeView(turn: turn, streaming: turn.id == latest && (m.busy || m.liveVoice?.turn == turn.id), copied: $copied)
+          ExchangeView(
+            turn: turn, streaming: turn.id == latest && isStreaming(turn), copied: $copied
+          )
             .frame(
               maxWidth: .infinity,
               minHeight: turn.id == latest && turns.count > 1 ? viewport : nil,
@@ -87,14 +95,21 @@ struct Conversation: View {
       if phase == .interacting { readingManually = true }
       if phase == .idle, let thread, m.thread == thread, !m.temporary {
         let g = context.geometry
+        if g.contentOffset.y + g.containerSize.height >= g.contentSize.height + g.contentInsets.bottom - 4 {
+          readingManually = false
+        }
         m.reading[thread] = max(0, g.contentOffset.y + g.contentInsets.top)
       }
     }
     // Anchor the question once. An answer growing below the fold never pulls the reader down.
     .onChange(of: latest, initial: true) { old, id in
       guard let id, m.searchTurn == nil else { return }
+      // A spoken turn can arrive while the user is reading an earlier answer.
+      // Only an explicit jump or a scroll back to the bottom should resume following.
+      if old != id, readingManually, m.liveVoice?.isCurrent(in: m) == true { return }
       readingManually = false
       if let thread, !m.temporary, let y = m.reading[thread], old == id, y > 1 {
+        readingManually = m.liveVoice?.isCurrent(in: m) == true
         position.scrollTo(y: y)
       } else if turns.count == 1 {
         position.scrollTo(edge: .top)
@@ -127,6 +142,7 @@ struct Conversation: View {
       Color.clear.frame(height: 44).allowsHitTesting(false).overlay(alignment: .bottom) {
         if moreBelow {
           Button {
+            readingManually = false
             withAnimation(reduce ? nil : Rhythm.change(false)) { position.scrollTo(edge: .bottom) }
           } label: {
             Image(systemName: "arrow.down").glyph(15, weight: .semibold)
@@ -351,7 +367,7 @@ private struct ReplyActions: View {
       ShareLink(item: text) {
         Image(systemName: "square.and.arrow.up").frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Share")
-      if !turn.interrupted && !turn.disconnected && !turn.answer.isEmpty {
+      if m.liveVoice == nil && !turn.interrupted && !turn.disconnected && !turn.answer.isEmpty {
         ReadReply(turn: turn)
       }
       if !m.temporary {

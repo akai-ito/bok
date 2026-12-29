@@ -1,207 +1,175 @@
 import SwiftUI
 
-/// Speak only the reply to the turn this session started.
-@MainActor @Observable final class SpokenChat {
-  struct Panel: Identifiable {
-    enum Step {
-      case recording
-      case submitting(String)
-      case waiting
-      case speaking(String)
-    }
-    let id = UUID()
-    let step: Step
-    let account: UUID
-    let thread: String?
-    let temporary: Bool
-    let turn: UUID?
-    let sent: Int
+/// A call uses the chat's Codex connection. Dictation has its own Studio microphone.
+struct CallLauncher: View {
+  var compact: Bool
+  @Environment(Session.self) private var m
+  @AppStorage("liveCodexDisclosure") private var informed = false
+  @State private var explaining = false
 
-    @MainActor init(_ step: Step, in m: Session) {
-      self.step = step
-      account = m.account
-      thread = m.thread
-      temporary = m.temporary
-      turn = m.turns.last?.id
-      sent = m.sentCount
-    }
+  private var available: Bool {
+    m.connection != nil && m.liveVoice == nil && m.mode == .codex && !m.temporary
+      && m.draftFor == nil && !m.busy && m.followUps.isEmpty && m.turns.last?.disconnected != true
+      && !m.opening && m.openFailure == nil && m.attachment == nil && m.localFiles.isEmpty
+  }
 
-    @MainActor func matches(_ m: Session) -> Bool {
-      guard account == m.account, thread == m.thread, temporary == m.temporary,
-        turn == m.turns.last?.id, sent == m.sentCount,
-        m.area == .home, !m.menu, m.sheet == nil, !m.opening, m.openFailure == nil,
-        m.connection != nil, m.attachment == nil, m.localFiles.isEmpty
-      else { return false }
-      if case .submitting(let text) = step { return m.input == text && !m.busy }
-      return m.input.isEmpty
+  var body: some View {
+    if available {
+      StartCallButton(compact: compact) {
+        if informed { start() } else { explaining = true }
+      }
+      .accessibilityHint("Live audio goes to OpenAI. Keep typing in this chat.")
+      .alert("Call Bok with OpenAI?", isPresented: $explaining) {
+        Button("Cancel", role: .cancel) {}
+        Button("Start call") { start() }
+      } message: {
+        Text(
+          "Live audio goes to OpenAI. Bok uses your chat permissions and saves the transcript here. The microphone stays on as you move around Bok until you mute or end the call."
+        )
+      }
     }
   }
 
-  private(set) var panel: Panel?
-
-  func canStart(in m: Session) -> Bool {
-    panel == nil && m.connection != nil && !m.busy && m.input.isEmpty && m.attachment == nil
-      && m.localFiles.isEmpty
-      && !m.opening && m.openFailure == nil && m.turns.last?.disconnected != true
-  }
-
-  func begin(in m: Session) {
-    guard canStart(in: m), m.area == .home, !m.menu, m.sheet == nil,
+  private func start() {
+    guard available, let server = m.connection, m.area == .home, !m.menu, m.sheet == nil,
       UIApplication.shared.applicationState == .active
     else { return }
-    m.composerFocused = false
-    panel = Panel(.recording, in: m)
-  }
-
-  fileprivate func close(_ origin: Panel) {
-    if origin.id == panel?.id { panel = nil }
-  }
-
-  fileprivate func transcript(_ text: String, send: Bool, from origin: Panel, in m: Session) {
-    guard origin.id == panel?.id, origin.matches(m), !m.busy else {
-      close(origin)
-      return
-    }
-    let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !question.isEmpty else {
-      close(origin)
-      return
-    }
-    m.acceptDictation(question)
-    let active = UIApplication.shared.applicationState == .active
-    if send && active {
-      panel = Panel(.submitting(question), in: m)
-    } else {
-      close(origin)
-      m.composerFocused = active
-    }
-  }
-
-  fileprivate func submit(_ origin: Panel, in m: Session) async {
-    guard case .submitting(let text) = origin.step, origin.id == panel?.id, origin.matches(m),
-      !Task.isCancelled, UIApplication.shared.applicationState == .active
-    else {
-      close(origin)
-      return
-    }
-    // Session.send appends the turn before returning. A new chat receives its thread here.
-    await m.send()
-    guard origin.id == panel?.id, m.account == origin.account,
-      m.temporary == origin.temporary, origin.thread == nil || origin.thread == m.thread,
-      m.sentCount == origin.sent + 1, let turn = m.turns.last, turn.id != origin.turn,
-      turn.question == text, !Task.isCancelled, UIApplication.shared.applicationState == .active
-    else {
-      close(origin)
-      return
-    }
-    panel = Panel(.waiting, in: m)
-  }
-
-  fileprivate func completed(_ origin: Panel, in m: Session) {
-    guard case .waiting = origin.step, origin.id == panel?.id, !m.busy else { return }
-    guard origin.matches(m), let turn = m.turns.last, !turn.interrupted, !turn.disconnected,
-      UIApplication.shared.applicationState == .active
-    else {
-      close(origin)
-      return
-    }
-    let speech = SpokenAnswer.prose(turn.answer)
-    guard !speech.isEmpty else {
-      close(origin)
-      return
-    }
-    panel = Panel(.speaking(speech), in: m)
+    informed = true
+    let call = VoiceCall(in: m, server: server)
+    m.liveVoice = call
+    call.start()
   }
 }
 
-struct SpokenChatPanel: View {
-  let panel: SpokenChat.Panel
+struct LiveVoiceBar: View {
+  let call: VoiceCall
+  var returnFromSheet: (() -> Void)?
+  @Environment(Session.self) private var m
+
+  private var here: Bool {
+    call.isCurrent(in: m) && m.area == .home && !m.menu && m.sheet == nil && returnFromSheet == nil
+  }
+
+  var body: some View {
+    CallControls(
+      status: call.status, connectedAt: call.connectedAt, muted: call.muted,
+      canMute: call.connected && !call.audioPaused, speaker: call.connected ? call.speaker : nil,
+      output: call.outputName, externalOutput: call.externalOutput, audioPaused: call.audioPaused,
+      mute: { CallAudio.shared.mute(call) }, returnToCall: returnAction,
+      route: { toggleRoute() }, end: { CallAudio.shared.end(call) })
+  }
+
+  private var returnAction: (() -> Void)? {
+    if here { return nil }
+    return {
+      returnFromSheet?()
+      m.returnToCall()
+    }
+  }
+
+  private func toggleRoute() {
+    do { try CallAudio.shared.toggleSpeaker(call) }
+    catch { m.warning = "Couldn’t switch call audio." }
+  }
+}
+
+extension View {
+  /// Reserve space above full-screen content and presented sheets without covering their controls.
+  func callInset(_ call: VoiceCall?, dismiss: (() -> Void)? = nil) -> some View {
+    safeAreaInset(edge: .top, spacing: 0) {
+      if let call {
+        LiveVoiceBar(call: call, returnFromSheet: dismiss)
+          .padding(.top, Measure.gap).padding(.bottom, Measure.tight)
+          .frame(maxWidth: .infinity).controlBackdrop(top: true)
+      }
+    }
+  }
+}
+
+struct DictationButton: View {
   @Environment(Session.self) private var m
   @Environment(\.scenePhase) private var phase
-
+  @State private var recording: Origin?
   @AppStorage("refineDictation") private var review = false
   @State private var reviewing: Transcript?
+
   private struct Transcript: Identifiable {
     let id = UUID()
     let text: String
     let refine: Bool
   }
 
-  private func close() { m.spokenChat.close(panel) }
-
-  var body: some View {
-    Group {
-      if panel.matches(m) {
-        controls
-      } else {
-        Color.clear.frame(height: 0)
-      }
-    }
-    .onChange(of: panel.matches(m), initial: true) { _, valid in if !valid { close() } }
-    .onChange(of: m.connection) { close() }
-    .onChange(of: phase) {
-      // Capture owns permission prompts and interrupted drafts. A pending answer
-      // must never begin speaking when the app comes back into the foreground.
-      if case .recording = panel.step { return }
-      if phase != .active { close() }
-    }
-    .onDisappear { close() }
+  private struct Origin: Identifiable {
+    let id = UUID()
+    let account: UUID
+    let thread: String?
+    let temporary: Bool
+    let sent: Int
   }
 
-  @ViewBuilder private var controls: some View {
-    switch panel.step {
-    case .recording:
-      StudioCapture(
-        onFinish: { text in
-          if review {
-            reviewing = Transcript(text: text, refine: true)
-          } else {
-            m.spokenChat.transcript(text, send: true, from: panel, in: m)
+  private var available: Bool {
+    m.liveVoice == nil && m.connection != nil && !m.busy && m.input.isEmpty
+      && m.attachment == nil && m.localFiles.isEmpty && m.followUps.isEmpty
+      && !m.opening && m.openFailure == nil && m.turns.last?.disconnected != true
+      && m.area == .home && !m.menu && m.sheet == nil
+  }
+
+  var body: some View {
+    if available {
+      Button {
+        guard available, phase == .active else { return }
+        m.composerFocused = false
+        recording = Origin(
+          account: m.account, thread: m.thread, temporary: m.temporary, sent: m.sentCount)
+      } label: {
+        Image(systemName: "mic").glyph(19).frame(width: Measure.hit, height: Measure.hit)
+      }.accessibilityLabel("Dictate").accessibilityHint("Transcribe on your Mac Studio.")
+        .sheet(item: $recording, onDismiss: { reviewing = nil }) { origin in
+          StudioCapture(
+            onFinish: { text in
+              if review {
+                reviewing = Transcript(text: text, refine: true)
+              } else {
+                accept(text, send: true, from: origin)
+              }
+            },
+            onEdit: { reviewing = Transcript(text: $0, refine: false) },
+            onCancel: { recording = nil }, chat: true, review: review
+          )
+          .padding(Measure.inset)
+          .onChange(of: m.thread) { recording = nil }
+          .onChange(of: m.account) { recording = nil }
+          .onChange(of: m.connection) { recording = nil }
+          .presentationDetents([.medium, .large])
+          .presentationDragIndicator(.visible)
+          .sheet(item: $reviewing) { value in
+            PromptReview(original: value.text, autoReview: value.refine) { text, send in
+              reviewing = nil
+              accept(text, send: send, from: origin)
+            }
           }
-        },
-        onEdit: { reviewing = Transcript(text: $0, refine: false) },
-        onCancel: close, chat: true, review: review
-      )
-      .sheet(item: $reviewing) { value in
-        PromptReview(original: value.text, autoReview: value.refine) { text, send in
-          reviewing = nil
-          m.spokenChat.transcript(text, send: send, from: panel, in: m)
         }
+    }
+  }
+
+  private func accept(_ text: String, send: Bool, from origin: Origin) {
+    guard recording?.id == origin.id else { return }
+    recording = nil
+    let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !question.isEmpty, available, origin.account == m.account, origin.thread == m.thread,
+      origin.temporary == m.temporary, origin.sent == m.sentCount
+    else { return }
+    m.acceptDictation(question)
+    if send && phase == .active {
+      Task {
+        guard origin.account == m.account, origin.thread == m.thread, origin.temporary == m.temporary,
+          origin.sent == m.sentCount, m.input == question, m.liveVoice == nil, phase == .active,
+          m.area == .home, !m.menu, m.sheet == nil, m.attachment == nil, m.localFiles.isEmpty
+        else { return }
+        await m.send()
       }
-    case .submitting:
-      WorkingLabel(title: "Sending your question")
-        .task { await m.spokenChat.submit(panel, in: m) }
-    case .waiting:
-      VStack(alignment: .leading, spacing: Measure.gap) {
-        WorkingLabel(title: "Bok will read the reply aloud")
-        HStack {
-          Button("Text only") { close() }
-          Spacer()
-          Button("Stop answer") {
-            guard m.spokenChat.panel?.id == panel.id, panel.matches(m) else { return }
-            close()
-            m.stop()
-          }
-        }.font(TypeStyle.filter).frame(minHeight: Measure.hit)
-      }
-      .padding(Measure.content).tile()
-      .onChange(of: m.busy, initial: true) {
-        guard phase == .active else {
-          close()
-          return
-        }
-        m.spokenChat.completed(panel, in: m)
-      }
-    case .speaking(let text):
-      StudioReader(
-        text: text, onClose: close,
-        onTurn: {
-          guard m.spokenChat.panel?.id == panel.id, panel.matches(m), phase == .active else {
-            return
-          }
-          close()
-          m.spokenChat.begin(in: m)
-        })
+    } else {
+      m.composerFocused = phase == .active
     }
   }
 }
@@ -219,7 +187,7 @@ struct ReadReply: View {
 
   var body: some View {
     Button {
-      guard phase == .active, m.spokenChat.panel == nil else { return }
+      guard phase == .active, m.liveVoice == nil else { return }
       let speech = SpokenAnswer.prose(turn.answer)
       guard !speech.isEmpty else {
         m.warning = "There’s no prose to read in this reply."
@@ -230,14 +198,14 @@ struct ReadReply: View {
       Image(systemName: "speaker.wave.2").frame(width: Measure.hit, height: Measure.hit)
     }
     .accessibilityLabel("Read aloud")
-    .disabled(m.spokenChat.panel != nil)
+    .disabled(m.liveVoice != nil)
     .sheet(item: $reading) { item in
-      StudioReader(text: item.text, onClose: { reading = nil }, onTurn: nil)
+      StudioReader(text: item.text, onClose: { reading = nil })
         .padding(Measure.gutter)
         .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
     }
     .onChange(
-      of: reading != nil && (phase != .active || m.area != .home || m.sheet != nil || m.menu)
+      of: reading != nil && (phase != .active || m.area != .home || m.sheet != nil || m.menu || m.liveVoice != nil)
     ) {
       _, hidden in if hidden { reading = nil }
     }
