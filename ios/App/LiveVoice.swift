@@ -11,6 +11,10 @@ import SwiftUI
   private(set) var turn: UUID?
   private(set) var connected = false
   private(set) var muted = false
+  var speaker: Bool?
+  #if DEBUG
+    var lastOutput = "unknown"
+  #endif
   private var ended = false
   private var partial = ""
   private var liveAnswer = ""
@@ -130,9 +134,14 @@ import SwiftUI
     }
   }
 
-  func stop(_ reason: String? = nil) {
+  func stop(_ reason: String? = nil, source: StaticString = #function) {
     guard !ended else { return }
     ended = true
+    #if DEBUG
+      // Keep only the latest termination path, never error text or call content.
+      try? "\(source) · \(lastOutput)".write(
+        to: URL.cachesDirectory.appending(path: "voice-end.txt"), atomically: true, encoding: .utf8)
+    #endif
     if let m = session, m.liveVoice === self {
       markUnanswered(in: m)
       m.liveVoice = nil
@@ -167,7 +176,7 @@ import SwiftUI
       try server.check(response)
       for try await line in bytes.lines {
         guard !Task.isCancelled, !ended, let m = session, matches(m) else {
-          stop()
+          stop(source: "chat changed")
           return
         }
         let update = try JSONDecoder().decode(Update.self, from: Data(line.utf8))
@@ -194,14 +203,14 @@ import SwiftUI
           if update.role == "assistant" { liveAnswer = "" }
           try show(saved, thread: target, in: m)
         case "error":
-          stop(update.text)
+          stop(update.text, source: "server error")
           return
         default: break
         }
       }
-      stop()
+      stop(source: "server stream ended")
     } catch {
-      stop((error as? Failure)?.message ?? "Couldn’t connect to live voice.")
+      stop((error as? Failure)?.message ?? "Couldn’t connect to live voice.", source: "connection error")
     }
   }
 }
@@ -222,6 +231,19 @@ struct LiveVoiceBar: View {
           .background(call.muted ? Ink.primary : Ink.quietControl, in: Circle())
           .contentTransition(.symbolEffect(.replace))
       }.accessibilityLabel(call.muted ? "Unmute" : "Mute").disabled(!call.connected)
+      Button {
+        do { try CallAudio.shared.toggleSpeaker(call) }
+        catch { m.warning = "Couldn’t switch call audio." }
+      } label: {
+        Image(systemName: call.speaker == true ? "speaker.wave.3.fill" : "speaker.wave.1.fill")
+          .glyph().foregroundStyle(call.speaker == true ? Ink.canvas : Ink.primary)
+          .frame(width: Measure.hit, height: Measure.hit)
+          .background(call.speaker == true ? Ink.primary : Ink.quietControl, in: Circle())
+          .contentTransition(.symbolEffect(.replace))
+      }
+      .accessibilityLabel("Speaker")
+      .accessibilityValue(call.speaker == true ? "On" : "Off")
+      .disabled(call.speaker == nil)
       VStack(spacing: Measure.tight) {
         if m.turns.isEmpty {
           Text("Live Codex Voice").font(TypeStyle.cardTitle)

@@ -23,6 +23,9 @@ import Foundation
     provider.setDelegate(self, queue: .main)
     audio.useManualAudio = true
     audio.isAudioEnabled = false
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(routeChanged(_:)),
+      name: AVAudioSession.routeChangeNotification, object: nil)
   }
 
   func start(_ target: VoiceCall) {
@@ -37,6 +40,30 @@ import Foundation
 
   func mute(_ target: VoiceCall) {
     request(CXSetMutedCallAction(call: target.id, muted: !target.muted), for: target)
+  }
+
+  @objc private nonisolated func routeChanged(_ notification: Notification) {
+    Task { @MainActor in self.updateSpeaker() }
+  }
+
+  private var usingSpeaker: Bool {
+    audio.currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+  }
+
+  private func updateSpeaker() {
+    guard let call else { return }
+    #if DEBUG
+      if active, let port = audio.currentRoute.outputs.first { call.lastOutput = port.portType.rawValue }
+    #endif
+    call.speaker = active ? usingSpeaker : nil
+  }
+
+  func toggleSpeaker(_ target: VoiceCall) throws {
+    guard call === target, active else { return }
+    audio.lockForConfiguration()
+    defer { audio.unlockForConfiguration() }
+    try audio.overrideOutputAudioPort(usingSpeaker ? .none : .speaker)
+    updateSpeaker()
   }
 
   func end(_ target: VoiceCall) {
@@ -111,7 +138,7 @@ import Foundation
     }
     self.call = nil
     audio.isAudioEnabled = false
-    call.stop()
+    call.stop(source: "CallKit end action")
     action.fulfill()
   }
 
@@ -119,19 +146,21 @@ import Foundation
     audio.audioSessionDidActivate(session)
     active = true
     audio.isAudioEnabled = call != nil
+    updateSpeaker()
   }
 
   func provider(_ provider: CXProvider, didDeactivate session: AVAudioSession) {
     audio.isAudioEnabled = false
     if active { audio.audioSessionDidDeactivate(session) }
     active = false
+    updateSpeaker()
   }
 
   func providerDidReset(_ provider: CXProvider) {
     let previous = call
     call = nil
     self.provider(provider, didDeactivate: .sharedInstance())
-    previous?.stop()
+    previous?.stop(source: "CallKit reset")
   }
 
   func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {
@@ -197,7 +226,7 @@ import Foundation
     let state = dataChannel.readyState
     Task { @MainActor [weak self] in
       if state == .open { self?.call?.didConnect() }
-      if state == .closed { self?.call?.stop() }
+      if state == .closed { self?.call?.stop(source: "WebRTC channel closed") }
     }
   }
 
