@@ -26,6 +26,7 @@ from . import (
     practice,
     routing,
     setup,
+    visual_lab,
     voice,
 )
 from . import memory as notebook
@@ -120,6 +121,7 @@ def make_app(home, key, *, runner=routing.run):
         return db.get(key)
 
     slots = asyncio.Semaphore(3)
+    visual_lab.install(app, db, slots)
 
     @app.middleware("http")
     async def owner(req: Request, call_next):
@@ -141,7 +143,14 @@ def make_app(home, key, *, runner=routing.run):
             return Response(status_code=413)
         if (
             req.url.path.startswith(
-                ("/v1/mail/", "/v1/chat", "/v1/discoveries", "/v1/practice", "/v1/voice/")
+                (
+                    "/v1/visual-lab",
+                    "/v1/mail/",
+                    "/v1/chat",
+                    "/v1/discoveries",
+                    "/v1/practice",
+                    "/v1/voice/",
+                )
             )
             and (home / "setup.json").exists()
             and not setup.load(home)["complete"]

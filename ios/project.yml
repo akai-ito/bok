@@ -11,6 +11,9 @@ settings:
     CURRENT_PROJECT_VERSION: 1
     ASSETCATALOG_COMPILER_APPICON_NAME: ""
 packages:
+  OpenUI:
+    url: https://github.com/thesysdev/openui.git
+    exactVersion: 1.3.1
   WebRTC:
     url: https://github.com/stasel/WebRTC.git
     exactVersion: 159.0.0
@@ -61,6 +64,10 @@ targets:
           - CFBundleURLSchemes: [parallaxpersonal]
     dependencies:
       - target: Glance
+      - package: OpenUI
+        product: OpenUI
+      - package: OpenUI
+        product: OpenUIIntelligentUI
       - package: WebRTC
       - package: ParallaxLogic
   Glance:

@@ -28,6 +28,7 @@ enum LibrarySection: String, Hashable {
 struct LibraryPage: View {
   @Environment(Session.self) private var m
   @Environment(\.dynamicTypeSize) private var size
+  @State private var answerLab = false
   @State private var unreadChats = 0
   @State private var bookmarks: [Item]?
   @State private var request = UUID()
@@ -222,6 +223,15 @@ struct LibraryPage: View {
     VStack(alignment: .leading, spacing: 0) {
       Divider().padding(.bottom, Measure.inset)
       DisclosureGroup("Utilities") {
+        Button {
+          answerLab = true
+        } label: {
+          Label("Answer Lab", systemImage: "rectangle.split.2x1")
+            .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+            .contentShape(Rectangle())
+        }.sheet(isPresented: $answerLab) {
+          AnswerLab(connection: m.connection).preferredColorScheme(.dark)
+        }
       Button {
         m.sheet = .usage
       } label: {
