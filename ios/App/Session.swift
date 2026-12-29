@@ -606,7 +606,7 @@ struct Exchange: Identifiable {
         return Exchange(
           id: UUID(uuidString: $0.id) ?? UUID(), question: $0.question, answer: $0.answer,
           panel: $0.result.panel, files: $0.result.files ?? [], model: $0.result.model, draft: $0.result.draft,
-          notice: stopped ? "Interrupted" : nil, elapsed: $0.result.elapsed,
+          notice: nil, elapsed: $0.result.elapsed,
           attachmentTitle: $0.result.attachmentTitle,
           uploads: $0.result.uploads ?? [],
           interrupted: stopped)

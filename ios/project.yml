@@ -11,6 +11,9 @@ settings:
     CURRENT_PROJECT_VERSION: 1
     ASSETCATALOG_COMPILER_APPICON_NAME: ""
 packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: 159.0.0
   ParallaxLogic:
     path: Logic
 targets:
@@ -47,6 +50,7 @@ targets:
         NSMicrophoneUsageDescription: Speak to Bok or practise a sentence. Local voice uses your Mac Studio. Live Codex Voice sends audio to OpenAI when you start a call.
         NSContactsUsageDescription: Match people you choose to look up with their contact cards on this device.
         NSCalendarsFullAccessUsageDescription: Find the exact occurrence you tapped and display its Calendar details.
+        UIBackgroundModes: [audio, voip]
         NSSupportsLiveActivities: true
         NSHealthUpdateUsageDescription: Save strength workouts and missing sleep you choose to add to Apple Health.
         NSHealthShareUsageDescription: Show sleep, workouts, Mindful Minutes, steps, distance and heart readings in Bok. Health data stays on this device.
@@ -57,6 +61,7 @@ targets:
           - CFBundleURLSchemes: [parallaxpersonal]
     dependencies:
       - target: Glance
+      - package: WebRTC
       - package: ParallaxLogic
   Glance:
     type: app-extension

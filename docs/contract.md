@@ -163,10 +163,12 @@ of the repository and out of other users' clients.
 
 ### Live Codex Voice (experimental)
 
-Long-press the waveform in a regular Codex chat, choose **Live Codex Voice**
-and confirm **Start live voice**. A tap still starts Studio voice. The live
-bar replaces the composer until the call ends. It supports mute and hang-up.
-Switching chats or leaving the app closes the connection.
+Hold the waveform in a regular Codex chat to start a call directly. Tap it
+for Studio voice. iOS asks for microphone access on first use. CallKit
+manages audio activation, mute and hang-up. The call can continue with the
+screen locked or another app open. Changing chats, leaving the chat area
+in Bok or force-quitting Bok ends it. Calls stay out of Phone Recents.
+The Codex server session has a 20-minute limit.
 
 Authenticated `POST /v1/voice/live` takes a WebRTC offer `sdp`, optional chat UUID
 `thread` and optional Codex `model`. The NDJSON response keeps the call open.
@@ -174,10 +176,11 @@ Events by `type` are `answer` (remote `sdp`), `partial` (transcript `role` and
 incremental `text`), `exchange` (chat `thread`, stored `turn` and, when speech
 is finalized, `role`) and `error` (`text`). Replace the same turn by ID.
 A finalized question starts a saved turn. Replies and activity update it.
-A partial reply at hang-up is marked interrupted. Bok stores no recording.
+A partial reply at hang-up stays marked interrupted in storage. The chat
+omits the generic interruption label. Bok stores no recording.
 
 The server uses its ChatGPT Pro sign-in for a fresh Codex v3 session. Audio
-travels directly between WebKit and OpenAI. Chat context covers up to the last
+travels directly between native WebRTC on iPhone and OpenAI. Chat context covers up to the last
 three turns, completed messages only, with 1,000 trailing characters each.
 Spoken requests can be delegated to the same Codex tools as typed chat.
 After setup this includes source and memory tools, edits and file tools.

@@ -278,7 +278,7 @@ private struct ExchangeView: View {
         Button("Reconnect to answer", systemImage: "arrow.clockwise") { m.resume(turn.id) }
           .buttonStyle(.glass).disabled(m.busy)
       }
-      if turn.interrupted && !m.busy && m.turns.last?.id == turn.id && m.input != turn.fullQuestion {
+      if turn.interrupted && turn.notice != nil && !m.busy && m.turns.last?.id == turn.id && m.input != turn.fullQuestion {
         Button("Edit question", systemImage: "pencil") {
           if (!m.input.isEmpty && m.input != turn.fullQuestion)
             || (m.attachment != nil && m.attachment?.title != turn.attachmentTitle)

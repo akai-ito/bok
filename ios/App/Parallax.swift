@@ -267,6 +267,9 @@ struct Shell: View {
     }
     .animation(Rhythm.layer(reduce), value: m.menu)
     .animation(Rhythm.change(reduce), value: m.area)
+    .onChange(of: m.liveVoice?.matches(m)) { _, matches in
+      if matches == false { m.liveVoice?.stop() }
+    }
 
     .simultaneousGesture(
       DragGesture(minimumDistance: 20, coordinateSpace: .global).onEnded { v in
@@ -409,6 +412,7 @@ struct Shell: View {
 }
 
 struct HomePage: View {
+  @Environment(\.reducedMotion) private var reduce
   let hero: Namespace.ID
   @Environment(Session.self) var m
   var body: some View {
@@ -423,7 +427,13 @@ struct HomePage: View {
         Button("Try again") { m.retryOpening() }.buttonStyle(.glass)
       }
     } else if m.turns.isEmpty {
-      Welcome(hero: hero)
+      ZStack {
+        if let call = m.liveVoice {
+          VoiceStage(call: call).transition(.opacity)
+        } else {
+          Welcome(hero: hero)
+        }
+      }.animation(Rhythm.unfold(reduce), value: m.liveVoice != nil)
     } else {
       Conversation(target: m.searchTurn, turns: m.turns).id(m.thread ?? "temporary")
     }

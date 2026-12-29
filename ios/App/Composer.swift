@@ -1,12 +1,13 @@
 import SwiftUI
 
 struct Composer: View {
+  @Environment(\.reducedMotion) private var reduce
   @Environment(Session.self) private var m
 
   var body: some View {
     VStack(spacing: Measure.gap) {
       if let call = m.liveVoice {
-        LiveVoiceBar(call: call)
+        LiveVoiceBar(call: call).transition(Rhythm.lift(reduce))
       } else if let panel = m.spokenChat.panel {
         SpokenChatPanel(panel: panel).id(panel.id)
       } else {
@@ -15,6 +16,8 @@ struct Composer: View {
       }
     }
     .disabled(m.opening || m.openFailure != nil)
+    .animation(Rhythm.unfold(reduce), value: m.liveVoice != nil)
+    .sensoryFeedback(Feedback.record, trigger: m.liveVoice != nil) { _, active in active }
   }
 }
 
@@ -29,7 +32,6 @@ private struct ComposerField: View {
   @State private var selection: TextSelection?
   @State private var expandedEditor = false
   @State private var inspecting = false
-  @State private var liveVoice = false
   @State private var choiceCount = 0
 
   private var expanded: Bool {
@@ -322,30 +324,43 @@ private struct ComposerField: View {
         .accessibilityLabel("Send").accessibilityIdentifier("Send")
         .disabled(m.opening || m.openFailure != nil)
     } else if !expandedEditor && m.spokenChat.canStart(in: m) {
-      Button {
-        focus = false
-        m.spokenChat.begin(in: m)
-      } label: {
-        Image(systemName: "waveform").glyph(19)
-          .frame(width: Measure.hit, height: Measure.hit)
-      }.accessibilityLabel("Start voice chat")
-        .contextMenu {
-          if m.mode == .codex && !m.temporary && m.draftFor == nil {
-            Button("Live Codex Voice", systemImage: "waveform.circle") {
-              focus = false
-              liveVoice = true
+      let available = m.mode == .codex && !m.temporary && m.draftFor == nil
+      Image(systemName: "waveform").glyph(19)
+        .frame(width: Measure.hit, height: Measure.hit)
+        .contentShape(Rectangle())
+        .gesture(
+          LongPressGesture(minimumDuration: 0.45).exclusively(before: TapGesture())
+            .onEnded { value in
+              switch value {
+              case .first: if available { startLive() }
+              case .second: startStudio()
+              }
             }
-          }
+        )
+        .accessibilityLabel("Start voice chat")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { startStudio() }
+        .accessibilityActions {
+          if available { Button("Live Codex Voice") { startLive() } }
         }
-        .confirmationDialog("Live Codex Voice", isPresented: $liveVoice, titleVisibility: .visible) {
-          Button("Start live voice") {
-            guard m.spokenChat.canStart(in: m), m.mode == .codex, !m.temporary,
-              m.draftFor == nil, let server = m.connection else { return }
-            m.liveVoice = VoiceCall(in: m, server: server)
-          }
-        } message: {
-          Text("Voice uses your chat permissions. With full access, spoken requests can run server commands and change files without another prompt. OpenAI receives audio and recent chat text. Bok saves the transcript and activity here.")
-        }
+        .accessibilityHint(available ? "Hold for Live Codex Voice" : "")
     }
+  }
+
+  private func startStudio() {
+    focus = false
+    m.spokenChat.begin(in: m)
+  }
+
+  private func startLive() {
+    guard m.spokenChat.canStart(in: m), m.liveVoice == nil, m.mode == .codex, !m.temporary,
+      m.draftFor == nil, let server = m.connection, m.area == .home, !m.menu, m.sheet == nil,
+      UIApplication.shared.applicationState == .active
+    else { return }
+    focus = false
+    m.composerFocused = false
+    let call = VoiceCall(in: m, server: server)
+    m.liveVoice = call
+    call.start()
   }
 }
