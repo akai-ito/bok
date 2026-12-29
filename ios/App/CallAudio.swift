@@ -39,11 +39,29 @@ import Foundation
   }
 
   func mute(_ target: VoiceCall) {
-    request(CXSetMutedCallAction(call: target.id, muted: !target.muted), for: target)
+    guard call === target, target.connected else { return }
+    // Silence the track immediately even if CallKit takes time to acknowledge.
+    let shouldMute = !target.muted
+    if shouldMute { target.setMuted(true) }
+    request(CXSetMutedCallAction(call: target.id, muted: shouldMute), for: target)
   }
 
   @objc private nonisolated func routeChanged(_ notification: Notification) {
-    Task { @MainActor in self.updateSpeaker() }
+    let info = notification.userInfo
+    let reason = info?[AVAudioSessionRouteChangeReasonKey] as? UInt
+    let previous = info?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+    let removed = reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+      && previous?.outputs.contains(where: {
+        $0.portType != .builtInReceiver && $0.portType != .builtInSpeaker
+      }) == true
+    Task { @MainActor in
+      if removed, let call = self.call {
+        // Do not resume a private conversation on the phone's speaker.
+        self.audio.isAudioEnabled = false
+        call.pauseAudio(true)
+      }
+      self.updateSpeaker()
+    }
   }
 
   private var usingSpeaker: Bool {
@@ -52,14 +70,24 @@ import Foundation
 
   private func updateSpeaker() {
     guard let call else { return }
+    let port = active ? audio.currentRoute.outputs.first : nil
     #if DEBUG
-      if active, let port = audio.currentRoute.outputs.first { call.lastOutput = port.portType.rawValue }
+      if let port { call.lastOutput = port.portType.rawValue }
     #endif
     call.speaker = active ? usingSpeaker : nil
+    call.outputName = port?.portName
+    call.externalOutput = port.map {
+      $0.portType != .builtInReceiver && $0.portType != .builtInSpeaker
+    } ?? false
   }
 
   func toggleSpeaker(_ target: VoiceCall) throws {
-    guard call === target, active else { return }
+    guard call === target, active, target.connected else { return }
+    if target.audioPaused {
+      target.pauseAudio(false)
+      audio.isAudioEnabled = true
+      return
+    }
     audio.lockForConfiguration()
     defer { audio.unlockForConfiguration() }
     try audio.overrideOutputAudioPort(usingSpeaker ? .none : .speaker)
@@ -71,7 +99,8 @@ import Foundation
       target.stop()
       return
     }
-    target.setMuted(true)
+    target.beginEnding()
+    audio.isAudioEnabled = false
     request(CXEndCallAction(call: target.id), for: target)
   }
 
@@ -145,7 +174,7 @@ import Foundation
   func provider(_ provider: CXProvider, didActivate session: AVAudioSession) {
     audio.audioSessionDidActivate(session)
     active = true
-    audio.isAudioEnabled = call != nil
+    audio.isAudioEnabled = call?.allowsAudio == true
     updateSpeaker()
   }
 
@@ -226,7 +255,9 @@ import Foundation
     let state = dataChannel.readyState
     Task { @MainActor [weak self] in
       if state == .open { self?.call?.didConnect() }
-      if state == .closed { self?.call?.stop(source: "WebRTC channel closed") }
+      if state == .closed, let call = self?.call {
+        call.stop(call.connected ? "Voice connection lost." : nil, source: "WebRTC channel closed")
+      }
     }
   }
 
@@ -234,23 +265,5 @@ import Foundation
     _ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer
   ) {}
 
-  func sample(visible: Bool) {
-    if peer.connectionState == .failed || peer.connectionState == .closed {
-      call?.stop("Voice connection lost.")
-      return
-    }
-    guard visible else { return }
-    peer.statistics { @Sendable [weak self] report in
-      var input = 0.0
-      var output = 0.0
-      for entry in report.statistics.values {
-        guard let level = (entry.values["audioLevel"] as? NSNumber)?.doubleValue else { continue }
-        if entry.type == "media-source" { input = level }
-        if entry.type == "inbound-rtp" { output = level }
-      }
-      Task { @MainActor [weak self, input, output] in
-        self?.call?.levels(input: input, output: output)
-      }
-    }
-  }
+  var connectionState: RTCPeerConnectionState { peer.connectionState }
 }

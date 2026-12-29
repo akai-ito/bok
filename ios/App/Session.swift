@@ -63,7 +63,7 @@ enum Sheet: String, Identifiable {
     }
   }
 }
-struct Exchange: Identifiable {
+struct Exchange: CallTurn {
   var id = UUID()
   let question: String
   var isUpdate = false
@@ -158,9 +158,11 @@ struct Exchange: Identifiable {
 }
 @MainActor @Observable final class Session {
   let notebookLinks = NotebookLinks()
-  let spokenChat = SpokenChat()
   var liveVoice: VoiceCall?
-  var connection: Connection?
+  var connection: Connection? {
+    didSet { if connection != oldValue { liveVoice?.stop(source: "server changed") } }
+  }
+  private var callSubmissions = Set<String>()
   init() {
     do { connection = try Connection.current() } catch { warning = error.localizedDescription }
   }
@@ -290,6 +292,8 @@ struct Exchange: Identifiable {
   var localEdits: [String: String] = [:]
   var checks: [UUID: Set<Int>] = [:]
   func resetAccount() {
+    liveVoice?.stop(source: "account reset")
+    callSubmissions.removeAll()
     notebookLinks.clear()
     UserDefaults.standard.removeObject(forKey: "motJuste")
     UserDefaults.standard.removeObject(forKey: "motJusteSkips")
@@ -371,12 +375,55 @@ struct Exchange: Identifiable {
     guard turns.isEmpty, thread == nil else { return }
     editor.togglePrivacy()
   }
+
+  // Reserve an identity before microphone permission, so even a first utterance
+  // received from another screen has exactly one destination.
+  func reserveCallThread() -> String {
+    if let thread { return thread }
+    let target = UUID().uuidString.lowercased()
+    thread = target
+    rememberSelection()
+    return target
+  }
+
+  func withCallHistory<T>(_ target: String, _ change: (inout [Exchange]) -> T) -> T {
+    if thread == target { return change(&turns) }
+    return change(&cached[target, default: []])
+  }
+
+  func returnToCall() {
+    guard let call = liveVoice, call.matches(self) else { return }
+    if thread != call.thread {
+      clear()
+      thread = call.thread
+      turns = cached.removeValue(forKey: call.thread) ?? []
+      resumeEditor(call.thread)
+    }
+    searchTurn = nil
+    menu = false
+    sheet = nil
+    area = .home
+  }
+
+  func releaseCallThread(_ target: String) {
+    guard liveVoice?.thread != target, !callSubmissions.contains(target),
+      (thread == target ? turns : cached[target] ?? []).isEmpty
+    else { return }
+    // A call that never produced a message shouldn't leave a phantom chat.
+    if thread == target { thread = nil }
+    else { editor.releaseUnsent(thread: target) }
+    cached[target] = nil
+    order.removeAll { $0 == target }
+    choices[target] = nil
+  }
+
   private func remember(_ id: String, _ values: [Exchange]) {
     order.removeAll { $0 == id }
     order.append(id)
     cached[id] = values
     if order.count > 10,
       let evict = order.first(where: { key in
+        if liveVoice?.thread == key || callSubmissions.contains(key) { return false }
         if let turn = cached[key]?.last { return tasks[turn.id] == nil }
         return true
       })
@@ -401,6 +448,7 @@ struct Exchange: Identifiable {
     do {
       let item: Item=try await c.fetch("updates")
       guard c==connection else{return}
+      if item.id == liveVoice?.thread { returnToCall(); return }
       if thread==item.id && busy { warning="Finish your current answer to reload updates."; return }
       if thread==item.id {clear()}
       cached.removeValue(forKey:item.id)
@@ -408,11 +456,10 @@ struct Exchange: Identifiable {
     } catch {warning=error.localizedDescription}
   }
   func clear() {
-    liveVoice?.stop()
     if temporary {
       stop()
       discardLocalState(turns)
-    } else if let thread, !turns.isEmpty {
+    } else if let thread, !turns.isEmpty || liveVoice?.thread == thread || callSubmissions.contains(thread) {
       remember(thread, turns)
     }
     editor.leave(thread: thread)
@@ -490,6 +537,12 @@ struct Exchange: Identifiable {
   func changeChat(_ item: Item, action: ChatChange) async throws {
     guard let c = connection else { throw Failure("Connect to the server to manage chats.") }
     let id = item.id
+    if liveVoice?.thread == id || callSubmissions.contains(id) {
+      switch action {
+      case .rename: break
+      case .archive, .delete: throw Failure("End the call before archiving or deleting this chat.")
+      }
+    }
     let history = thread == id ? turns : cached[id] ?? []
     if let last = history.last, tasks[last.id] != nil {
       throw Failure("Wait for this answer to finish first.")
@@ -531,6 +584,11 @@ struct Exchange: Identifiable {
       return
     }
     let target = item.meta?.match.flatMap { UUID(uuidString: $0) }
+    if liveVoice?.thread == item.id {
+      returnToCall()
+      searchTurn = target
+      return
+    }
     if thread == item.id && !turns.isEmpty {
       searchTurn = target
       sheet = nil
@@ -586,6 +644,10 @@ struct Exchange: Identifiable {
       return
     }
     guard !busy, !opening, openFailure == nil else { return }
+    if let thread, callSubmissions.contains(thread) {
+      warning = "Waiting for the previous message to reach the call."
+      return
+    }
     guard !mode.needsStudio || hasStudio else {
       warning = "This mode needs a configured Mac Studio. Choose Codex to continue."
       return
@@ -594,6 +656,39 @@ struct Exchange: Identifiable {
     guard !q.isEmpty else { return }
     guard !editor.current.isTooLong else {
       warning = "Shorten the message to 12,000 characters."
+      return
+    }
+    if let call = liveVoice, call.thread == thread {
+      guard call.isCurrent(in: self), call.connected, !call.reconnecting, !call.sending else {
+        warning = "Wait for the call to connect."
+        return
+      }
+      guard attachment == nil, localFiles.isEmpty, !temporary else {
+        warning = "End the call to send attachments or a private message."
+        return
+      }
+      let original = input
+      let owner = account
+      let id = UUID()
+      callSubmissions.insert(call.thread)
+      sentCount += 1
+      defer {
+        callSubmissions.remove(call.thread)
+        if owner == account && call.startedNewThread { releaseCallThread(call.thread) }
+      }
+      do {
+        try await call.send(q, turn: id)
+      } catch {
+        guard owner == account, connection == self.connection else { return }
+        // The stream and receipt can race. An observed exchange is authoritative.
+        let observed = withCallHistory(call.thread) { $0.contains { $0.id == id } }
+        if !observed {
+          warning = "Couldn’t confirm delivery. Check the call chat before sending again."
+          return
+        }
+      }
+      guard owner == account, connection == self.connection else { return }
+      editor.acceptCallText(original, inBackground: thread == call.thread ? nil : call.thread)
       return
     }
     selection = UUID()

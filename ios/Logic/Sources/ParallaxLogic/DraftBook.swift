@@ -123,6 +123,24 @@ public struct DraftBook<Source: Sendable>: Sendable {
     }
   }
 
+  /// A silent call can end before the new conversation exists on the server.
+  public mutating func releaseUnsent(thread: String) {
+    if let draft = replies.removeValue(forKey: thread) { freshQuestions.append(draft) }
+  }
+
+  /// Only an acknowledged send can clear its draft. The user may have switched
+  /// chats or continued editing while the receipt crossed the network.
+  public mutating func acceptCallText(_ text: String, inBackground thread: String? = nil) {
+    if let thread {
+      guard replies[thread]?.text == text else { return }
+      replies[thread]?.text = ""
+      replies[thread]?.dictated = false
+      if replies[thread]?.isEmpty == true { replies[thread] = nil }
+    } else if current.text == text {
+      self.text = ""
+    }
+  }
+
   public mutating func resume(thread: String? = nil) {
     guard current.isEmpty, !current.temporary else { return }
     if let thread {

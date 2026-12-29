@@ -9,6 +9,7 @@ struct ReplyFile: Decodable, Identifiable, Sendable {
 
 struct Event: Decodable, Sendable {
   let type, status, attachmentTitle, detail, outcome, notice: String?
+  let voiceInput: String?
   let command: String?
   let matches: [Item]?
   let update, failed: Bool?
