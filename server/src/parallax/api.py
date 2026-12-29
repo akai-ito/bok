@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from . import agent, conversations, discoveries, mail_routes, mailbox, personal, practice, routing, setup
 from . import memory as notebook
-from . import dictation, voice
+from . import dictation, live_voice, voice
 from .answers import LIST_RULES, RULES, ChecklistOutput, Output, checklist_request
 from .engine import ModelError, available_models
 from .store import Store, stamp
@@ -85,6 +85,7 @@ def make_app(home, key, *, runner=routing.run):
     conversations.install(app, db)
     practice.install(app, db, runner)
     dictation.install(app, db, runner)
+    live_voice.install(app, home, db)
     voice.install(app, home)
     mail_routes.install(app, home, db)
     personal.install(app, home, db)

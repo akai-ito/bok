@@ -421,6 +421,38 @@ async def turn_events(stream, tid, assistant):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def thread_options(root, model, assistant, *, search=False, shell=False):
+    instructions = INSTRUCTIONS
+    if assistant:
+        instructions += assistant.instructions()
+    options = {
+        "ephemeral": True,
+        "approvalPolicy": "never",
+        "sandbox": "danger-full-access" if shell else "read-only",
+        "cwd": root,
+        "developerInstructions": instructions + (WEB_PRESENTATION if search else ""),
+        "config": {
+            "web_search": "live" if search else "disabled",
+            "features.shell_tool": shell,
+            "features.apps": False,
+            "features.multi_agent": False,
+            "mcp_servers": {},
+        },
+    }
+    if assistant:
+        options["dynamicTools"] = [
+            {
+                "type": "function",
+                "name": tool["name"],
+                "description": tool["description"],
+                "inputSchema": tool["parameters"],
+            }
+            for tool in assistant.catalog()
+        ]
+    options["model"] = model
+    return options
+
+
 async def codex(
     question: str, model: str, *, search=False, effort=None, assistant=None, steering=None
 ) -> AsyncIterator[dict]:
@@ -440,34 +472,7 @@ async def codex(
             raise ModelError("The selected model is unavailable on this account. Check Models.")
         if effort is not None and effort not in choice["efforts"]:
             raise ModelError("That reasoning effort is unavailable for this model.")
-        instructions = INSTRUCTIONS
-        if assistant:
-            instructions += assistant.instructions()
-        options = {
-            "ephemeral": True,
-            "approvalPolicy": "never",
-            "sandbox": "danger-full-access" if shell else "read-only",
-            "cwd": root,
-            "developerInstructions": instructions + (WEB_PRESENTATION if search else ""),
-            "config": {
-                "web_search": "live" if search else "disabled",
-                "features.shell_tool": shell,
-                "features.apps": False,
-                "features.multi_agent": False,
-                "mcp_servers": {},
-            },
-        }
-        if assistant:
-            options["dynamicTools"] = [
-                {
-                    "type": "function",
-                    "name": tool["name"],
-                    "description": tool["description"],
-                    "inputSchema": tool["parameters"],
-                }
-                for tool in assistant.catalog()
-            ]
-        options["model"] = model
+        options = thread_options(root, model, assistant, search=search, shell=shell)
         thread = await rpc(2, "thread/start", options)
         if thread["model"] != model:
             raise ModelError("Codex did not select the requested model. The request stopped.")

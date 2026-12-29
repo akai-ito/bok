@@ -161,6 +161,22 @@ API data directory. Keep the listener on loopback port 18749. For separate hosts
 a private SSH forward from API loopback to Studio loopback. Keep credentials out
 of the repository and out of other users' clients.
 
+### Live Codex Voice (experimental)
+
+Long-press the waveform in a regular Codex chat and choose **Live Codex Voice**.
+A tap still starts Studio voice. **Start** sends a WebRTC offer to authenticated
+`POST /v1/voice/live` with `sdp`, optional chat UUID `thread` and optional Codex
+`model`. Keep the NDJSON response open. Events by `type` are `answer` (remote
+`sdp`), `transcript` (`role`, `text`), `lookup` and `error` (`text`). Closing
+the sheet ends the call and cancels the stream.
+
+The server requires its existing ChatGPT Pro sign-in and starts a fresh Codex
+v3 session. Audio travels directly between WebKit and OpenAI. The session can
+use the last 1,000 characters per message from three completed turns and, after
+setup, Bok source search, item reading and mailbox information. No attachment
+exports, edits, shell, apps or added MCPs. Bok keeps its normal tool audit.
+The spoken transcript stays out of Bok chat history. Plan usage limits apply.
+
 ## Discoveries in context
 
 When background work is enabled, the Studio can select public subjects from a new message

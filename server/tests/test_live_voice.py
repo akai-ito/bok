@@ -1,0 +1,118 @@
+import json
+from contextlib import asynccontextmanager
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from parallax import engine
+from parallax.api import make_app
+
+OFFER = {"sdp": "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}
+
+
+@pytest.fixture
+def voice(tmp_path, monkeypatch):
+    key = "x" * 44
+    app = make_app(tmp_path, key)
+    setup = tmp_path / "setup.json"
+    setup.write_text('{"complete":true,"chat_full":true}')
+    setup.chmod(0o600)
+    sent = []
+    account = {"type": "chatgpt", "planType": "prolite"}
+
+    @asynccontextmanager
+    async def server():
+        async def rpc(_, method, params):
+            if method == "account/read":
+                return {"account": account}
+            assert method == "thread/start"
+            assert params["sandbox"] == "read-only"
+            assert not params["config"]["features.apps"]
+            assert not params["config"]["features.shell_tool"]
+            assert params["config"]["mcp_servers"] == {}
+            assert {t["name"] for t in params["dynamicTools"]} == {
+                "open_item",
+                "search_sources",
+                "mailbox_info",
+            }
+            return {"thread": {"id": "voice"}, "modelProvider": "openai", "model": params["model"]}
+
+        async def send(event):
+            sent.append(event)
+
+        async def events():
+            yield {"method": "thread/realtime/sdp", "params": {"sdp": "answer"}}
+            yield {
+                "method": "thread/realtime/transcript/done",
+                "params": {"role": "assistant", "text": "Bonjour"},
+            }
+            yield {"method": "thread/realtime/error", "params": {"message": "private"}}
+
+        yield ".", rpc, send, events
+
+    monkeypatch.setattr(engine, "app_server", server)
+    with TestClient(app, headers={"Authorization": "Bearer " + key}) as client:
+        yield client, account, sent, app.state.store
+
+
+@pytest.mark.parametrize(
+    "account", [None, {"type": "apiKey"}, {"type": "chatgpt", "planType": "free"}]
+)
+def test_requires_pro(voice, account):
+    client, current, sent, _ = voice
+    current.clear()
+    current.update(account or {})
+    response = client.post("/v1/voice/live", json=OFFER)
+    assert response.json()["type"] == "error"
+    assert not sent
+
+
+def test_live_session(voice):
+    client, _, sent, db = voice
+    thread = str(uuid4())
+    db.begin("done", thread, "French lesson")
+    db.finish("done", "Ready", {})
+    db.begin("unfinished", thread, "Pending")
+    response = client.post("/v1/voice/live", json={**OFFER, "thread": thread})
+    answer, transcript, error = map(json.loads, response.text.splitlines())
+    assert answer == {"type": "answer", "sdp": "answer"}
+    assert transcript["text"] == "Bonjour"
+    assert error["type"] == "error" and "private" not in response.text
+    start, stop = sent
+    assert start["params"]["transport"] == {"type": "webrtc", **OFFER}
+    assert not start["params"]["includeStartupContext"]
+    assert start["params"]["initialItems"] == [
+        {"role": "user", "text": "French lesson"},
+        {"role": "assistant", "text": "Ready"},
+    ]
+    assert stop["method"] == "thread/realtime/stop"
+    assert len(db.history(thread)) == 2
+
+
+def test_rejects_overrides(voice):
+    client, _, sent, _ = voice
+    assert client.post("/v1/voice/live", json={**OFFER, "config": {}}).status_code == 422
+    assert (
+        client.post("/v1/voice/live", json=OFFER, headers={"Authorization": ""}).status_code == 401
+    )
+    assert not sent
+
+
+def test_voice_tool_limits(tmp_path):
+    from parallax.live_voice import VoiceLookups
+    from parallax.store import Store
+
+    setup = tmp_path / "setup.json"
+    setup.write_text('{"complete":true,"chat_full":true}')
+    setup.chmod(0o600)
+    actor = VoiceLookups(tmp_path, Store(tmp_path), "trial")
+    for name, args in [
+        ("open_item", {"id": "item", "part": 1}),
+        ("shell", {}),
+        ("write_page", {}),
+        ("calendar_event", {}),
+    ]:
+        text, _, ok = actor.call(name, args)
+        assert not ok
+        assert "unavailable" in text or "cannot export" in text

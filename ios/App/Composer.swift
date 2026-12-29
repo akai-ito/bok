@@ -27,6 +27,7 @@ private struct ComposerField: View {
   @State private var selection: TextSelection?
   @State private var expandedEditor = false
   @State private var inspecting = false
+  @State private var liveVoice = false
   @State private var choiceCount = 0
 
   private var expanded: Bool {
@@ -326,6 +327,20 @@ private struct ComposerField: View {
         Image(systemName: "waveform").glyph(19)
           .frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Start voice chat")
+        .contextMenu {
+          if m.mode == .codex && !m.temporary && m.draftFor == nil {
+            Button("Live Codex Voice", systemImage: "waveform.circle") {
+              focus = false
+              liveVoice = true
+            }
+          }
+        }
+        .sheet(isPresented: $liveVoice) {
+          if let connection = m.connection {
+            LiveVoiceSheet(connection: connection, thread: m.thread, model: m.pickedModel)
+              .presentationDetents([.medium, .large])
+          }
+        }
     }
   }
 }
