@@ -68,8 +68,7 @@ import SwiftUI
       close(origin)
       return
     }
-    m.input = question
-    m.editEpoch += 1
+    m.acceptDictation(question)
     let active = UIApplication.shared.applicationState == .active
     if send && active {
       panel = Panel(.submitting(question), in: m)
@@ -121,6 +120,14 @@ struct SpokenChatPanel: View {
   @Environment(Session.self) private var m
   @Environment(\.scenePhase) private var phase
 
+  @AppStorage("refineDictation") private var review = false
+  @State private var reviewing: Transcript?
+  private struct Transcript: Identifiable {
+    let id = UUID()
+    let text: String
+    let refine: Bool
+  }
+
   private func close() { m.spokenChat.close(panel) }
 
   var body: some View {
@@ -146,9 +153,22 @@ struct SpokenChatPanel: View {
     switch panel.step {
     case .recording:
       StudioCapture(
-        onFinish: { m.spokenChat.transcript($0, send: true, from: panel, in: m) },
-        onEdit: { m.spokenChat.transcript($0, send: false, from: panel, in: m) },
-        onCancel: close)
+        onFinish: { text in
+          if review {
+            reviewing = Transcript(text: text, refine: true)
+          } else {
+            m.spokenChat.transcript(text, send: true, from: panel, in: m)
+          }
+        },
+        onEdit: { reviewing = Transcript(text: $0, refine: false) },
+        onCancel: close, chat: true, review: review
+      )
+      .sheet(item: $reviewing) { value in
+        PromptReview(original: value.text, autoReview: value.refine) { text, send in
+          reviewing = nil
+          m.spokenChat.transcript(text, send: send, from: panel, in: m)
+        }
+      }
     case .submitting:
       WorkingLabel(title: "Sending your question")
         .task { await m.spokenChat.submit(panel, in: m) }

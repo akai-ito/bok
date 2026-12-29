@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from . import agent, conversations, discoveries, mail_routes, mailbox, personal, practice, routing, setup
 from . import memory as notebook
-from . import voice
+from . import dictation, voice
 from .answers import LIST_RULES, RULES, ChecklistOutput, Output, checklist_request
 from .engine import ModelError, available_models
 from .store import Store, stamp
@@ -35,6 +35,7 @@ class Chat(BaseModel):
     model: str | None = Field(None, min_length=1, max_length=128)
     effort: str | None = Field(None, min_length=1, max_length=32)
     temporary: bool = False
+    dictated: bool = False
     previous: list[Previous] = Field(default_factory=list, max_length=6)
     attach: list[str] = Field(default_factory=list, max_length=6)
     draft_for: str | None = None
@@ -83,6 +84,7 @@ def make_app(home, key, *, runner=routing.run):
 
     conversations.install(app, db)
     practice.install(app, db, runner)
+    dictation.install(app, db, runner)
     voice.install(app, home)
     mail_routes.install(app, home, db)
     personal.install(app, home, db)
@@ -548,7 +550,7 @@ def make_app(home, key, *, runner=routing.run):
             payload["mail_thread"] = await asyncio.to_thread(mail_routes.draft_context, home, item)
         payload["request"] = task
         prompt = (
-            (LIST_RULES if checklist else RULES) + "\n" + json.dumps(payload, ensure_ascii=False)
+            (LIST_RULES if checklist else RULES) + (dictation.SPEECH_CONTEXT if chat.dictated else "") + "\n" + json.dumps(payload, ensure_ascii=False)
         )
 
         async def events():

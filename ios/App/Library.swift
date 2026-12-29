@@ -997,6 +997,11 @@ struct SettingsView: View {
           NavigationLink("Assistant, memory & contacts") { PersonalSettings() }
         }
       }
+      Section {
+        NavigationLink { VoiceSettings() } label: {
+          Label("Voice & dictation", systemImage: "waveform")
+        }
+      }
       Section("Health") {
         NavigationLink {
           HealthSettings()

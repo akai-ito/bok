@@ -113,7 +113,7 @@ private struct ComposerField: View {
     .onChange(of: m.composerFocused, initial: true) { _, value in
       if !expandedEditor && !inspecting { focus = value }
     }
-    .onChange(of: m.editEpoch) { _, _ in
+    .onChange(of: m.editEpoch, initial: true) { _, _ in
       selection = m.input.isEmpty ? nil : TextSelection(insertionPoint: m.input.endIndex)
     }
     .onChange(of: m.input) { old, new in

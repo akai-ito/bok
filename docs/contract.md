@@ -116,6 +116,18 @@ recall on three distinct days moves a card out of Learning. All words keeps it.
 
 ## Studio speech
 
+Set `dictated` on the normal chat request for spoken questions, including those edited
+before submission. The flag changes how the answering model handles ambiguous wording.
+The visible question and stored history contain the user's text alone.
+
+`POST /v1/voice/refine` is a private editing pass. Send `text`, a `recipient` of
+`Bok`, `Another AI` or `A person` and optional `answers` with question and answer strings.
+The phone retains the source text and supplies prior clarifications on subsequent requests.
+The Studio editor has no assistant tools. It returns up to three `questions` with choices
+and an empty draft, or a `draft` with optional assumptions, glossary and practice. The
+phone always offers a free response. Only explicit submission starts a conversation.
+This endpoint uses the account token and local text model, independently of the speech key.
+
 Both routes require the normal account token. The relay uses a separate service key.
 Audio stays in memory. Only a submitted transcript becomes an ordinary question.
 

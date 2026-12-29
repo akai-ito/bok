@@ -10,6 +10,7 @@ private final class VoiceTape: @unchecked Sendable {
   private var gap = 0
   private var cut = 0
   private var problem = false
+  private var muted = false
   private var level: Float = 0
   private var total = 0
   private let rate = 32_000
@@ -27,6 +28,14 @@ private final class VoiceTape: @unchecked Sendable {
     }
     output = target
     self.converter = converter
+  }
+
+  func mute(_ value: Bool) {
+    lock.withLock {
+      muted = value
+      level = 0
+      if value && cut == 0 && pcm.count >= 3200 { cut = pcm.count }
+    }
   }
 
   func receive(_ buffer: AVAudioPCMBuffer) {
@@ -62,7 +71,9 @@ private final class VoiceTape: @unchecked Sendable {
     }
     let rms = sqrt(power / Float(n))
     lock.withLock {
-      level = min(1, rms * 18)
+      guard !muted else { return }
+      let power = max(0, rms - 0.004)
+      level = max(level, min(1, sqrt(power * 8)))
       total += n * 2
       guard pcm.count + n * 2 <= rate * 65 else {
         problem = true
@@ -81,7 +92,12 @@ private final class VoiceTape: @unchecked Sendable {
     }
   }
 
-  func meter() -> (Float, Int) { lock.withLock { (level, total / rate) } }
+  func meter() -> (Float, Int) {
+    lock.withLock {
+      defer { level = 0 }
+      return (level, total / rate)
+    }
+  }
 
   func slice(finished: Bool) throws -> (Data, Bool) {
     try lock.withLock {
@@ -133,6 +149,9 @@ private final class VoiceTape: @unchecked Sendable {
     }
   }
 
+  func pause() { engine?.pause() }
+  func resume() throws { try engine?.start() }
+
   func stop() {
     guard let engine else { return }
     engine.stop()
@@ -146,6 +165,8 @@ struct StudioCapture: View {
   let onFinish: (String) -> Void
   let onEdit: (String) -> Void
   let onCancel: () -> Void
+  var chat = false
+  var review = false
   var onPracticeSample: ((Data) -> Void)? = nil
   @Environment(Session.self) private var session
   @Environment(\.scenePhase) private var phase
@@ -158,66 +179,103 @@ struct StudioCapture: View {
   @State private var ended = false
   @State private var error: String?
   @State private var seconds = 0
-  @State private var amplitude: Float = 0
+  @State private var muted = false
+  @State private var bars = Array(repeating: CGFloat.zero, count: 46)
   @Environment(\.accessibilityReduceMotion) private var quiet
 
   private var full: String {
     [confirmed, provisional].filter { !$0.isEmpty }.joined(separator: " ")
   }
 
+  private var status: String {
+    if finishing { return editing ? "Preparing text" : "Finishing" }
+    if ended { return "Stopped" }
+    if muted { return "Microphone muted" }
+    return tape == nil ? "Starting" : "Listening on Studio"
+  }
+
+  private func toggleMute() {
+    guard let tape, !ended, !finishing else { return }
+    if muted {
+      do {
+        try mic.resume()
+        tape.mute(false)
+        muted = false
+      } catch { interrupt() }
+    } else {
+      tape.mute(true)
+      mic.pause()
+      muted = true
+      bars = Array(repeating: 0, count: bars.count)
+    }
+  }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: Measure.content) {
-      HStack {
-        Label(
-          finishing
-            ? "Finishing" : ended ? "Stopped" : tape == nil ? "Starting" : "Listening on Studio",
-          systemImage: ended ? "mic.slash" : "waveform"
-        ).foregroundStyle(Ink.Data.water)
-        Spacer()
-        Text(String(format: "%d:%02d", seconds / 60, seconds % 60)).monospacedDigit()
-      }.font(TypeStyle.detail)
-      if !ended {
-        ProgressView(value: Double(amplitude)).tint(Ink.Data.water)
-          .accessibilityHidden(true).opacity(quiet ? 0 : 1)
-      }
-      ScrollViewReader { proxy in
-        ScrollView {
-          if full.isEmpty {
-            Text("Take your time. Tap Finish when you’re done.").foregroundStyle(Ink.secondary)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          } else {
-            Text(
-              "\(Text(verbatim: confirmed)) \(Text(verbatim: provisional).foregroundColor(Ink.passage))"
-            )
-            .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-          }
-          Color.clear.frame(height: 1).id("end")
-        }.onChange(of: full) { proxy.scrollTo("end") }
-      }.frame(maxHeight: 136)
-      if let error { Text(error).font(TypeStyle.detail).foregroundStyle(Ink.secondary) }
-      HStack(spacing: Measure.content) {
-        Button("Cancel") {
-          stop()
-          onCancel()
-        }
-        Spacer()
-        if !full.isEmpty || tape != nil {
-          Button("Edit") {
-            if ended { onEdit(full) } else { finish(edit: true) }
-          }.disabled(finishing || (ended && full.isEmpty))
-        }
+    VStack(alignment: .leading, spacing: Measure.gap) {
+      HStack(spacing: Measure.gap) {
+        Circle().fill(muted || ended ? Ink.secondary : VoiceStyle.mint)
+          .frame(width: 7, height: 7)
+        Text(status).font(.subheadline.weight(.medium))
+          .foregroundStyle(muted || ended ? Ink.secondary : VoiceStyle.mint)
+        Spacer(minLength: 0)
+        Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
+          .monospacedDigit().foregroundStyle(Ink.secondary).font(.subheadline)
         if !ended {
-          Button("Finish", systemImage: "arrow.up") { finish(edit: false) }
-            .buttonStyle(.borderedProminent).tint(Ink.Data.water).foregroundStyle(Ink.canvas)
+          Button(action: toggleMute) {
+            Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
+              .foregroundStyle(muted ? Ink.canvas : VoiceStyle.mint)
+              .frame(width: Measure.hit, height: Measure.hit)
+              .background(muted ? VoiceStyle.mint : Ink.quietControl, in: Circle())
+          }.accessibilityLabel(muted ? "Unmute" : "Mute")
             .disabled(tape == nil || finishing)
         }
-      }.frame(minHeight: Measure.hit)
-    }.padding(Measure.content).background(Ink.underlay, in: .rect(cornerRadius: 22))
+      }
+      VoiceBars(levels: bars, quiet: ended || muted || finishing || quiet)
+      ScrollViewReader { proxy in
+        ScrollView {
+          Group {
+            if full.isEmpty {
+              Text(muted ? "Unmute when you’re ready." : "Take your time. I’ll wait for you.")
+                .foregroundStyle(Ink.secondary)
+            } else {
+              Text(
+                "\(Text(verbatim: confirmed))\(Text(confirmed.isEmpty || provisional.isEmpty ? "" : " "))\(Text(verbatim: provisional).foregroundColor(Ink.passage))"
+              )
+              .textSelection(.enabled)
+            }
+          }.font(.body).lineSpacing(4).frame(maxWidth: .infinity, alignment: .leading)
+          Color.clear.frame(height: 1).id("end")
+        }
+        .onChange(of: full) { proxy.scrollTo("end", anchor: .bottom) }
+      }.frame(height: chat ? 97 : 76)
+      if let error { Text(error).font(TypeStyle.detail).foregroundStyle(Ink.secondary) }
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: Measure.gap) { actions }.fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: Measure.gap) { actions }
+      }.padding(.top, Measure.gap)
+      if chat {
+        HStack {
+          Spacer()
+          VoiceChoice()
+          Spacer()
+        }
+      }
+    }.voicePanel()
       .task { await capture() }
       .task {
         while !Task.isCancelled && !ended {
-          if let tape { (amplitude, seconds) = tape.meter() }
-          do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+          if let tape, !muted && !finishing {
+            let (level, time) = tape.meter()
+            if seconds != time { seconds = time }
+            if !quiet {
+              let prior = bars.last ?? 0
+              let next = prior * 0.38 + CGFloat(level) * 0.62
+              if next > 0.012 || bars.contains(where: { $0 > 0 }) {
+                bars = Array(bars.dropFirst()) + [next < 0.012 ? 0 : next]
+              }
+            }
+          }
+          do { try await Task.sleep(for: .milliseconds(96)) } catch { return }
         }
       }
       .onDisappear { stop() }
@@ -231,6 +289,30 @@ struct StudioCapture: View {
       {
         interrupt()
       }
+    }
+  }
+
+  @ViewBuilder private var actions: some View {
+    Button("Cancel") {
+      stop()
+      onCancel()
+    }.buttonStyle(VoiceAction(role: .plain))
+    if !full.isEmpty || tape != nil {
+      Button("Edit") {
+        if ended { onEdit(full) } else { finish(edit: true) }
+      }.buttonStyle(VoiceAction()).disabled(finishing || (ended && full.isEmpty))
+    }
+    if !ended {
+      Spacer(minLength: 0)
+      Button {
+        finish(edit: false)
+      } label: {
+        HStack(spacing: Measure.tight) {
+          Text(review ? "Review" : "Finish")
+          Image(systemName: review ? "arrow.right" : chat ? "arrow.up" : "checkmark")
+        }.fixedSize()
+      }.accessibilityLabel(review ? "Review" : "Finish")
+        .buttonStyle(VoiceAction(role: .primary)).disabled(tape == nil || finishing)
     }
   }
 

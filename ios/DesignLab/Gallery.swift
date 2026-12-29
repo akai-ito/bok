@@ -241,6 +241,12 @@ private struct Motion: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
       EffortPreview()
+      GroupLabel("Voice")
+      VStack(alignment: .leading) {
+        Label("Listening on Studio", systemImage: "mic.fill").font(TypeStyle.detail).foregroundStyle(VoiceStyle.mint)
+        VoiceBars(levels: [0,0.2,0.4,0.8,0.7,0.3,0.1,0,0.3,0.4,0.9,0.4,0.2,0,0,0.2,0.5,0.7,0.2,0.1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0])
+        Text("What makes a sentence succinct?")
+      }.voicePanel()
       GroupLabel("Expand in place")
       VStack(spacing: 8) {
         Button {

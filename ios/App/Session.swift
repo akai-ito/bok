@@ -183,6 +183,12 @@ struct Exchange: Identifiable {
     get { editor.text }
     set { editor.text = newValue }
   }
+  func acceptDictation(_ text: String) {
+    input = text
+    editor.markDictated()
+    editEpoch += 1
+  }
+
   var staged: Suggestion? {
     guard let id = editor.suggestionID else { return nil }
     return Suggestion.ideas.first { $0.id == id }
@@ -667,6 +673,7 @@ struct Exchange: Identifiable {
     var payload: [String: Any] = [
       "turn": id.uuidString, "question": q, "temporary": temporary, "mode": mode.rawValue,
     ]
+    if editor.current.dictated { payload["dictated"] = true }
     if temporary {
       payload["previous"] = turns.filter { !$0.interrupted }.suffix(6).map {
         ["question": $0.question, "answer": String($0.context.prefix(32000))]

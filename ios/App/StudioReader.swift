@@ -1,27 +1,87 @@
 import AVFAudio
 import NaturalLanguage
+import ParallaxLogic
 import SwiftUI
 
-private struct VoiceChoice: View {
-  @AppStorage("studioSpeaker") private var voice = "sohee"
-  @AppStorage("studioTone") private var tone = "warm"
+@MainActor @Observable private final class SpeechQueue {
+  private let engine = AVAudioEngine()
+  private let player = AVAudioPlayerNode()
+  private var format: AVAudioFormat?
+  private var epoch = UUID()
+  private(set) var paused = false
+  private(set) var queued = 0
+  private(set) var current = 0
+  private(set) var finished = false
+  private var last = false
+  private var active = false
 
-  var body: some View {
-    Menu {
-      Picker("Voice", selection: $voice) {
-        ForEach(["sohee", "serena", "vivian", "ryan"], id: \.self) { name in
-          Text(name.capitalized).tag(name)
+  func start(at index: Int) {
+    stop()
+    current = index
+    paused = false
+    last = false
+    finished = false
+  }
+
+  func toggle() {
+    paused.toggle()
+    guard queued > 0, engine.isRunning else { return }
+    if paused { player.pause() } else { player.play() }
+  }
+
+  func stop() {
+    epoch = UUID()
+    queued = 0
+    if format != nil {
+      player.stop()
+      engine.stop()
+    }
+    if active {
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      active = false
+    }
+  }
+
+  func append(_ clip: VoiceClip, final: Bool) throws {
+    guard let source = AVAudioFormat(standardFormatWithSampleRate: Double(clip.rate), channels: 1),
+      let buffer = AVAudioPCMBuffer(
+        pcmFormat: source, frameCapacity: AVAudioFrameCount(clip.samples.count)),
+      let output = buffer.floatChannelData?[0]
+    else { throw Failure("Invalid audio.") }
+    for (i, sample) in clip.samples.enumerated() { output[i] = Float(sample) / 32768 }
+    buffer.frameLength = buffer.frameCapacity
+
+    if format == nil {
+      engine.attach(player)
+      engine.connect(player, to: engine.mainMixerNode, format: source)
+      format = source
+    }
+    guard source == format else { throw Failure("Audio format changed.") }
+    if !active {
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.playback, mode: .spokenAudio)
+      try session.setActive(true)
+      active = true
+      engine.prepare()
+      try engine.start()
+    }
+    let ticket = epoch
+    queued += 1
+    last = final
+    // Queue PCM on one audio clock. The completion updates captions only.
+    player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+      Task { @MainActor in
+        guard let self, self.epoch == ticket else { return }
+        self.queued -= 1
+        if self.last && self.queued == 0 {
+          self.finished = true
+          self.stop()
+        } else {
+          self.current += 1
         }
       }
-      Picker("Tone", selection: $tone) {
-        ForEach(["warm", "natural", "bright"], id: \.self) { name in
-          Text(name.capitalized).tag(name)
-        }
-      }
-    } label: {
-      Label("\(voice.capitalized) · \(tone.capitalized)", systemImage: "waveform")
-        .font(TypeStyle.detail).frame(minHeight: Measure.hit)
-    }.accessibilityHint("Change the voice or tone. Replays this sentence.")
+    }
+    if !paused && !player.isPlaying { player.play() }
   }
 }
 
@@ -34,157 +94,157 @@ struct StudioReader: View {
   @AppStorage("studioTone") private var tone = "warm"
   @Environment(Session.self) private var model
   @Environment(\.scenePhase) private var phase
-  @State private var player: AVAudioPlayer?
-  @State private var index = 0
+  @State private var player = SpeechQueue()
   @State private var lines: [String] = []
-  @State private var paused = false
-  @State private var finished = false
-  @State private var waiting = true
   @State private var issue: String?
   @State private var generation = UUID()
+  @State private var first = 0
+  @State private var cache: [Int: Data] = [:]
 
   var body: some View {
     VStack(alignment: .leading, spacing: Measure.inset) {
       HStack {
         VoiceChoice()
         Spacer()
-        if waiting && !finished && !paused { LoadingMark().accessibilityLabel("Preparing audio") }
+        if player.queued == 0 && !player.finished && issue == nil {
+          LoadingMark().accessibilityLabel("Preparing audio")
+        }
         if lines.count > 1 {
-          Text("\(min(lines.count,index+1)) of \(lines.count)").font(TypeStyle.detail)
+          Text("\(min(lines.count,player.current+1)) of \(lines.count)").font(TypeStyle.detail)
             .foregroundStyle(Ink.secondary)
         }
       }
       if let issue {
         Text(issue).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-      } else if lines.indices.contains(index) {
+      } else if lines.indices.contains(player.current) {
         ScrollView {
-          Text(verbatim: lines[index]).lineSpacing(3).frame(
-            maxWidth: .infinity, alignment: .leading)
-        }.id(index).frame(maxHeight: 125)
+          Text(verbatim: lines[player.current]).lineSpacing(4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }.id(player.current).frame(height: 112)
       }
-      HStack(spacing: Measure.gutter) {
-        if finished || issue != nil {
-          Button(issue == nil ? "Replay" : "Retry") {
-            if finished { index = 0 }
-            restart()
-          }
-        } else {
-          Button(paused ? "Resume" : "Pause") {
-            paused.toggle()
-            if paused { player?.pause() } else { _ = player?.play() }
-          }
-        }
-        Button(finished ? "Done" : "Stop") {
-          stop()
-          onClose()
-        }
-        Spacer()
-        if let onTurn {
-          Button("Your turn") {
-            stop()
-            onTurn()
-          }.buttonStyle(.borderedProminent).tint(Ink.Data.water).foregroundStyle(Ink.canvas)
-        }
-      }.frame(minHeight: Measure.hit)
-    }.padding(Measure.content).background(Ink.underlay, in: .rect(cornerRadius: 22))
-      .tint(Ink.Data.water)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: Measure.gap) { controls }
+        VStack(spacing: Measure.gap) { controls }
+      }
+    }.voicePanel()
       .task(id: generation) { await read(generation) }
-      .onChange(of: voice) { restart() }
-      .onChange(of: tone) { restart() }
-      .onChange(of: phase) {
-        if phase == .background {
-          stop()
-          onClose()
-        }
-      }
+      .onChange(of: voice) { restart(changedVoice: true) }
+      .onChange(of: tone) { restart(changedVoice: true) }
+      .onChange(of: phase) { if phase == .background { close() } }
       .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification))
-    { _ in
-      stop()
-      onClose()
+    { _ in close() }
+      .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification))
+    { note in
+      if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+        == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+      {
+        close()
+      }
     }
-      .onDisappear { stop() }
+      .onDisappear { player.stop() }
   }
 
-  private func stop() {
-    guard player != nil else { return }
-    player?.stop()
-    player = nil
-    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+  @ViewBuilder private var controls: some View {
+    if player.finished || issue != nil {
+      Button(issue == nil ? "Replay" : "Retry") { restart(changedVoice: false) }.buttonStyle(
+        VoiceAction())
+    } else {
+      Button(player.paused ? "Resume" : "Pause") { player.toggle() }.buttonStyle(VoiceAction())
+    }
+    Button(player.finished ? "Done" : "Stop") { close() }.buttonStyle(VoiceAction(role: .plain))
+    if let onTurn {
+      Spacer(minLength: 0)
+      Button("Your turn") {
+        player.stop()
+        onTurn()
+      }.buttonStyle(VoiceAction(role: .primary))
+    }
   }
 
-  private func restart() {
-    stop()
-    finished = false
-    paused = false
+  private func close() {
+    player.stop()
+    onClose()
+  }
+
+  private func restart(changedVoice: Bool) {
+    first = player.finished ? 0 : player.current
+    player.stop()
+    if changedVoice { cache.removeAll() }
     issue = nil
-    waiting = true
     generation = UUID()
   }
 
   private func read(_ ticket: UUID) async {
     struct Wave: Decodable, Sendable { let wav: Data }
     guard let c = model.connection else {
-      waiting = false
       issue = "Connect to Bok first."
       return
     }
-    if lines.isEmpty {
-      let tokenizer = NLTokenizer(unit: .sentence)
-      tokenizer.string = text
-      tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
-        var sentence = text[range].trimmingCharacters(in: .whitespacesAndNewlines)
-        while !sentence.isEmpty {
-          var part = sentence.prefix(260)
-          if part.count < sentence.count, let boundary = part.lastIndex(where: \.isWhitespace) {
-            part = part[..<boundary]
-          }
-          // Short headings and isolated expressions sound clearer with their context.
-          if let prior = lines.last, prior.count < 35, prior.count + part.count < 260 {
-            lines[lines.count - 1] = prior + " " + part
-          } else {
-            lines.append(String(part))
-          }
-          sentence = sentence.dropFirst(part.count).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return true
-      }
-    }
-    guard !lines.isEmpty else {
+    if lines.isEmpty { lines = Self.sentences(text) }
+    guard lines.indices.contains(first) else {
       issue = "There’s no text to read."
-      waiting = false
       return
     }
-    let audio = AVAudioSession.sharedInstance()
+    player.start(at: first)
     do {
-      // Ask for the following line while the current one is playing.
-      for i in index..<lines.count {
-        let body = ["text": lines[i], "voice": voice, "tone": tone, "language": language]
-        let wave: Wave = try await c.fetch(
-          "voice/speak", method: "POST", json: JSONEncoder().encode(body))
-        guard !Task.isCancelled, generation == ticket, c == model.connection else { return }
-        let next = try AVAudioPlayer(data: wave.wav)
-        while paused || player?.isPlaying == true {
-          try await Task.sleep(for: .milliseconds(85))
-        }
+      for i in first..<lines.count {
+        // Keep two upcoming passages ready without synthesising a long abandoned answer.
+        while player.queued >= 3 || player.paused { try await Task.sleep(for: .milliseconds(80)) }
         try Task.checkCancellation()
-        guard generation == ticket, c == model.connection, phase == .active else { return }
-        try audio.setCategory(.playback, mode: .spokenAudio)
-        try audio.setActive(true)
-        player = next
-        index = i
-        waiting = false
-        guard next.play() else { throw Failure("Playback unavailable.") }
+        let data: Data
+        if let saved = cache[i] {
+          data = saved
+        } else {
+          let body = ["text": lines[i], "voice": voice, "tone": tone, "language": language]
+          let wave: Wave = try await c.fetch(
+            "voice/speak", method: "POST", json: JSONEncoder().encode(body))
+          data = wave.wav
+        }
+        guard !Task.isCancelled, generation == ticket, c == model.connection, phase != .background
+        else { return }
+        guard let clip = VoiceClip(wav: data) else { throw Failure("Invalid audio.") }
+        if cache.count < 12 { cache[i] = data }
+        try player.append(clip, final: i == lines.count - 1)
       }
-      while paused || player?.isPlaying == true { try await Task.sleep(for: .milliseconds(90)) }
-      guard generation == ticket, !Task.isCancelled else { return }
-      finished = true
-      stop()
     } catch {
       guard !Task.isCancelled, generation == ticket else { return }
-      stop()
-      waiting = false
+      while player.queued > 0 && !Task.isCancelled && generation == ticket {
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+      }
+      guard !Task.isCancelled, generation == ticket else { return }
+      first = player.current
+      player.stop()
       issue = "Couldn’t play this line. Check the Studio connection and try again."
     }
+  }
+
+  private static func sentences(_ text: String) -> [String] {
+    let tokenizer = NLTokenizer(unit: .sentence)
+    tokenizer.string = text
+    var result: [String] = []
+    tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
+      var remaining = text[range].trimmingCharacters(in: .whitespacesAndNewlines)
+      while !remaining.isEmpty {
+        // Split long sentences at a clause when possible and balance adjacent clip lengths.
+        var part = remaining.prefix(148)
+        if part.count < remaining.count {
+          let clause = part.lastIndex(where: { ",;:—".contains($0) })
+          if let clause, part.distance(from: part.startIndex, to: clause) > 65 {
+            part = part[...clause]
+          } else if let boundary = part.lastIndex(where: \.isWhitespace) {
+            part = part[..<boundary]
+          }
+        }
+        if let previous = result.last, previous.count + part.count < 130 {
+          result[result.count - 1] = previous + " " + part
+        } else {
+          result.append(String(part))
+        }
+        remaining = remaining.dropFirst(part.count).trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+      return true
+    }
+    return result
   }
 }
 
