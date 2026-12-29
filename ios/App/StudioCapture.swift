@@ -1,7 +1,7 @@
 @preconcurrency import AVFoundation
 import ParallaxLogic
 import SwiftUI
-import Synchronization
+import os
 
 // The tap runs on the audio thread. It only copies PCM into a bounded, locked buffer.
 // No microphone recording is written to disk.
@@ -43,7 +43,7 @@ private final class VoiceTape: @unchecked Sendable {
       lock.withLock { problem = true }
       return
     }
-    let supplied = Mutex(false)
+    let supplied = OSAllocatedUnfairLock(initialState: false)
     var error: NSError?
     let result = converter.convert(to: out, error: &error) { _, status in
       if supplied.withLock({ wasUsed in
