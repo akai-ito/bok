@@ -97,7 +97,8 @@ def make_app(home, key, *, runner=routing.run):
     conversations.install(app, db)
     practice.install(app, db, runner)
     dictation.install(app, db, runner)
-    live_voice.install(app, home, db)
+    active = set()
+    live_voice.install(app, home, db, active)
     voice.install(app, home)
     mail_routes.install(app, home, db)
     personal.install(app, home, db)
@@ -118,7 +119,6 @@ def make_app(home, key, *, runner=routing.run):
             return tools.library_item(home, db, key)
         return db.get(key)
 
-    active = set()
     slots = asyncio.Semaphore(3)
 
     @app.middleware("http")
@@ -487,8 +487,7 @@ def make_app(home, key, *, runner=routing.run):
                     "interactive": t["result"].get("panel"),
                     **({"files": t["result"]["files"]} if t["result"].get("files") else {}),
                 }
-                for t in db.history(thread, 6)
-                if t["result"].get("status", "complete") == "complete"
+                for t in db.conversation_history(thread)
             ]
         )
         settings = setup.load(home)

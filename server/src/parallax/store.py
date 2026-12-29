@@ -77,6 +77,44 @@ class Store:
             )
             return [dict(r) | {"result": json.loads(r["result"])} for r in rows][::-1]
 
+    def conversation_history(self, thread):
+        """Keep final user input even when a call ended before the answer.
+
+        Older call records have model and tools but no explicit input marker.
+        A cancelled text draft, pending turn or partial assistant reply is not context.
+        """
+        with self.db() as db:
+            rows = db.execute(
+                """SELECT * FROM turns WHERE thread=? AND (
+                    coalesce(json_extract(result,'$.status'),'complete')='complete'
+                    OR (json_extract(result,'$.status')='interrupted' AND (
+                        json_extract(result,'$.voiceInput') IN ('speech','liveText')
+                        OR (json_type(result,'$.tools')='array'
+                            AND json_type(result,'$.model')='text')
+                    )))
+                    ORDER BY date DESC, rowid DESC LIMIT 6""",
+                (thread,),
+            )
+            turns = [dict(row) | {"result": json.loads(row["result"])} for row in rows][::-1]
+        for turn in turns:
+            result = turn["result"]
+            if result.get("status") == "interrupted":
+                turn["answer"] = ""
+            if not result.get("voiceInput") and (result.get("binding") or not result.get("model")):
+                continue
+            notes = []
+            for step in result.get("tools", []):
+                if step.get("state") == "started":
+                    notes.append(
+                        "An operation had no confirmed result. Check the source before retrying."
+                    )
+                elif step.get("state") == "finished" and step.get("outcome"):
+                    status = "failed" if step.get("failed") else "returned"
+                    notes.append(f"{step.get('label', 'Tool')} {status} {step['outcome'][:200]}")
+            if notes:
+                turn["answer"] += "\n[Call activity, for context only] " + " · ".join(notes[-8:])
+        return turns
+
     def recover(self):
         with self.db() as db:
             db.execute("""UPDATE turns SET result='{"status":"interrupted"}'

@@ -281,7 +281,9 @@ async def app_server(*, workspace=None):
                         }
                     )
                     continue
-                if "error" in envelope and not str(envelope.get("id", "")).startswith("steer-"):
+                if "error" in envelope and not str(envelope.get("id", "")).startswith(
+                    ("steer-", "live-text-")
+                ):
                     raise ModelError(
                         "Codex declined the request. Check account and model settings."
                     )
@@ -350,7 +352,7 @@ async def available_models():
         return await catalogue(rpc)
 
 
-async def turn_events(stream, tid, assistant):
+async def turn_events(stream, tid, assistant, *, bind_tool=None):
     """Keep reading Codex while tools run. One event loop owns RPC and activity order."""
     waiting = []
     running = {}
@@ -383,7 +385,10 @@ async def turn_events(stream, tid, assistant):
             while waiting and len(running) < 3 and (request := ready()):
                 yield request, None
                 params = request["params"]
-                call = asyncio.to_thread(assistant.call, params["tool"], params["arguments"])
+                if bind_tool:
+                    call = request["run_tool"]()
+                else:
+                    call = asyncio.to_thread(assistant.call, params["tool"], params["arguments"])
                 running[asyncio.create_task(call)] = request
             if receiving is None:
                 receiving = asyncio.create_task(anext(stream, None))
@@ -399,6 +404,9 @@ async def turn_events(stream, tid, assistant):
                     and event.get("method") == "item/tool/call"
                     and params.get("threadId", tid) == tid
                 ):
+                    # Voice may advance to a new question while a tool is queued.
+                    if bind_tool:
+                        event = dict(event, run_tool=bind_tool(event))
                     waiting.append(event)
                 else:
                     yield event, None
