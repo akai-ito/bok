@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import ParallaxLogic
 import SwiftUI
 import Synchronization
 
@@ -6,14 +7,11 @@ import Synchronization
 // No microphone recording is written to disk.
 private final class VoiceTape: @unchecked Sendable {
   private let lock = NSLock()
-  private var pcm = Data()
-  private var gap = 0
-  private var cut = 0
+  private var buffer = SpeechBuffer()
   private var problem = false
   private var muted = false
-  private var level: Float = 0
+  private var trace = SpeechTrace()
   private var total = 0
-  private let rate = 32_000
   private let converter: AVAudioConverter
   private let output: AVAudioFormat
 
@@ -33,8 +31,8 @@ private final class VoiceTape: @unchecked Sendable {
   func mute(_ value: Bool) {
     lock.withLock {
       muted = value
-      level = 0
-      if value && cut == 0 && pcm.count >= 3200 { cut = pcm.count }
+      trace = SpeechTrace()
+      if value { buffer.pause() }
     }
   }
 
@@ -72,53 +70,26 @@ private final class VoiceTape: @unchecked Sendable {
     let rms = sqrt(power / Float(n))
     lock.withLock {
       guard !muted else { return }
-      let power = max(0, rms - 0.004)
-      level = max(level, min(1, sqrt(power * 8)))
+      let samples = UnsafeBufferPointer(start: ptr, count: n)
+      trace.append(samples)
       total += n * 2
-      guard pcm.count + n * 2 <= rate * 65 else {
-        problem = true
-        return
-      }
-      if rms < 0.004 {
-        if pcm.isEmpty || gap >= rate { return }
-        gap += n * 2
-      } else {
-        gap = 0
-      }
-      pcm.append(UnsafeBufferPointer(start: ptr, count: n))
-      if cut == 0 && ((gap >= rate * 3 / 4 && pcm.count > rate) || pcm.count >= rate * 24) {
-        cut = pcm.count
-      }
+      if !self.buffer.append(samples, quiet: rms < 0.004) { problem = true }
     }
   }
 
-  func meter() -> (Float, Int) {
-    lock.withLock {
-      defer { level = 0 }
-      return (level, total / rate)
-    }
+  func meter() -> (SpeechTrace, Int) {
+    lock.withLock { (trace, total / SpeechBuffer.bytesPerSecond) }
   }
 
   func slice(finished: Bool) throws -> (Data, Bool) {
     try lock.withLock {
       if problem { throw Failure("The microphone couldn’t keep up. Check the words so far.") }
-      if cut > 0 { return (Data(pcm.prefix(cut)), true) }
-      return (pcm, finished)
+      return buffer.slice(finished: finished)
     }
   }
 
   func commit(_ length: Int) {
-    lock.withLock {
-      pcm = Data(pcm.dropFirst(length))
-      cut = 0
-      if pcm.isEmpty {
-        gap = 0
-      } else if pcm.count >= rate * 24 {
-        cut = rate * 24
-      } else if gap >= rate * 3 / 4 {
-        cut = pcm.count
-      }
-    }
+    lock.withLock { buffer.commit(length) }
   }
 }
 
@@ -135,7 +106,7 @@ private final class VoiceTape: @unchecked Sendable {
       let node = audio.inputNode
       let format = node.outputFormat(forBus: 0)
       let tape = try VoiceTape(format: format)
-      node.installTap(onBus: 0, bufferSize: 2048, format: format) { @Sendable buffer, _ in
+      node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
         tape.receive(buffer)
       }
       engine = audio
@@ -180,7 +151,10 @@ struct StudioCapture: View {
   @State private var error: String?
   @State private var seconds = 0
   @State private var muted = false
-  @State private var bars = Array(repeating: CGFloat.zero, count: 46)
+  @State private var trace = SpeechTrace()
+  @State private var transcriptHeight: CGFloat = 44
+  @State private var scrolled = false
+  @Environment(\.solidControls) private var solid
   @Environment(\.accessibilityReduceMotion) private var quiet
 
   private var full: String {
@@ -206,31 +180,30 @@ struct StudioCapture: View {
       tape.mute(true)
       mic.pause()
       muted = true
-      bars = Array(repeating: 0, count: bars.count)
+      trace = SpeechTrace()
     }
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: Measure.gap) {
       HStack(spacing: Measure.gap) {
-        Circle().fill(muted || ended ? Ink.secondary : VoiceStyle.mint)
+        Circle().fill(muted || ended ? Ink.secondary : VoiceStyle.sky)
           .frame(width: 7, height: 7)
         Text(status).font(.subheadline.weight(.medium))
-          .foregroundStyle(muted || ended ? Ink.secondary : VoiceStyle.mint)
+          .foregroundStyle(muted || ended ? Ink.secondary : VoiceStyle.sky)
         Spacer(minLength: 0)
         Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
           .monospacedDigit().foregroundStyle(Ink.secondary).font(.subheadline)
         if !ended {
           Button(action: toggleMute) {
             Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
-              .foregroundStyle(muted ? Ink.canvas : VoiceStyle.mint)
+              .foregroundStyle(muted ? Ink.canvas : VoiceStyle.sky)
               .frame(width: Measure.hit, height: Measure.hit)
-              .background(muted ? VoiceStyle.mint : Ink.quietControl, in: Circle())
+              .background(muted ? VoiceStyle.sky : Ink.quietControl, in: Circle())
           }.accessibilityLabel(muted ? "Unmute" : "Mute")
             .disabled(tape == nil || finishing)
         }
       }
-      VoiceBars(levels: bars, quiet: ended || muted || finishing || quiet)
       ScrollViewReader { proxy in
         ScrollView {
           Group {
@@ -238,16 +211,40 @@ struct StudioCapture: View {
               Text(muted ? "Unmute when you’re ready." : "Take your time. I’ll wait for you.")
                 .foregroundStyle(Ink.secondary)
             } else {
-              Text(
-                "\(Text(verbatim: confirmed))\(Text(confirmed.isEmpty || provisional.isEmpty ? "" : " "))\(Text(verbatim: provisional).foregroundColor(Ink.passage))"
-              )
-              .textSelection(.enabled)
+              VoiceWords(text: full, settled: ended || muted || finishing)
             }
           }.font(.body).lineSpacing(4).frame(maxWidth: .infinity, alignment: .leading)
           Color.clear.frame(height: 1).id("end")
         }
-        .onChange(of: full) { proxy.scrollTo("end", anchor: .bottom) }
-      }.frame(height: chat ? 97 : 76)
+        .onScrollGeometryChange(for: CGFloat.self) {
+          ceil($0.contentSize.height)
+        } action: { _, height in
+          transcriptHeight = height
+        }
+        .onScrollGeometryChange(for: Bool.self) {
+          $0.contentOffset.y > 8
+        } action: { _, pastTop in
+          scrolled = pastTop
+        }
+        .mask {
+          if scrolled && !solid {
+            LinearGradient(
+              stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.12)],
+              startPoint: .top, endPoint: .bottom)
+          } else {
+            Color.white
+          }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .onChange(of: full) {
+          withAnimation(quiet ? nil : .easeOut(duration: 0.22)) {
+            proxy.scrollTo("end", anchor: .bottom)
+          }
+        }
+      }.frame(height: min(chat ? 158 : 82, max(44, transcriptHeight)))
+        .animation(quiet ? nil : .easeOut(duration: 0.18), value: transcriptHeight)
+      VoiceBars(levels: trace.levels, count: trace.count, quiet: ended || muted || finishing)
+        .padding(.top, Measure.tight)
       if let error { Text(error).font(TypeStyle.detail).foregroundStyle(Ink.secondary) }
       ViewThatFits(in: .horizontal) {
         HStack(spacing: Measure.gap) { actions }.fixedSize(horizontal: false, vertical: true)
@@ -256,26 +253,20 @@ struct StudioCapture: View {
       if chat {
         HStack {
           Spacer()
-          VoiceChoice()
+          VoiceChoice().tint(VoiceStyle.sky)
           Spacer()
         }
       }
-    }.voicePanel()
+    }.voicePanel().tint(VoiceStyle.sky)
       .task { await capture() }
       .task {
         while !Task.isCancelled && !ended {
           if let tape, !muted && !finishing {
-            let (level, time) = tape.meter()
+            let (snapshot, time) = tape.meter()
             if seconds != time { seconds = time }
-            if !quiet {
-              let prior = bars.last ?? 0
-              let next = prior * 0.38 + CGFloat(level) * 0.62
-              if next > 0.012 || bars.contains(where: { $0 > 0 }) {
-                bars = Array(bars.dropFirst()) + [next < 0.012 ? 0 : next]
-              }
-            }
+            if !quiet && trace.count != snapshot.count { trace = snapshot }
           }
-          do { try await Task.sleep(for: .milliseconds(96)) } catch { return }
+          do { try await Task.sleep(for: .milliseconds(quiet ? 250 : 32)) } catch { return }
         }
       }
       .onDisappear { stop() }
@@ -312,7 +303,8 @@ struct StudioCapture: View {
           Image(systemName: review ? "arrow.right" : chat ? "arrow.up" : "checkmark")
         }.fixedSize()
       }.accessibilityLabel(review ? "Review" : "Finish")
-        .buttonStyle(VoiceAction(role: .primary)).disabled(tape == nil || finishing)
+        .buttonStyle(VoiceAction(role: .primary, recording: true)).disabled(
+          tape == nil || finishing)
     }
   }
 
@@ -356,8 +348,10 @@ struct StudioCapture: View {
       var canReplay = onPracticeSample != nil
       while !ended && !Task.isCancelled {
         let (audio, final) = try stream.slice(finished: finishing)
-        if audio.count < 3200 && finishing { break }
-        if audio.count < 3200 || (!final && audio.count - last < 32_000) {
+        if audio.count < SpeechBuffer.minimumBytes && finishing { break }
+        if audio.count < SpeechBuffer.minimumBytes
+          || (!final && audio.count - last < SpeechBuffer.bytesPerSecond)
+        {
           try await Task.sleep(for: .milliseconds(120))
           continue
         }
@@ -369,7 +363,9 @@ struct StudioCapture: View {
           return
         }
         let value = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !value.isEmpty { provisional = value }
+        // A final non-speech result invalidates a tentative decoding of that segment.
+        // The previous confirmed segments belong to the user and stay untouched.
+        if final || !value.isEmpty { provisional = value }
         if final {
           if !provisional.isEmpty {
             confirmed = full

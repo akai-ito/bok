@@ -6,7 +6,7 @@ from typing import Literal
 
 import httpx
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter
 
 
 class Audio(BaseModel):
@@ -17,9 +17,33 @@ class Audio(BaseModel):
 class Line(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     text: str = Field(min_length=1, max_length=300)
+
+
+class Qwen(Line):
     voice: Literal["vivian", "serena", "sohee", "ryan"]
     tone: Literal["warm", "bright", "natural"]
     language: Literal["English", "French", "Spanish"]
+
+
+class Voxtral(Line):
+    voice: Literal[
+        "casual_female", "cheerful_female", "neutral_female", "casual_male", "neutral_male"
+    ]
+    match_language: StrictBool
+    language: Literal[
+        "English",
+        "French",
+        "Spanish",
+        "German",
+        "Italian",
+        "Portuguese",
+        "Dutch",
+        "Hindi",
+        "Arabic",
+    ]
+
+
+SPEECH = TypeAdapter(Qwen | Voxtral)
 
 
 def install(app, home):
@@ -31,7 +55,11 @@ def install(app, home):
             if len(payload) > (1_400_000 if action == "listen" else 5000):
                 raise HTTPException(413)
         try:
-            data = (Audio if action == "listen" else Line).model_validate_json(payload)
+            data = (
+                Audio.model_validate_json(payload)
+                if action == "listen"
+                else SPEECH.validate_json(payload)
+            )
             if isinstance(data, Audio):
                 n = len(base64.b64decode(data.pcm, validate=True))
                 if n % 2 or not 3200 <= n <= 960000:

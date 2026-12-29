@@ -89,9 +89,28 @@ struct StudioReader: View {
   let text: String
   let onClose: () -> Void
   let onTurn: (() -> Void)?
-  var language = "English"
-  @AppStorage("studioSpeaker") private var voice = "sohee"
-  @AppStorage("studioTone") private var tone = "warm"
+  var language: String?
+  var prefs = SpokenPreferences()
+  @State private var detected = "English"
+
+  private var readingLanguage: String {
+    if let language { return language }
+    if prefs.voxtral || ["French", "Spanish"].contains(detected) { return detected }
+    return "English"
+  }
+
+  private static func languageOfReply(_ text: String) -> String {
+    let recognizer = NLLanguageRecognizer()
+    recognizer.processString(String(text.prefix(2400)))
+    guard let lang = recognizer.dominantLanguage,
+      (recognizer.languageHypotheses(withMaximum: 1)[lang] ?? 0) > 0.8
+    else { return "English" }
+    return [
+      NLLanguage.french: "French", .spanish: "Spanish", .german: "German",
+      .italian: "Italian", .portuguese: "Portuguese", .dutch: "Dutch", .hindi: "Hindi",
+      .arabic: "Arabic",
+    ][lang] ?? "English"
+  }
   @Environment(Session.self) private var model
   @Environment(\.scenePhase) private var phase
   @State private var player = SpeechQueue()
@@ -104,7 +123,7 @@ struct StudioReader: View {
   var body: some View {
     VStack(alignment: .leading, spacing: Measure.inset) {
       HStack {
-        VoiceChoice()
+        VoiceChoice(language: readingLanguage)
         Spacer()
         if player.queued == 0 && !player.finished && issue == nil {
           LoadingMark().accessibilityLabel("Preparing audio")
@@ -127,9 +146,11 @@ struct StudioReader: View {
         VStack(spacing: Measure.gap) { controls }
       }
     }.voicePanel()
-      .task(id: generation) { await read(generation) }
-      .onChange(of: voice) { restart(changedVoice: true) }
-      .onChange(of: tone) { restart(changedVoice: true) }
+      .task(id: generation) {
+        if language == nil && lines.isEmpty { detected = Self.languageOfReply(text) }
+        await read(generation)
+      }
+      .onChange(of: prefs.request("", language: "")) { restart(changedVoice: true) }
       .onChange(of: phase) { if phase == .background { close() } }
       .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification))
     { _ in close() }
@@ -195,7 +216,7 @@ struct StudioReader: View {
         if let saved = cache[i] {
           data = saved
         } else {
-          let body = ["text": lines[i], "voice": voice, "tone": tone, "language": language]
+          let body = prefs.request(lines[i], language: readingLanguage)
           let wave: Wave = try await c.fetch(
             "voice/speak", method: "POST", json: JSONEncoder().encode(body))
           data = wave.wav

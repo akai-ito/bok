@@ -18,6 +18,7 @@ import mlx.core as mx
 import numpy as np
 from mlx_audio.stt import load as load_ears
 from mlx_audio.tts.utils import load_model as load_voice
+from mlx_audio.vad import load as load_gate
 
 TONES = {
     "warm": "Speak in English in a warm, gentle, reassuring conversational tone. A quiet smile, like talking with a close friend. Clear and natural.",
@@ -25,31 +26,77 @@ TONES = {
     "natural": "Speak in English in a natural, relaxed and matter-of-fact conversational voice, with clear diction.",
 }
 SPEAKERS = {"vivian", "serena", "sohee", "ryan"}
+VOXTRAL = {
+    "casual_female",
+    "cheerful_female",
+    "neutral_female",
+    "casual_male",
+    "neutral_male",
+}
+LANGUAGES = {
+    "English": "en",
+    "French": "fr",
+    "Spanish": "es",
+    "German": "de",
+    "Italian": "it",
+    "Portuguese": "pt",
+    "Dutch": "nl",
+    "Hindi": "hi",
+    "Arabic": "ar",
+}
 NAMES = {
+    "gate": "silero-vad",
+    "voxtral": "Voxtral-4B-TTS-2603-mlx-bf16",
     "listen": "Qwen3-ASR-1.7B-bf16",
     "speak": "Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16",
 }
 
 
-class Models:
-    """Bound shared memory to one model. Release it between sessions."""
+def snapshot(purpose):
+    cache = Path.home() / ".cache/huggingface/hub"
+    folder = cache / ("models--mlx-community--" + NAMES[purpose])
+    return str(folder / "snapshots" / (folder / "refs/main").read_text().strip())
 
-    current = model = None
+
+def speaker(data):
+    voice, language = data["voice"], data["language"]
+    if voice in VOXTRAL and language in LANGUAGES and "tone" not in data:
+        if data["match_language"] and language != "English":
+            # The installed Arabic set has one male preset.
+            gender = "male" if language == "Arabic" else voice.split("_")[1]
+            voice = LANGUAGES[language] + "_" + gender
+        return "voxtral", {"voice": voice}
+    if (
+        voice in SPEAKERS
+        and language in ("English", "French", "Spanish")
+        and "match_language" not in data
+    ):
+        instruction = TONES[data["tone"]].replace("in English", "in " + language)
+        return "speak", {"voice": voice, "lang_code": language, "instruct": instruction}
+    raise ValueError("Invalid voice")
+
+
+class Models:
+    """Keep a single large model. The small speech detector lives only with ASR."""
+
+    current = model = gate = None
     used = 0
 
     def clear(self):
         if self.model is not None:
-            self.model = self.current = None
+            self.model = self.current = self.gate = None
             gc.collect()
             mx.clear_cache()
 
     def open(self, purpose):
         if purpose != self.current:
             self.clear()
-            cache = Path.home() / ".cache/huggingface/hub"
-            folder = cache / ("models--mlx-community--" + NAMES[purpose])
-            path = folder / "snapshots" / (folder / "refs/main").read_text().strip()
-            self.model = (load_voice if purpose == "speak" else load_ears)(str(path))
+            if purpose == "listen":
+                model = load_ears(snapshot(purpose))
+                self.gate = load_gate(snapshot("gate"))
+                self.model = model
+            else:
+                self.model = load_voice(snapshot(purpose))
             self.current = purpose
         self.used = time.monotonic()
         return self.model
@@ -61,29 +108,28 @@ class Models:
         x = np.frombuffer(raw, dtype="<i2").astype("float32") / 32768
         if np.max(np.abs(x)) < 0.003:
             return {"text": ""}
-        out = self.open("listen").generate(
-            x, language="English", max_tokens=280, verbose=False
+        model = self.open("listen")
+        # A click or a low hum can decode to a convincing word. Test the acoustic
+        # evidence instead of blacklisting short answers. Keep pauses within speech.
+        spans = self.gate.get_speech_timestamps(
+            x, sample_rate=16000, min_speech_duration_ms=80, speech_pad_ms=180
         )
+        if not spans:
+            return {"text": ""}
+        speech = x[spans[0]["start"] : spans[-1]["end"]]
+        out = model.generate(speech, language="English", max_tokens=280, verbose=False)
         return {"text": out.text.strip()}
 
     def speak(self, data):
-        text, tone, voice = data["text"].strip(), data["tone"], data["voice"]
-        language = data["language"]
-        if (
-            not 0 < len(text) <= 300
-            or tone not in TONES
-            or voice not in SPEAKERS
-            or language not in ("English", "French", "Spanish")
-        ):
+        text = data["text"].strip()
+        if not 0 < len(text) <= 300:
             raise ValueError
-        instruction = TONES[tone].replace("in English", "in " + language)
-        model = self.open("speak")
+        purpose, options = speaker(data)
+        model = self.open(purpose)
         chunks = []
         for part in model.generate(
             text=text,
-            voice=voice,
-            lang_code=language,
-            instruct=instruction,
+            **options,
             stream=True,
             streaming_interval=0.32,
             max_tokens=650,

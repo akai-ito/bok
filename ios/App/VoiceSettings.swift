@@ -1,51 +1,137 @@
 import SwiftUI
 
-struct VoicePickers: View {
-  @AppStorage("studioSpeaker") private var voice = "sohee"
-  @AppStorage("studioTone") private var tone = "warm"
+// Remember each synthesiser's own settings when switching models.
+struct SpokenPreferences: DynamicProperty {
+  @AppStorage("speechModel") var engine = "Voxtral"
+  @AppStorage("voxtralSpeaker") var preset = "casual_female"
+  @AppStorage("matchSpeechLanguage") var match = true
+  @AppStorage("studioSpeaker") var speaker = "sohee"
+  @AppStorage("studioTone") var tone = "warm"
 
-  var body: some View {
-    Picker("Voice", selection: $voice) {
-      ForEach(VoiceStyle.voices, id: \.self) { name in Text(name.capitalized).tag(name) }
+  var voxtral: Bool { engine == "Voxtral" }
+  var voice: String { voxtral ? preset : speaker }
+
+  struct Request: Encodable, Equatable {
+    let voice: String
+    let tone: String?
+    let matchLanguage: Bool?
+    let language: String
+    let text: String
+
+    enum CodingKeys: String, CodingKey {
+      case voice, tone, language, text
+      case matchLanguage = "match_language"
     }
-    Picker("Tone", selection: $tone) {
-      ForEach(VoiceStyle.tones, id: \.self) { name in Text(name.capitalized).tag(name) }
+  }
+
+  func request(_ text: String, language: String) -> Request {
+    Request(
+      voice: voice, tone: voxtral ? nil : tone, matchLanguage: voxtral ? match : nil,
+      language: language, text: text)
+  }
+
+  func label(_ language: String) -> String {
+    if !voxtral { return "\(speaker.capitalized) · \(tone.capitalized)" }
+    if match && language != "English" {
+      return language + (language == "Arabic" || preset.hasSuffix("_male") ? " Male" : " Female")
+    }
+    return preset.replacingOccurrences(of: "_", with: " ").capitalized
+  }
+}
+
+struct VoicePickers: View {
+  var allowQwen = true
+  var prefs = SpokenPreferences()
+  var body: some View {
+    if allowQwen {
+      Picker("Speech model", selection: prefs.$engine) {
+        Text("Voxtral").tag("Voxtral")
+        Text("Qwen").tag("Qwen")
+      }
+    }
+    if prefs.voxtral {
+      Picker("Voice", selection: prefs.$preset) {
+        ForEach(
+          ["casual_female", "cheerful_female", "neutral_female", "casual_male", "neutral_male"],
+          id: \.self
+        ) { name in
+          Text(name.replacingOccurrences(of: "_", with: " ").capitalized).tag(name)
+        }
+      }
+      Toggle("Match language", isOn: prefs.$match)
+    } else {
+      Picker("Voice", selection: prefs.$speaker) {
+        ForEach(VoiceStyle.voices, id: \.self) { name in Text(name.capitalized).tag(name) }
+      }
+      Picker("Tone", selection: prefs.$tone) {
+        ForEach(VoiceStyle.tones, id: \.self) { name in Text(name.capitalized).tag(name) }
+      }
     }
   }
 }
 
 struct VoiceChoice: View {
-  @AppStorage("studioSpeaker") private var voice = "sohee"
-  @AppStorage("studioTone") private var tone = "warm"
+  var language = "English"
+  var prefs = SpokenPreferences()
 
   var body: some View {
     Menu {
-      VoicePickers()
+      VoicePickers(allowQwen: ["English", "French", "Spanish"].contains(language))
     } label: {
       HStack(spacing: Measure.tight) {
-        Text("\(voice.capitalized) · \(tone.capitalized)")
+        Text(prefs.label(language))
         Image(systemName: "chevron.down").font(.caption)
       }.font(TypeStyle.detail).frame(minHeight: Measure.hit)
-    }.accessibilityHint("Choose a voice and tone.")
+    }.accessibilityHint("Choose the speech model and voice.")
   }
 }
 
 struct VoiceSettings: View {
   @AppStorage("refineDictation") private var refine = false
+  var prefs = SpokenPreferences()
+  @State private var sample = "English"
+
+  private static let examples = [
+    ("English", "Let’s take a moment. You have time to find the words, and I’m listening."),
+    ("French", "Le mot juste. Elle cherchait le mot juste pour exprimer cette idée."),
+    ("Spanish", "Perdona, ¿a qué hora empieza la película?"),
+    ("German", "Entschuldigung, wann beginnt der Film?"),
+    ("Italian", "A che ora inizia il film?"),
+    ("Portuguese", "A que horas começa o filme?"),
+    ("Dutch", "Hoe laat begint de film?"),
+    ("Hindi", "फ़िल्म कितने बजे शुरू होगी?"),
+    ("Arabic", "في أي ساعة يبدأ الفيلم؟"),
+  ]
 
   var body: some View {
     Form {
       Section {
         VoicePickers()
-        HearPhrase(
-          label: "Preview voice",
-          text: "Let’s take a moment. You have time to find the words, and I’m listening.")
       } header: {
         Text("Spoken replies")
       } footer: {
+        if prefs.voxtral {
+          Text(
+            prefs.match
+              ? "Voxtral uses your chosen voice for English and a matching preset for other languages. Arabic has a male preset only."
+              : "Voxtral keeps your chosen voice across languages. Pronunciation may vary.")
+        } else {
+          Text("Qwen uses the selected voice and tone for all spoken replies.")
+        }
+      }
+      Section {
+        Picker("Preview language", selection: $sample) {
+          ForEach(Self.examples.prefix(prefs.voxtral ? Self.examples.count : 3), id: \.0) {
+            name, _ in
+            Text(name).tag(name)
+          }
+        }
+        if let phrase = Self.examples.first(where: { $0.0 == sample }) {
+          HearPhrase(label: "Preview voice", text: phrase.1, language: sample)
+        }
+      } footer: {
         Text(
-          "Chat, Read aloud and Mot juste share this voice. Tap its name during playback to change it."
-        )
+          "Chat, Read aloud and Mot juste share this choice. Only one speech model runs at a time.")
       }
       Section {
         Toggle("Review with Mot juste", isOn: $refine)
@@ -60,6 +146,10 @@ struct VoiceSettings: View {
         Text(
           "Audio goes to your private Studio for transcription. Mute pauses the microphone. A pause in speech never sends a question."
         ).font(.subheadline).foregroundStyle(Ink.passage)
+      }
+    }.onChange(of: prefs.engine) {
+      if !prefs.voxtral && !Self.examples.prefix(3).contains(where: { $0.0 == sample }) {
+        sample = "English"
       }
     }.navigationTitle("Voice & dictation").navigationBarTitleDisplayMode(.inline).tint(
       VoiceStyle.mint)

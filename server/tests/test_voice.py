@@ -52,3 +52,45 @@ def test_speech_private_and_explicit(tmp_path, owner, monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "post", bad)
     result = owner.post("/v1/voice/speak", json=line)
     assert result.status_code == 502 and "private" not in result.text
+
+
+def test_voxtral_presets_and_model_boundaries(tmp_path, owner, monkeypatch):
+    (tmp_path / "voice.token").write_text("b" * 45)
+    forwarded = []
+    wav = base64.b64encode(b"RIFF" + bytes(180)).decode()
+
+    async def post(self, url, *, headers, json):
+        forwarded.append(json)
+        return httpx.Response(200, json={"wav": wav}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    path = "/v1/voice/speak"
+    line = {
+        "text": "Hello",
+        "voice": "casual_female",
+        "language": "English",
+        "match_language": True,
+    }
+    for fields in (
+        {},
+        {"voice": "casual_male"},
+        {"voice": "neutral_female"},
+        {"voice": "neutral_male"},
+        {"voice": "cheerful_female"},
+        {"language": "French", "match_language": False},
+        {"language": "Spanish"},
+        {"language": "Hindi"},
+        {"language": "Arabic"},
+    ):
+        body = line | fields
+        assert owner.post(path, json=body).json() == {"wav": wav}
+        assert forwarded.pop() == body
+    for fields in (
+        {"voice": "sohee"},
+        {"tone": "warm"},
+        {"language": "Japanese"},
+        {"voice": "unavailable"},
+        {"match_language": "no"},
+    ):
+        assert owner.post(path, json=line | fields).status_code == 422
+    assert forwarded == []

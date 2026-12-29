@@ -242,10 +242,10 @@ private struct Motion: View {
     VStack(alignment: .leading, spacing: 18) {
       EffortPreview()
       GroupLabel("Voice")
-      VStack(alignment: .leading) {
-        Label("Listening on Studio", systemImage: "mic.fill").font(TypeStyle.detail).foregroundStyle(VoiceStyle.mint)
-        VoiceBars(levels: [0,0.2,0.4,0.8,0.7,0.3,0.1,0,0.3,0.4,0.9,0.4,0.2,0,0,0.2,0.5,0.7,0.2,0.1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0])
-        Text("What makes a sentence succinct?")
+      VStack(alignment: .leading, spacing: Measure.inset) {
+        Label("Listening on Studio", systemImage: "mic.fill").font(TypeStyle.detail).foregroundStyle(VoiceStyle.sky)
+        VoiceWords(text: "What makes a sentence succinct?")
+        VoiceBars(levels: Array(repeating: [Float](arrayLiteral: 0, 0.02, 0.09, 0.31, 0.64, 0.77, 0.32, 0.15, 0, 0.16, 0.95, 0.61, 0.24, 0.08, 0, 0, 0), count: 8).flatMap { $0 })
       }.voicePanel()
       GroupLabel("Expand in place")
       VStack(spacing: 8) {

@@ -133,18 +133,29 @@ Audio stays in memory. Only a submitted transcript becomes an ordinary question.
 
 - `POST /v1/voice/listen` takes base64 `pcm` (signed little-endian 16-bit mono,
   16 kHz, 0.1–30 seconds) and returns `text`. The phone previews the current segment
-  about once per second. A pause can settle a segment but only Finish submits a turn.
-- `POST /v1/voice/speak` takes `text` (1–300 characters), `voice` (sohee, serena,
-  vivian or ryan), `tone` (warm, natural or bright) and `language` (English, French
-  or Spanish). It returns base64 `wav`. The phone fetches the next sentence during
-  playback. Voice and tone have no effect on the answering model.
+  about once per second. The Studio checks for speech using Silero VAD (80 ms minimum,
+  180 ms padding) before decoding with Qwen3-ASR. It returns empty text for non-speech.
+  A final empty result removes only the tentative words of the current segment. Pauses
+  may settle segments. Only the user can submit a turn.
+- `POST /v1/voice/speak` takes `text` (1–300 characters), `voice`, `language` and one
+  model-specific control. It returns base64 `wav`. The preset identifies the synthesiser.
+  - Qwen uses `sohee`, `serena`, `vivian` or `ryan`, a `tone` of `warm`, `natural` or
+    `bright` and a language of English, French or Spanish.
+  - Voxtral uses `casual_female`, `cheerful_female`, `neutral_female`, `casual_male`
+    or `neutral_male` and a boolean `match_language`. It also supports German, Italian,
+    Portuguese, Dutch, Hindi and Arabic. When enabled, language matching uses the
+    corresponding female or male preset for non-English speech. The Arabic preset
+    is male only. Turning it off keeps the exact selected preset for all languages.
+  - The client can schedule two upcoming passages during playback. A voice change
+    drops the old audio cache. Speech settings are independent of the answering model.
 - Missing configuration returns 503. Model and transport failures return 502.
   Invalid payloads return 422 or 413. No audio is forwarded to a second provider.
 
 Run `deploy/voice_studio.py` on Apple Silicon with Python 3.13 and `mlx-audio==0.6.13`.
 Preload the MLX community snapshots named in `NAMES` into the owner's Hugging Face
-cache. The service runs offline and opens one set of weights at a time. It releases
-idle weights after about 150 seconds. Use one private random ASCII `voice.token` of
+cache. The service runs offline. It keeps one synthesiser or the recogniser with
+its small speech detector in memory. It releases idle weights after about 150
+seconds. Use one private random ASCII `voice.token` of
 at least 32 characters with mode 0600 in the process working directory and in the
 API data directory. Keep the listener on loopback port 18749. For separate hosts use
 a private SSH forward from API loopback to Studio loopback. Keep credentials out
