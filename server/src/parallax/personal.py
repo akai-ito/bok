@@ -1,5 +1,3 @@
-"""Private owner notes, explicit tool availability and content-free APNs alerts."""
-
 import json
 import time
 

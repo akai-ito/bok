@@ -103,7 +103,7 @@ async def test_multiple_public_subjects_keep_private_context_and_sources(db, tmp
     assert "Private notebook" in runner.studio[0]
     assert db.get("one") == before
     result = discoveries.shelf(db)
-    assert not result["featured"] and len(result["items"]) == 2
+    assert len(result["items"]) == 2
     for row in result["items"]:
         assert row["meta"]["category"] == "book"
         context = row["meta"]["discovery"]
@@ -199,7 +199,6 @@ def test_origin_query_handles_multiple_ids_and_hidden_entries(db, tmp_path):
         api.make_app(tmp_path, "s" * 40), headers={"Authorization": "Bearer " + "s" * 40}
     ) as client:
         assert client.get("/v1/discoveries?origins=first,second").json() == {
-            "featured": None,
             "items": [row],
         }
         assert client.get("/v1/discoveries?origin=other").json()["items"] == []

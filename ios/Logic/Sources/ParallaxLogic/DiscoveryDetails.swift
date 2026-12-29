@@ -1,6 +1,5 @@
 import Foundation
 
-/// Research travels with its discovery. The source message stays unchanged.
 public struct DiscoveryDetails: Decodable, Sendable {
   public struct Reference: Decodable, Sendable {
     public let title, url: String

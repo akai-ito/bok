@@ -45,13 +45,12 @@ enum Area: String, CaseIterable, Identifiable {
   }
 }
 enum Sheet: String, Identifiable {
-  case chats, passage, finding, settings, usage, search, saved, mail, message, draft, train, attach,
+  case chats, passage, settings, usage, search, saved, mail, message, draft, train, attach,
     workout, plans
   var id: String { rawValue }
   var title: String {
     switch self {
     case .passage: "Today’s line"
-    case .finding: "One find"
     case .usage: "Server activity"
     case .saved: "Saved"
     case .mail: "Mail"
@@ -190,10 +189,6 @@ struct Exchange: Identifiable {
     editEpoch += 1
   }
 
-  var staged: Suggestion? {
-    guard let id = editor.suggestionID else { return nil }
-    return Suggestion.ideas.first { $0.id == id }
-  }
   var thread: String?
   var searchTurn: UUID?
   var turns: [Exchange] = []
@@ -274,7 +269,6 @@ struct Exchange: Identifiable {
   var opening = false
   var openFailure: String?
   private var openingItem: Item?
-  var featured: Item?
   var findings: [Item] = []
   var researching = false
   var researchNote = ""
@@ -284,7 +278,6 @@ struct Exchange: Identifiable {
   private var order: [String] = []
   private var tasks: [UUID: Task<Void, Never>] = [:]
   private var sending: [UUID: MessageDraft<Item>] = [:]
-  var showingSuggestions = false
   var editEpoch = 0
   var account = UUID()
   var composerFocused = false
@@ -325,8 +318,6 @@ struct Exchange: Identifiable {
     refreshVersion = UUID()
     hasStudio = false
     editor = DraftBook()
-    showingSuggestions = false
-    featured = nil
     findings = []
     researching = false
     researchNote = ""
@@ -380,20 +371,6 @@ struct Exchange: Identifiable {
     guard turns.isEmpty, thread == nil else { return }
     editor.togglePrivacy()
   }
-  func stage(_ idea: Suggestion) {
-    guard thread == nil, turns.isEmpty, draftFor == nil else { return }
-    editor.suggest(id: idea.id, text: idea.question)
-    editEpoch += 1
-    showingSuggestions = false
-    composerFocused = true
-  }
-  func cancelSuggestion() {
-    guard staged != nil else { return }
-    editor.discardSuggestion()
-    composerFocused = false
-    showingSuggestions = true
-    editEpoch += 1
-  }
   private func remember(_ id: String, _ values: [Exchange]) {
     order.removeAll { $0 == id }
     order.append(id)
@@ -432,7 +409,6 @@ struct Exchange: Identifiable {
   }
   func clear() {
     liveVoice?.stop()
-    showingSuggestions = false
     if temporary {
       stop()
       discardLocalState(turns)
@@ -505,20 +481,11 @@ struct Exchange: Identifiable {
       recent = starting + home.recent
       drafts = home.drafts
       hasStudio = home.studio
-      apply(home.shelf)
+      findings = home.shelf.items
       lastRefresh = Date()
-      #if DEBUG && !targetEnvironment(simulator)
-        try? Data("connected".utf8).write(
-          to: URL.cachesDirectory.appending(path: "connected.private"),
-          options: [.atomic, .completeFileProtection])
-      #endif
     } catch {
       if !Task.isCancelled && version == refreshVersion { warning = error.localizedDescription }
     }
-  }
-  func apply(_ shelf: Shelf) {
-    findings = shelf.items
-    if sheet != .finding { featured = findings.first { $0.id == shelf.featured } }
   }
   func changeChat(_ item: Item, action: ChatChange) async throws {
     guard let c = connection else { throw Failure("Connect to the server to manage chats.") }
@@ -701,7 +668,6 @@ struct Exchange: Identifiable {
       return
     }
     guard let draft = editor.submit() else { return }
-    showingSuggestions = false
     sending[id] = draft
     sentCount += 1
     thread = target
@@ -756,7 +722,7 @@ struct Exchange: Identifiable {
   }
   func ask(about item: Item, draft: Bool = false) {
     if !draft
-      && (temporary || (thread == nil && turns.isEmpty && attachment == nil && localFiles.isEmpty && staged == nil))
+      && (temporary || (thread == nil && turns.isEmpty && attachment == nil && localFiles.isEmpty))
     {
       area = .home
       sheet = nil

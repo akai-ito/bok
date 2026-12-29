@@ -1,10 +1,7 @@
-"""Public research and the owner’s private shelf, keyed by subject and origin."""
-
 import asyncio
 import json
 import logging
 import time
-from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
@@ -216,52 +213,19 @@ def feed_item(item):
 
 
 def shelf(db, origins=None):
-    if origins is not None:
-        with db.db() as conn:
-            rows = conn.execute(
-                """SELECT * FROM records r WHERE kind='discovery'
-                   AND json_extract(meta,'$.state')!='dismissed'
-                   AND EXISTS (SELECT 1 FROM json_each(r.meta,'$.discovery.origins')
-                               WHERE value IN (SELECT value FROM json_each(?)))
-                   ORDER BY date DESC""",
-                (json.dumps(origins),),
-            )
-            return {"featured": None, "items": [feed_item(db.unpack(row)) for row in rows]}
-    now = datetime.now(UTC)
+    keys = json.dumps(origins) if origins is not None else None
     with db.db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        items = [
-            db.unpack(r)
-            for r in conn.execute("SELECT * FROM records WHERE kind='discovery' ORDER BY date DESC")
-        ]
-        today = now.date().isoformat()
-        visible = None
-        marked = False
-        for item in items:
-            meta = item["meta"]
-            if meta.get("shown") == today:
-                marked = True
-                if meta["state"] == "new" and meta.get("reading", "unread") == "unread":
-                    visible = item["id"]
-        if not marked:
-            for item in items:
-                meta = item["meta"]
-                if (
-                    meta["state"] != "new"
-                    or meta.get("reading", "unread") != "unread"
-                    or meta.get("discovery", {}).get("origins")
-                    or meta.get("shown")
-                    or datetime.fromisoformat(item["date"]) < now - timedelta(days=7)
-                ):
-                    continue
-                visible = item["id"]
-                meta["shown"] = today
-                conn.execute("UPDATE records SET meta=? WHERE id=?", (json.dumps(meta), visible))
-                break
-        return {
-            "featured": visible,
-            "items": [feed_item(x) for x in items if x["meta"]["state"] != "dismissed"],
-        }
+        rows = conn.execute(
+            """SELECT * FROM records r
+               WHERE kind='discovery' AND json_extract(meta,'$.state') IS NOT 'dismissed'
+               AND (? IS NULL OR EXISTS (
+                   SELECT 1 FROM json_each(r.meta,'$.discovery.origins')
+                   WHERE value IN (SELECT value FROM json_each(?))
+               ))
+               ORDER BY date DESC""",
+            (keys, keys),
+        )
+        return {"items": [feed_item(db.unpack(row)) for row in rows]}
 
 
 def refresh_saved(conn, key, meta):

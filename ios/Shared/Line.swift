@@ -9,7 +9,6 @@ enum Daily {
       self.author = author
       self.book = book
     }
-    var line: String { "“" + opening + " " + closing + "”" }
   }
   static let passages = [
     Passage(
@@ -30,5 +29,4 @@ enum Daily {
     let ordinal = Calendar(identifier: .gregorian).ordinality(of: .day, in: .year, for: date) ?? 1
     return passages[ordinal % passages.count]
   }
-  static func line(_ date: Date) -> String { passage(date).line }
 }

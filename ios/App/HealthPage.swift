@@ -237,7 +237,6 @@ struct HealthPage: View {
         errors.append(error.localizedDescription)
       }
     }
-    // The local chart should be readable while the server fetches the training log.
     guard key == request, !Task.isCancelled else { return }
     if let error = data.meditationError { errors.append("Mindful Minutes unavailable. " + error) }
     if request.enabled { records = data.days }

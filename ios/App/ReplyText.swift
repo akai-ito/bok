@@ -1,8 +1,7 @@
 import ParallaxLogic
 import SwiftUI
 
-// A turn is append-only until completion. Keep formatted lines and unfinished fences off
-// the main actor. Only the unfinished line changes between newline boundaries.
+// Streamed chunks can revise the unfinished line. Cache only complete lines.
 private struct ReplyLine: Sendable, Identifiable {
   enum Style: Sendable {
     case body
@@ -215,8 +214,6 @@ private actor ReplyLayout {
   }
 }
 
-// The network sets the pace. Soften just the newest glyphs, without staging a
-// second copy of the text or delaying selection, copy and assistive reading.
 private struct InkArrival: TextRenderer {
   let count: Double
   var animatableData: Double

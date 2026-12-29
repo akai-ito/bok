@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// A voice session belongs to one visible conversation. Never infer its answer from
-/// the newest message after navigating away, reopening a thread or retrying a turn.
+/// Speak only the reply to the turn this session started.
 @MainActor @Observable final class SpokenChat {
   struct Panel: Identifiable {
     enum Step {
@@ -31,7 +30,7 @@ import SwiftUI
       guard account == m.account, thread == m.thread, temporary == m.temporary,
         turn == m.turns.last?.id, sent == m.sentCount,
         m.area == .home, !m.menu, m.sheet == nil, !m.opening, m.openFailure == nil,
-        m.connection != nil, m.attachment == nil, m.localFiles.isEmpty, m.staged == nil
+        m.connection != nil, m.attachment == nil, m.localFiles.isEmpty
       else { return false }
       if case .submitting(let text) = step { return m.input == text && !m.busy }
       return m.input.isEmpty
@@ -42,7 +41,7 @@ import SwiftUI
 
   func canStart(in m: Session) -> Bool {
     panel == nil && m.connection != nil && !m.busy && m.input.isEmpty && m.attachment == nil
-      && m.localFiles.isEmpty && m.staged == nil
+      && m.localFiles.isEmpty
       && !m.opening && m.openFailure == nil && m.turns.last?.disconnected != true
   }
 

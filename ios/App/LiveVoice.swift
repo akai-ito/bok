@@ -45,7 +45,7 @@ import SwiftUI
     m.liveVoice === self && m.account == account && m.connection == server && m.thread == thread
       && m.area == .home && !m.menu && m.sheet == nil && !m.temporary && !m.busy
       && !m.opening && m.mode == .codex && m.pickedModel == model && m.input.isEmpty
-      && m.attachment == nil && m.staged == nil && m.localFiles.isEmpty
+      && m.attachment == nil && m.localFiles.isEmpty
   }
 
   func start() {
@@ -100,7 +100,6 @@ import SwiftUI
     if thread == nil {
       thread = target
       m.thread = target
-      m.showingSuggestions = false
     }
     var exchange = Exchange(
       id: id, question: saved.question, answer: saved.answer,

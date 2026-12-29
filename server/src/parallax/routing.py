@@ -1,5 +1,3 @@
-"""Server-owned routing, usage and opt-in model selection."""
-
 import asyncio
 import json
 import os

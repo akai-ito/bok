@@ -20,15 +20,18 @@ def finding(i):
     )
 
 
-def test_one_feature_then_quiet(tmp_path):
+def test_shelf_is_read_only_and_dismissal_persists(tmp_path):
     db = Store(tmp_path)
-    db.put([candidate(finding(i), "Paper") for i in range(5)])
+    rows = [candidate(finding(i), "Paper") for i in range(5)]
+    db.put(rows)
+    before = [db.get(row["id"]) for row in rows]
     page = shelf(db)
-    assert page["featured"] and len(page["items"]) == 5
-    assert shelf(db)["featured"] == page["featured"]
-    respond(db, page["featured"], "dismissed")
-    after = shelf(Store(tmp_path))
-    assert not after["featured"] and len(after["items"]) == 4
+    assert len(page["items"]) == 5
+    assert shelf(db) == page
+    assert [db.get(row["id"]) for row in rows] == before
+    dismissed = page["items"][0]["id"]
+    respond(db, dismissed, "dismissed")
+    assert shelf(Store(tmp_path))["items"] == page["items"][1:]
 
 
 def test_save_keeps_source(tmp_path):
@@ -39,7 +42,7 @@ def test_save_keeps_source(tmp_path):
         respond(db, row["id"], "saved")
     items = db.search("Paper", "saved", 10, 0)
     assert len(items) == 1 and items[0]["meta"]["link"] == row["meta"]["link"]
-    assert not shelf(db)["featured"]
+    assert shelf(db)["items"][0]["meta"]["state"] == "saved"
 
 
 async def test_research_requires_tool_and_deduplicates(tmp_path):

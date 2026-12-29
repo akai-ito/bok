@@ -12,7 +12,7 @@ struct Event: Decodable, Sendable {
   let command: String?
   let matches: [Item]?
   let update, failed: Bool?
-  let thread, label, ref, state, model, draft: String?
+  let label, ref, state, model, draft: String?
   var text: String?
   let panel: AnswerMessage?
   let tools: [Event]?
@@ -29,7 +29,7 @@ struct Event: Decodable, Sendable {
   let citations, links: [WebLink]?
   let format: FormatDecision?
   let input, output, cached: Int?
-  let elapsed, cost, confidence, startedAt: Double?
+  let elapsed, cost: Double?
 }
 struct StoredTurn: Decodable, Sendable {
   let id, question, answer: String
@@ -59,7 +59,7 @@ struct Item: Decodable, Identifiable, Sendable {
     }
     var media: Media?
     var end, origin, linked, address, name, recipient, messageID, uid: String?
-    var change, reason, changed: String?
+    var change, reason: String?
     var hook, link, why, state, topic, publisher, match, from: String?
     var people: [String]?
     var location, notes, status, category, reading: String?

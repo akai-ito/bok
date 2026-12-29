@@ -1,19 +1,20 @@
-"""One tool surface for chat and incoming work, with a private history of calls."""
-
 import base64
 import io
 import json
 import subprocess
+import threading
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
+import pypdfium2 as pdfium
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
 
-from . import memory, setup, tools_files, vision
+from . import memory, setup, tools_files
 from .mailbox import MailError
 from .store import stamp
 
@@ -74,6 +75,16 @@ INSPECT_FILE = function(
 )
 
 
+_pdf_lock = threading.Lock()
+
+
+@contextmanager
+def open_pdf(data):
+    # PDFium shares process-wide state. Hold the lock through rendering and close.
+    with _pdf_lock, pdfium.PdfDocument(data) as doc:
+        yield doc
+
+
 def inspect(home, path, page=1):
     return inspect_bytes(path, tools_files.load(home, path, 50 * 1024**2), page)
 
@@ -82,7 +93,7 @@ def inspect_bytes(path, data, page=1):
     if type(page) is not int or page < 1:
         raise ValueError("Choose a valid page number starting at 1.")
     if data.startswith(b"%PDF") and not path.lower().endswith((".txt", ".csv", ".json", ".md")):
-        with vision._pdf_lock, vision.pdfium.PdfDocument(data) as doc:
+        with open_pdf(data) as doc:
             if not 1 <= page <= len(doc):
                 raise ValueError("Choose a valid page number starting at 1.")
             sheet = doc[page - 1]

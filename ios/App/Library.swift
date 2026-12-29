@@ -126,8 +126,6 @@ struct Destination: View {
           } else {
             DiscoveriesPage()
           }
-        case .finding:
-          if let item = m.featured { FindingPage(item: item) }
         case .workout: Training()
         case .draft:
           if let target = m.editing {
@@ -144,13 +142,6 @@ struct Destination: View {
           ToolbarItem(placement: .confirmationAction) { Button("Done") { m.sheet = nil } }
         }
     }.presentationDragIndicator(.visible)
-  }
-}
-
-extension Text {
-  fileprivate func libraryHeading() -> some View {
-    font(.subheadline.weight(.medium)).foregroundStyle(Ink.secondary)
-      .padding(.top, 16).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
   }
 }
 

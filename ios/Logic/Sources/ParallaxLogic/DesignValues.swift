@@ -1,5 +1,3 @@
-/// Display sRGB values. Use roles rather than a screen-specific palette.
-/// No app, user data or UI framework is needed to check a combination.
 public enum InkRole: Int, CaseIterable, Sendable {
   case canvas = 0x000000
   case reading = 0x141416
@@ -29,10 +27,8 @@ public enum InkRole: Int, CaseIterable, Sendable {
   case figureMuted = 0x737782
   case figureInk = 0x0a0b0e
   case figureMoon = 0x917860
-  case figureShadow = 0x3c332e
   case figureNight = 0x191819
   case figureHighlight = 0xe8cfac
-  case figureFalloff = 0x544035
 }
 
 public enum Timing: CaseIterable, Sendable {

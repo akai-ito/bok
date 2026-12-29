@@ -10,7 +10,7 @@ struct HealthWindowTests {
   }()
   var last: Date { cal.date(from: DateComponents(year: 2026, month: 4, day: 12))! }
 
-  @Test func overviewJoinsStagesButPreservesAwakeAndUnrecordedTime() {
+  @Test func sleepDurationExcludesAwakeTimeAndGaps() {
     var day = HealthDay(last)
     func at(_ minutes: Double) -> Date { last.addingTimeInterval(minutes * 60) }
     day.sleep = [
@@ -18,14 +18,9 @@ struct HealthWindowTests {
       .init(.awake, at(35), at(46)), .init(.rem, at(46), at(64)),
       .init(.unspecified, at(120), at(145)),
     ]
-    #expect(
-      day.sleepBlocks == [
-        DateInterval(start: at(-10), end: at(35)), DateInterval(start: at(46), end: at(64)),
-        DateInterval(start: at(120), end: at(145)),
-      ])
-    #expect(day.slept == day.sleepBlocks.reduce(0) { $0 + $1.duration })
+    let expected: TimeInterval = (10 + 35 + 18 + 25) * 60
+    #expect(day.slept == expected)
     day.sleep = []
-    #expect(day.sleepBlocks.isEmpty)
     #expect(day.slept == nil)
   }
 

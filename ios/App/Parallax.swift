@@ -200,8 +200,6 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
 struct Shell: View {
   @Environment(Session.self) var m
   @Environment(\.reducedMotion) var reduce
-  @Namespace private var hero
-  @State private var activeSheetSource = false
   @State private var librarySection: LibrarySection?
   private var readingLibrary: Bool { m.area == .library && librarySection != nil }
   @AppStorage("training.inprogress") private var pendingTraining = Data()
@@ -284,35 +282,20 @@ struct Shell: View {
     .sheet(
       item: $m.sheet,
       onDismiss: {
-        if activeSheetSource {
-          activeSheetSource = false
-          Task { await m.refresh() }
-        }
         m.editing = nil
         m.libraryItem = nil
       }
     ) { page in
-      destination(page)
+      if page == .plans { PlansSheet() } else { Destination(page: page) }
     }
     .sensoryFeedback(Feedback.layer, trigger: m.menu)
     .sensoryFeedback(Feedback.selection, trigger: m.area)
     .sensoryFeedback(Feedback.send, trigger: m.sentCount)
   }
 
-  @ViewBuilder private func destination(_ page: Sheet) -> some View {
-    Group {
-      if page == .plans {
-        PlansSheet()
-      } else if page == .finding && !reduce {
-        Destination(page: page).navigationTransition(.zoom(sourceID: Sheet.finding, in: hero))
-      } else {
-        Destination(page: page)
-      }
-    }.onAppear { activeSheetSource = page == .finding }
-  }
   @ViewBuilder private func page(_ area: Area) -> some View {
     switch area {
-    case .home: HomePage(hero: hero)
+    case .home: HomePage()
     case .health: HealthPage()
     case .library:
       NavigationStack {
@@ -413,7 +396,6 @@ struct Shell: View {
 
 struct HomePage: View {
   @Environment(\.reducedMotion) private var reduce
-  let hero: Namespace.ID
   @Environment(Session.self) var m
   var body: some View {
     if m.opening {
@@ -431,7 +413,7 @@ struct HomePage: View {
         if let call = m.liveVoice {
           VoiceStage(call: call).transition(.opacity)
         } else {
-          Welcome(hero: hero)
+          Welcome()
         }
       }.animation(Rhythm.unfold(reduce), value: m.liveVoice != nil)
     } else {

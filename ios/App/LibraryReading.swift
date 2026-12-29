@@ -1,7 +1,6 @@
 import ParallaxLogic
 import SwiftUI
 
-/// Saved assistant text and notebook pages share chat typography, including code and tables.
 struct LibraryReading: View {
   let bodyText: String
   init(_ text: String) { bodyText = text }
@@ -83,7 +82,7 @@ struct MailBlock: Decodable, Sendable {
   let alt, link: String?
 }
 
-/// No web view, remote resources or sender-defined styling. Label links with their destination.
+/// Render mail locally and expose actual link destinations.
 private struct MailBody: View {
   let blocks: [MailBlock]
 
@@ -134,7 +133,6 @@ private struct MailBody: View {
   }
 }
 
-/// Show the actual destination. Mail is plain text, never executable HTML.
 struct MailText: View {
   let content: String
   private var paragraphs: [String] {

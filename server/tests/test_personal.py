@@ -1,13 +1,13 @@
+import base64
 import io
 import json
-from email.message import EmailMessage
 from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from parallax import attention, personal, vision
+from parallax import agent, attention, personal, uploads
 from parallax.api import make_app
 
 KEY = "x" * 42
@@ -74,16 +74,24 @@ def test_alert_payload_and_updates_thread(tmp_path, monkeypatch):
         assert send.call_count == 1 and first["id"] == c.get("/v1/updates").json()["id"]
 
 
-@pytest.mark.parametrize("format,mime", [("PDF", "application/pdf"), ("PNG", "image/png")])
-def test_studio_image_or_scanned_page(format, mime, monkeypatch):
+@pytest.mark.parametrize("format", ["PDF", "PNG"])
+def test_uploaded_image_or_scanned_page(format):
     raw = io.BytesIO()
     Image.new("RGB", (60, 50)).save(raw, format)
-    part = EmailMessage()
-    part.set_content(raw.getvalue(), maintype=mime.split("/")[0], subtype=mime.split("/")[1])
-    describe = Mock(return_value="visible text")
-    monkeypatch.setattr(vision, "describe", describe)
-    assert vision.extract(part) == ("visible text", True)
-    assert describe.call_count == 1
+    data = raw.getvalue()
+    suffix = "." + format.lower()
+    uploads.validate(suffix, data)
+    info, image = agent.inspect_bytes("scan" + suffix, data)
+    assert image and not info.get("text")
+    with Image.open(io.BytesIO(base64.b64decode(image))) as preview:
+        assert preview.format == "JPEG"
+        preview.verify()
+    if format == "PDF":
+        assert info["pages"] == info["page"] == 1
+        with pytest.raises(ValueError):
+            agent.inspect_bytes("scan.pdf", data, page=2)
+    else:
+        assert info["size"] == (60, 50)
 
 
 def test_completion_alert_counts_without_private_text(tmp_path, monkeypatch):

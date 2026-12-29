@@ -1,5 +1,3 @@
-"""A private Git notebook. Onboarding can import an independently prepared directory."""
-
 import fcntl
 import hashlib
 import os

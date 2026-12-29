@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// The same cover and navigation cards appear in the Library and Design Lab.
 struct DiscoveryCover: View {
   let count: Int
   let topics: [String]

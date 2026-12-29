@@ -1,5 +1,3 @@
-"""Build passive email alternatives from formatted tool drafts."""
-
 import re
 from html import escape
 from html.parser import HTMLParser

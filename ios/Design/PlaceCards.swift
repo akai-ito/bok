@@ -134,7 +134,6 @@ import SwiftUI
   }
 }
 
-/// Both the surface and the sources list use the same handling for place links.
 struct PlaceCardPresenter: ViewModifier {
   @Bindable var cards: PlaceCards
 

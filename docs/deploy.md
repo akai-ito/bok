@@ -1,111 +1,73 @@
-# Running Parallax
+# Installation
 
-Use a dedicated account on a private host. The service has one owner. Its bearer key grants
-access to that owner's records. Keep it behind authenticated private networking and HTTPS.
-Never forward the service through a public tunnel.
+Bok is a single-user service. Use a dedicated OS account, one API process and a private network.
+The bearer key grants access to the owner's records. Never expose the API through a public tunnel.
 
 ## Server
 
-Install uv, Python 3.12 or 3.13 and libmagic. On macOS use `brew install libmagic uv`.
-On Debian or Ubuntu install the distribution's libmagic runtime. Install the Codex CLI and
-sign in interactively with `codex login` if you intend to use Codex or web search.
+Install uv, Python 3.12 or 3.13 and libmagic (`libmagic1` on Debian, `libmagic` on Homebrew).
+In a fresh checkout, run the following once, then use just the last command to restart.
 
 ```sh
-git clone https://github.com/akai-ito/parallax.git ~/parallax
-cd ~/parallax/server
+cd server
 uv sync --frozen --python 3.12
-uv run parallax init
-uv run parallax serve
+umask 077
+uv run --frozen parallax init
+( set -C && printf '%s\n' '{"complete":false}' > "${PARALLAX_HOME:-$HOME/.local/share/parallax}/setup.json" )
+uv run --frozen parallax serve
 ```
 
-Initialization creates a random access key in `~/.local/share/parallax/access.token`, once.
-To use a different data directory, set `PARALLAX_HOME` on every command. Protect this directory
-with mode 0700. It contains personal conversations, login sessions and credentials in readable
-form. Protect backup copies as carefully as the originals.
+The initial `setup.json` blocks chat and account actions until onboarding. Never replace an existing file.
+The default data directory is `~/.local/share/parallax`. Set `PARALLAX_HOME` consistently to change it.
+Keep the directory at 0700 and secrets at 0600. It contains `access.token`, readable history,
+credentials and account sessions. Transfer the key privately. The phone stores it in Keychain.
 
-For a consistent offline copy, pause **all** writers, including the API, source watchers and
-one-off imports. SQLite’s online backup API can capture an open database. That snapshot covers
-one database. Account sessions, credentials, settings and device-only records have separate
-recovery needs. Rehearse restoration in isolation with account connections disabled. Verify
-integrity and open representative conversations, drafts and workouts before relying on a backup.
+## iPhone
 
-For the iOS simulator on the same Mac, use `http://127.0.0.1:18745`. On a Linux host joined to
-a tailnet, one possible private endpoint is `tailscale serve --bg --https=9444 http://127.0.0.1:18745`.
-Check `tailscale serve status` and confirm that the chosen port is tailnet-only. Use the resulting
-HTTPS address in **Menu → Settings**. Transfer the access key through a trusted local channel.
-The phone keeps it in Keychain. Never put a key in a URL, screenshot or issue.
+[Build the app](../README.md#try-it-offline). For a device, set `DEVELOPMENT_TEAM` and
+`PRODUCT_BUNDLE_IDENTIFIER` in both `ios/Config/Local.xcconfig` and `WidgetLocal.xcconfig`.
+Use distinct IDs under the app's prefix.
+Provision HealthKit, push, Time Sensitive Notifications and the shared Keychain groups.
+Keep overrides private. Installing over the same identifier replaces the previous build.
 
-### Model configuration
+In **Menu → Settings** enter the server URL and key. Use `http://127.0.0.1:18745` on the same
+Mac's simulator. For a phone use private HTTPS. With Tailscale, one option is
+`tailscale serve --bg --https=9444 http://127.0.0.1:18745`. Verify tailnet-only access
+with `tailscale serve status`. Follow [account setup](setup.md) to enable sync.
+
+## Models
+
+For Codex, install the CLI and run `codex login` as the service user.
+For Studio, expose Ollama privately, for example through an SSH forward bound to loopback.
 
 | Variable | Purpose |
 | --- | --- |
 | `PARALLAX_CODEX` | Absolute path to the signed-in Codex executable. Defaults to `codex` on PATH |
 | `PARALLAX_MODEL` | Initial Codex model ID for each task. Defaults to `gpt-6.1-terra` |
-| `PARALLAX_STUDIO` | Private Ollama base address with access to `/api/chat` and `/v1/systemone` |
+| `PARALLAX_STUDIO` | Private Ollama base address with access to `/api/show`, `/api/chat` and `/v1/systemone` |
 | `PARALLAX_LOCAL` | Installed chat model, default `qwen4:35b-a3b-nvfp4` |
 | `PARALLAX_DECIDER` | Installed decision model, default `pplx-decider-flash:4b` |
 
-For remote Ollama, use an authenticated private connection, for example an SSH tunnel bound to
-loopback on the service host. Set `PARALLAX_STUDIO=http://127.0.0.1:18747` when forwarding that
-port to the model host's local port 11434. Automatic mode asks the decision model to select the
-route. Codex web search requires access from the service host. The app does not require an
-OpenAI API key.
+**Settings → Model defaults** sets chat, mail and discovery separately. For price estimates,
+`PARALLAX_{CODEX,STUDIO,DECIDER}_USD_PER_MILLION` each take three comma-separated prices for
+input, cached input and output. Omit unknown rates. Authenticate `/metrics` with the owner key.
 
-**Settings → Model defaults** sets the Codex model for chat, mail drafts and discovery independently.
-The composer offers model and reasoning effort for a single answer. Chat can search the web as
-needed. Usage since this change separates turns that start a search from other Codex calls.
-Earlier Codex totals include both. Discovery has its own research counter.
+### Optional voice and push
 
-Use **Menu → Server activity** for daily aggregates. A Prometheus scraper can read `/metrics`
-with the same bearer key. The optional environment variables `PARALLAX_CODEX_USD_PER_MILLION`,
-`PARALLAX_STUDIO_USD_PER_MILLION` and `PARALLAX_DECIDER_USD_PER_MILLION` accept three comma-separated
-prices per million input, cached input and output tokens. Omit unknown rates. These estimates
-do not represent a subscription invoice.
+Run [voice_studio.py](../deploy/voice_studio.py) on Apple Silicon with Python 3.13 and
+`mlx-audio==0.6.13`. Preload the snapshots in `NAMES`. Share the same random ASCII
+`voice.token` (at least 32 characters, 0600) between its working directory and the API
+data directory. Keep port 18749 on loopback and use a private SSH forward between hosts.
 
-## iPhone
-
-Install Xcode 26 or later and XcodeGen. Generate the project with `cd ios && xcodegen generate`.
-For a physical device, create two private files under `ios/Config`. Set `DEVELOPMENT_TEAM` and
-`PRODUCT_BUNDLE_IDENTIFIER` in both `Local.xcconfig` and `WidgetLocal.xcconfig`. The widget's
-identifier must extend the app's identifier. Enable HealthKit and Time Sensitive Notifications
-for the app on your team. Keep the generated project, local overrides and signing material private.
-An install with an existing bundle identifier replaces that app.
-
-Run the Parallax scheme on the device. Approve access to relevant contacts, calendars, notifications
-or health data when using those features. Widgets can be added from the iOS widget picker. Starting
-a workout creates the training Live Activity when permitted. Manually logged sets go to your
-Bok server. HealthKit readings stay on the phone. Use **Health → Use Apple Health** to grant
-read access. Missing nights within a period with sleep records count as zero after local noon.
-A period without any sleep readings stays blank. Select a missing night to enter sleep in
-Apple Health. Bok requests write access when you save. Ending a new session offers to save
-a functional strength workout in Apple Health. Turn this off if the Watch is recording it too.
-
-## Opt-in connections
-
-Follow the [first-run guide](setup.md) to configure the API, provider registrations and systemd
-user bus. Set up the phone with the server endpoint and private key. The owner connects accounts
-and activates the chosen features on the phone. Leave all source and attention units disabled
-until then. Install a fresh private setup file with `{"complete":false}` and mode 0600 to gate
-the server before onboarding. Read the [mail and automation guide](mail-and-attention.md)
-for provider behavior and the [tool reference](tools.md) for actual grants.
-
-## Optional research and drafts
-
-With Codex signed in, use **Library → Discoveries → Explore a topic** or run
-`uv run parallax research --topic "A tabletop optical experiment"`. Research sends the topic and
-prior discovery titles and URLs to web-enabled Codex. Keep the topic public. No account messages
-are selected. Review the linked source yourself. Search completion and response validation do
-not establish the truth of a claim. The Home stack is hidden.
-
-With mailbox changes enabled, a background turn can save a threaded reply directly to
-provider Drafts. The owner reviews and sends it. The separate Apple Mail composer requires
-an account configured on the iPhone.
+For push, put `team`, `key_id`, `private_key` and `topic` in owner-only `apns.json` in the data directory.
+See [notifications](contract.md#notifications) for alert routing.
 
 ## Linux user services
 
-For a checkout in `~/parallax` with the default data directory, put model environment variables
-in `~/.local/share/parallax/service.env`, mode 0600. Stop any foreground test server before
-starting the user service.
+The [units](../deploy/) assume `~/parallax`. Stop the foreground server first.
+Create `~/.local/share/parallax/service.env` (0600) for model and service variables.
+For custom storage, put `PARALLAX_HOME=/absolute/path` in `storage.env` beside it.
+Check the user bus and login lingering policy.
 
 ```sh
 mkdir -p ~/.config/systemd/user
@@ -115,45 +77,17 @@ systemctl --user enable --now parallax.service
 systemctl --user status parallax.service
 ```
 
-Bok manages source and attention units from the phone. User services depend on the host's
-login and lingering policy. For optional notebook backup, set `PARALLAX_MEMORY_REPO` to the
-dedicated private owner/repository in service.env. Configure the service user's GitHub CLI
-and SSH access, then install and enable the supplied `parallax-memory.timer`. The timer
-checks every five minutes and only pushes new notebook revisions after activation.
+Leave source and attention units disabled until activation on the phone.
+Check `/v1/status` and the last successful sync separately.
 
-The API and attention worker read `service.env`. All services read the optional
-`~/.local/share/parallax/storage.env`. For a custom store put a single
-`PARALLAX_HOME=/absolute/path/to/data` line in that file, set its mode to 0600 and export the
-same value for manual imports. Keep model secrets in `service.env`.
+## Backups
 
-## Verification
+For an offline copy, stop the API, watchers, worker, timers and imports. Copy the entire
+private data directory with permissions intact. A SQLite backup alone omits credentials,
+sessions, settings and notebook files. Test restoration in isolation with connectors disabled.
+Check database integrity and open representative records. Phone-only data is separate.
 
-```sh
-cd server
-uv run --frozen ruff check src tests
-uv run --frozen ruff format --check src tests
-uv run --frozen pytest -q
-cd ../ios
-swift test --package-path Logic
-xcodegen generate
-xcodebuild -project Parallax.xcodeproj -scheme Parallax \
-  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
-```
-
-On a dedicated iPhone simulator use **Product → Test** on the **DesignLab** scheme to inspect
-the shared components and on the **Parallax** scheme to run the standard UI suite. The live model and
-example database journeys are excluded by default. The example store can be created with
-`uv run python tests/example.py /path/to/a/new/directory` from `server`. Use that directory as
-`PARALLAX_HOME` on an isolated test service. Never use a personal account for public screenshots.
-
-To test the interactive flows, enable individual tests under the Parallax scheme in Xcode.
-`testModelPicker` exercises menus without sending a question. Its example account needs Terra
-and GPT-6 Luna. Run `testPendingMailArchive` last on a fresh example store. It simulates a pending acknowledgement
-and removes the example draft from review without opening Mail.
-`testExampleServerScreens` expects the example inbox. `testLeaveDuringReply` creates a fictional
-chat on that example server and uses a model. `testLiveReply`, `testReadingAndStop` and
-`testGroceryInteraction` require an authenticated service with a working model and use temporary
-questions. `testOrdinaryConversation` sends a fictional request, then finds it in history. It
-leaves a conversation titled with a Test prefix on the selected server. `testFindChat` searches
-for that example by title. The UI tests take over the display. Use a dedicated device or simulator
-with no active training session. Test attachments and screen recordings stay outside version control.
+Optional notebook backup needs a dedicated private GitHub repository, GitHub CLI and SSH
+credentials. Set `PARALLAX_MEMORY_REPO=owner/repository` in `service.env`. Install
+[parallax-memory.timer](../deploy/parallax-memory.timer) alongside the services, reload
+systemd and enable it. It checks every five minutes and pushes committed notebook revisions.

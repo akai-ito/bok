@@ -1,5 +1,3 @@
-"""Mail parsing and iCloud CalDAV import."""
-
 import email
 import email.policy
 import hashlib

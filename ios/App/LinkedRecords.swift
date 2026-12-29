@@ -2,8 +2,7 @@ import ContactsUI
 import ParallaxLogic
 import SwiftUI
 
-/// A result can open a native card only after an unambiguous identifier match.
-/// A shared name alone never silently joins a notebook and someone’s contact.
+/// A name alone cannot link a notebook page to a contact.
 struct ContactRecord: View {
   @Environment(Session.self) private var session
   let item: Item
@@ -72,7 +71,6 @@ struct ContactRecord: View {
   }
 }
 
-/// All routes to a native card share the same notebook links.
 struct ContactPageLinks: View {
   @Environment(Session.self) private var session
   let contact: CNContact

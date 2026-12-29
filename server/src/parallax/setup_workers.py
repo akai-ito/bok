@@ -102,7 +102,9 @@ def forget_cache(db, provider, cfg):
         if provider == "telegram":
             conn.execute("DELETE FROM preferences WHERE key GLOB 'telegram.history.*'")
         if provider in setup_auth.SESSIONS:
-            conn.execute("DELETE FROM preferences WHERE key GLOB ?", ("profile." + provider + ".*",))
+            conn.execute(
+                "DELETE FROM preferences WHERE key GLOB ?", ("profile." + provider + ".*",)
+            )
             files = conn.execute(
                 """SELECT json_extract(meta,'$.media.path') FROM records
                 WHERE source=? AND kind='message' AND json_extract(meta,'$.media.path') IS NOT NULL""",

@@ -97,7 +97,6 @@ struct VoiceBars: View {
   }
 }
 
-/// Keep the original string and layout. Only the last few newly heard words light up.
 struct VoiceWords: View {
   let text: String
   var settled = false

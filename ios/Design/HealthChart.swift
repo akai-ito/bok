@@ -622,7 +622,6 @@ extension HealthDay.Activity {
   }
 }
 
-// A seated figure distinguishes a mindful session from a yoga workout.
 private struct MeditationIcon: View {
   @ScaledMetric(relativeTo: .subheadline) private var side: CGFloat = 18
   var body: some View {

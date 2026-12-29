@@ -35,8 +35,7 @@ def test_broken_related_part_keeps_readable_siblings(complete):
     )
     if complete:
         raw += (
-            b"\r\n--outer\r\nContent-Type: text/html\r\n\r\n"
-            b"<p>Readable HTML</p>\r\n--outer--\r\n"
+            b"\r\n--outer\r\nContent-Type: text/html\r\n\r\n<p>Readable HTML</p>\r\n--outer--\r\n"
         )
     row = mail.envelope(raw, 7, datetime.now(UTC), complete=complete, reading=True)
     assert row["body"].endswith("An intact preview")

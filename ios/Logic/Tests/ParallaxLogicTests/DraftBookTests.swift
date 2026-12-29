@@ -25,43 +25,24 @@ func wireLimitCountsUnicodeScalars(_ unit: String) {
   #expect(book.submit()?.question == body)
 }
 
-@Test func discardRestoresTheWholeOriginal() {
-  for temporary in [true, false] {
-    var book = Book()
-    book.text = "An unsent question"
-    book.attach("agenda")
-    if temporary { book.togglePrivacy() }
-    book.suggest(id: "one", text: "First")
-    #expect(book.current.attachment == nil)
-    book.suggest(id: "two", text: "Second")
-    book.togglePrivacy()
-    book.text += " edited"
-    book.attach("another")
-    book.discardSuggestion()
-    #expect(book.text == "An unsent question")
-    #expect(book.current.attachment == "agenda")
-    #expect(book.current.temporary == temporary)
-    #expect(book.suggestionID == nil)
-  }
-}
-
-@Test func noTemporaryContentSurvivesLeaving() {
+@Test func temporaryDraftNeverReplacesParkedWork() {
   for send in [true, false] {
-    for temporary in [true, false] {
-      var book = Book()
-      book.text = "Original"
-      book.attach("source")
-      if temporary { book.togglePrivacy() }
-      book.suggest(id: "one", text: "First")
-      book.togglePrivacy()
-      if send { _ = book.submit() }
-      book.leave(thread: nil)
-      book.resume()
-      book.discardSuggestion()
-      #expect(!book.current.temporary)
-      #expect(book.text == (temporary ? "" : "Original"))
-      #expect(book.current.attachment == (temporary ? nil : "source"))
-    }
+    var book = Book()
+    book.text = "Original"
+    book.attach("source")
+    book.leave(thread: nil)
+    book.togglePrivacy()
+    book.text = "Private"
+    book.attach("temporary attachment")
+    if send { _ = book.submit() }
+    book.leave(thread: nil)
+    book.resume()
+    #expect(!book.current.temporary)
+    #expect(book.text == "Original")
+    #expect(book.current.attachment == "source")
+    book.leave(thread: "one")
+    book.resume()
+    #expect(book.current.isEmpty)
   }
 }
 
@@ -73,8 +54,6 @@ func wireLimitCountsUnicodeScalars(_ unit: String) {
   book.togglePrivacy()
   book.attach("mail", forReply: true)
   book.togglePrivacy()
-  book.suggest(id: "s", text: "Something else")
-  #expect(book.suggestionID == nil)
   #expect(!book.current.temporary)
   #expect(book.current.replyTo == "mail")
   book.attach(nil)
@@ -103,16 +82,15 @@ func wireLimitCountsUnicodeScalars(_ unit: String) {
   book.text = "first question"
   book.leave(thread: nil)
   book.attach("email")
-  book.suggest(id: "a", text: "suggestion")
-  book.text += " revised"
+  book.text = "second question"
   book.leave(thread: nil)
   book.text = "reply to a different thread"
   book.leave(thread: "thread")
   book.resume()
-  #expect(book.text == "suggestion revised")
-  book.discardSuggestion()
+  #expect(book.text == "second question")
   #expect(book.current.attachment == "email")
   book.attach(nil)
+  book.text = ""
   book.resume()
   #expect(book.text == "first question")
   book.leave(thread: nil)

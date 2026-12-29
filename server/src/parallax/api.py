@@ -14,9 +14,21 @@ from fastapi.responses import Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from . import agent, conversations, discoveries, mail_routes, mailbox, personal, practice, routing, setup
+from . import (
+    agent,
+    conversations,
+    dictation,
+    discoveries,
+    live_voice,
+    mail_routes,
+    mailbox,
+    personal,
+    practice,
+    routing,
+    setup,
+    voice,
+)
 from . import memory as notebook
-from . import dictation, live_voice, voice
 from .answers import LIST_RULES, RULES, ChecklistOutput, Output, checklist_request
 from .engine import ModelError, available_models
 from .store import Store, stamp
@@ -128,7 +140,9 @@ def make_app(home, key, *, runner=routing.run):
         if int(req.headers.get("content-length", "0")) > limit:
             return Response(status_code=413)
         if (
-            req.url.path.startswith(("/v1/mail/", "/v1/chat", "/v1/discoveries", "/v1/practice", "/v1/voice/"))
+            req.url.path.startswith(
+                ("/v1/mail/", "/v1/chat", "/v1/discoveries", "/v1/practice", "/v1/voice/")
+            )
             and (home / "setup.json").exists()
             and not setup.load(home)["complete"]
         ):
@@ -259,7 +273,9 @@ def make_app(home, key, *, runner=routing.run):
             return {"found": found is not None}
 
     @app.post("/v1/discoveries/{key}/{action}")
-    def discovery_action(key: str, action: Literal["saved", "dismissed", "read", "unread", "later", "hidden"]):
+    def discovery_action(
+        key: str, action: Literal["saved", "dismissed", "read", "unread", "later", "hidden"]
+    ):
         if not discoveries.respond(db, key, action):
             raise HTTPException(404)
         return {"state": action}
@@ -551,7 +567,10 @@ def make_app(home, key, *, runner=routing.run):
             payload["mail_thread"] = await asyncio.to_thread(mail_routes.draft_context, home, item)
         payload["request"] = task
         prompt = (
-            (LIST_RULES if checklist else RULES) + (dictation.SPEECH_CONTEXT if chat.dictated else "") + "\n" + json.dumps(payload, ensure_ascii=False)
+            (LIST_RULES if checklist else RULES)
+            + (dictation.SPEECH_CONTEXT if chat.dictated else "")
+            + "\n"
+            + json.dumps(payload, ensure_ascii=False)
         )
 
         async def events():

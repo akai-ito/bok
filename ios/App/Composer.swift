@@ -66,19 +66,10 @@ private struct ComposerField: View {
               }
             }
             .padding(.leading, expanded ? 17 : 47)
-            .padding(.trailing, (long || m.staged != nil) ? 2 : (expanded ? 17 : 47))
+            .padding(.trailing, long ? 2 : (expanded ? 17 : 47))
             .padding(.top, expanded ? 12 : 0).padding(.bottom, expanded ? 7 : 0)
             .frame(minHeight: 45).contentShape(Rectangle()).onTapGesture { focus = true }
-          if m.staged != nil {
-            Button {
-              focus = false
-              selection = nil
-              m.cancelSuggestion()
-            } label: {
-              Image(systemName: "xmark.circle.fill").glyph(20)
-                .foregroundStyle(Ink.secondary).frame(width: Measure.hit, height: Measure.hit)
-            }.accessibilityLabel("Discard suggestion")
-          } else if long {
+          if long {
             Button {
               focus = false
               expandedEditor = true

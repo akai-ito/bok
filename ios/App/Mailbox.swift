@@ -7,14 +7,13 @@ private struct Provider: Decodable, Identifiable {
 
 private struct MailFile: Decodable, Identifiable {
   let part: Int
-  let name, mime: String
+  let name: String
   var id: Int { part }
 }
 
 private struct FilePreview: Decodable {
   let text, image: String?
   let truncated: Bool?
-  let bytes: Int
 }
 
 private struct ReplyReview: Decodable {
@@ -45,7 +44,6 @@ extension Connection {
   }
 }
 
-/// The correspondent and the current folder are more useful than a full subject in a list.
 struct RecentMailRow: View {
   let item: Item
   @Environment(\.dynamicTypeSize) private var size

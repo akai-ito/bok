@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import agent, tools_files, vision
+from . import agent, tools_files
 
 MAX_MIB = 18
 MAX_BYTES = MAX_MIB * 1024**2
@@ -87,7 +87,7 @@ def validate(suffix, data):
     elif suffix == ".pdf":
         if not data.startswith(b"%PDF-"):
             raise ValueError
-        with vision._pdf_lock, vision.pdfium.PdfDocument(data) as doc:
+        with agent.open_pdf(data) as doc:
             if not len(doc):
                 raise ValueError
     else:

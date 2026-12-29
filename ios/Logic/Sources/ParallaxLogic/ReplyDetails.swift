@@ -10,7 +10,6 @@ private func mapQuery(_ link: URL) -> [URLQueryItem]? {
   return items
 }
 
-/// A pinned answer always has coordinates, including when opened in Maps.
 public struct AnswerPlace: Sendable, Identifiable, Hashable {
   public let id: URL
   public let name: String

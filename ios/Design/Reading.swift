@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// A compact, shared indicator. Only the three dots redraw as the light passes.
 struct LoadingMark: View {
   @Environment(\.reducedMotion) private var reduce
   @Environment(\.controlSize) private var size

@@ -1,6 +1,5 @@
 import SwiftUI
 
-// Remember each synthesiser's own settings when switching models.
 struct SpokenPreferences: DynamicProperty {
   @AppStorage("speechModel") var engine = "Voxtral"
   @AppStorage("voxtralSpeaker") var preset = "casual_female"

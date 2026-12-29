@@ -246,7 +246,6 @@ struct StudioReader: View {
     tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
       var remaining = text[range].trimmingCharacters(in: .whitespacesAndNewlines)
       while !remaining.isEmpty {
-        // Split long sentences at a clause when possible and balance adjacent clip lengths.
         var part = remaining.prefix(148)
         if part.count < remaining.count {
           let clause = part.lastIndex(where: { ",;:—".contains($0) })

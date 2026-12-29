@@ -9,8 +9,6 @@ import SwiftUI
 
   func load(_ ids: [String], in session: Session) async {
     guard !ids.isEmpty, let connection = session.connection else { return }
-    // The home shelf is recent only. One batched request fills older gaps and
-    // finds additional subjects in a message, including when paging backwards.
     let missing = ids.filter { !checked.contains($0) }
     for id in missing {
       byOrigin[id] = session.findings.filter { $0.meta?.discovery?.origins.contains(id) == true }

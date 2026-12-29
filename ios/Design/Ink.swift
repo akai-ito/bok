@@ -52,10 +52,8 @@ enum Ink {
     static let muted = InkRole.figureMuted.color
     static let ink = InkRole.figureInk.color
     static let moon = InkRole.figureMoon.color
-    static let shadow = InkRole.figureShadow.color
     static let night = InkRole.figureNight.color
     static let highlight = InkRole.figureHighlight.color
-    static let falloff = InkRole.figureFalloff.color
   }
 }
 

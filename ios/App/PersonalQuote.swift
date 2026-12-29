@@ -113,7 +113,6 @@ struct PersonalQuote: View {
   @State private var saveProblem: String?
   private let today = TodayReading.shared
 
-  // The credential and endpoint never appear in a cache name or file.
   private var key: String {
     let identity = Data((connection.address + "\u{0}" + connection.token).utf8)
     let digest = Data(SHA256.hash(data: identity)).base64EncodedString()

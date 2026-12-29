@@ -2,7 +2,6 @@ import ParallaxLogic
 import SwiftUI
 
 struct Shelf: Decodable, Sendable {
-  let featured: String?
   let items: [Item]
 }
 
@@ -22,80 +21,6 @@ extension Session {
         if !result.found { researchNote = "Nothing new was strong enough to keep." }
         await refresh()
       } catch { if account == originalAccount { researchNote = error.localizedDescription } }
-    }
-  }
-}
-
-struct DiscoveryArt: View {
-  let item: Item
-  var body: some View {
-    if item.meta?.link?.localizedCaseInsensitiveContains("pulfrich") == true {
-      Canvas { context, size in
-        let centre = CGPoint(x: size.width / 2, y: -7)
-        let radius = size.height * 0.83
-        let scale = size.height / Measure.artSize
-        let bobRadius = 6 * sqrt(scale)
-        let focus = CGPoint(x: centre.x + 11 * scale, y: centre.y + radius - 1.5 * scale)
-        context.fill(
-          Path(CGRect(origin: .zero, size: size)),
-          with: .radialGradient(
-            Gradient(colors: [Ink.Figure.moon, Ink.Figure.shadow, Ink.Figure.night]),
-            center: focus, startRadius: 0, endRadius: size.height * 0.94))
-        var swing = Path()
-        swing.addArc(
-          center: centre, radius: radius, startAngle: .degrees(52), endAngle: .degrees(128),
-          clockwise: false)
-        context.stroke(swing, with: .color(.white.opacity(0.41)), lineWidth: 0.7)
-        for dx in stride(from: -17, through: 11, by: 7) {
-          let offset = CGFloat(dx) * scale
-          let x = centre.x + offset
-          let y = centre.y + sqrt(radius * radius - offset * offset)
-          var wire = Path()
-          wire.move(to: centre)
-          wire.addLine(to: CGPoint(x: x, y: y))
-          let alpha = dx == 11 ? 0.88 : 0.14
-          context.stroke(wire, with: .color(.white.opacity(alpha)), lineWidth: 0.85)
-          let bob = Path(
-            ellipseIn: CGRect(
-              x: x - bobRadius, y: y - bobRadius, width: bobRadius * 2, height: bobRadius * 2))
-          let gradient = Gradient(colors: [Color.white, Ink.Figure.highlight, Ink.Figure.falloff])
-          context.opacity = alpha
-          context.fill(
-            bob,
-            with: .radialGradient(
-              gradient, center: CGPoint(x: x - bobRadius / 3, y: y - bobRadius / 2),
-              startRadius: 0, endRadius: bobRadius * 1.65))
-          context.opacity = 1
-        }
-      }
-    } else {
-      Text("📖").font(.system(size: 34)).saturation(0.45)
-    }
-  }
-}
-
-struct FindingPreview: View {
-  let item: Item
-  var body: some View {
-    let summary = LibraryMarkdown.preview(item.meta?.hook ?? item.source)
-    if let details = item.meta?.discovery {
-      HStack(alignment: .firstTextBaseline, spacing: Measure.inset) {
-        VStack(alignment: .leading, spacing: Measure.tight) {
-          HStack(spacing: Measure.gap) {
-            Text(verbatim: item.source)
-            if !details.photos.isEmpty { Image(systemName: "photo") }
-          }.font(TypeStyle.caption).foregroundStyle(Ink.Data.water)
-          Text(verbatim: item.displayTitle).font(.system(.title3, design: .serif))
-          Text(verbatim: summary).font(TypeStyle.detail).foregroundStyle(Ink.passage).lineLimit(2)
-        }
-        Spacer(minLength: 0)
-        Image(systemName: "chevron.right").font(.caption).foregroundStyle(Ink.secondary)
-      }
-      .multilineTextAlignment(.leading).contentShape(Rectangle())
-    } else {
-      PreviewRow(title: item.displayTitle, detail: summary) {
-        DiscoveryArt(item: item)
-      }
     }
   }
 }
@@ -541,18 +466,18 @@ struct DiscoveriesPage: View {
           Text("Interactive example").font(TypeStyle.detail).foregroundStyle(Ink.secondary).padding(
             .top, 10)
           NavigationLink {
-            ScrollView { AnswerSurface().padding(22) }
+            ScrollView { TrainExample().padding(22) }
           } label: {
             HStack(spacing: 14) {
               Image(systemName: "tram.fill").glyph(21).foregroundStyle(Ink.accent).frame(
                 width: 45, height: 45
               )
               .background(Ink.raised, in: .rect(cornerRadius: 12))
-              Text("The last train home").font(TypeStyle.label)
+              Text(TrainExample.title).font(TypeStyle.label)
               Spacer()
               Image(systemName: "chevron.right").glyph(13).foregroundStyle(.secondary)
             }.padding(12).tile()
-          }.accessibilityLabel("The last train home")
+          }.accessibilityLabel(TrainExample.title)
         } else {
           DiscoveryFeed()
         }

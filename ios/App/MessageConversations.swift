@@ -613,7 +613,6 @@ private struct ConversationPicture: View {
   }
 }
 
-/// A phrase can be chosen without retyping it. The question stays editable in the composer.
 private struct ExploreMessage: View {
   let item: Item
   @Environment(Session.self) private var session

@@ -112,19 +112,6 @@ public struct HealthDay: Sendable, Identifiable {
   public var moves: [Movement] = []
   public var steps, km, pulse, cardio: Double?
   public init(_ date: Date) { id = date }
-  // SleepPart.nights supplies ordered, non-overlapping samples. Collapse stage
-  // transitions for the overview, preserving time awake and unrecorded gaps.
-  public var sleepBlocks: [DateInterval] {
-    var blocks: [DateInterval] = []
-    for part in sleep where part.stage != .awake {
-      if let last = blocks.last, last.end == part.start {
-        blocks[blocks.count - 1].end = part.end
-      } else {
-        blocks.append(DateInterval(start: part.start, end: part.end))
-      }
-    }
-    return blocks
-  }
   public var slept: Double? {
     let total = sleep.lazy.filter { $0.stage != .awake }.reduce(0) {
       $0 + $1.end.timeIntervalSince($1.start)
