@@ -34,6 +34,7 @@ import XCTest
     app.swipeUp()
     for example in ["Check", "Uncheck", "Selection", "Send", "Log set", "Success"] {
       let button = app.buttons[example]
+      for _ in 0..<2 where !button.isHittable { app.swipeUp() }
       XCTAssertTrue(button.waitForExistence(timeout: 3))
       button.tap()
     }
