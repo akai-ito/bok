@@ -266,7 +266,7 @@ struct Shell: View {
       }.blur(radius: m.menu ? (reduce ? 0 : 14) : 0)
         .allowsHitTesting(!m.menu).accessibilityHidden(m.menu)
       if m.menu {
-        Sidebar().callInset(m.liveVoice)
+        Sidebar().callInset(m.sheet == nil ? m.liveVoice : nil)
           .accessibilityHidden(m.sheet != nil).transition(Rhythm.slide(reduce)).zIndex(1)
       }
     }
@@ -320,7 +320,7 @@ struct Shell: View {
               .navigationBarTitleDisplayMode(.inline)
               .toolbar(.visible, for: .navigationBar)
           }
-      }.callInset(readingLibrary ? m.liveVoice : nil)
+      }.callInset(readingLibrary && m.sheet == nil && !m.menu ? m.liveVoice : nil)
     }
   }
 
@@ -337,7 +337,11 @@ struct Shell: View {
       }.accessibilityLabel("Menu")
       Spacer(minLength: 0)
       if let call = m.liveVoice {
-        LiveVoiceBar(call: call).layoutPriority(1).matchedGeometryEffect(id: "call", in: callShape)
+        if m.sheet == nil && !m.menu {
+          LiveVoiceBar(call: call).layoutPriority(1).matchedGeometryEffect(id: "call", in: callShape)
+        } else {
+          Spacer(minLength: 0).frame(height: Measure.hit + 4)
+        }
       } else if m.area != .home {
         Text(m.area.rawValue).font(TypeStyle.headline)
       } else if m.temporary {

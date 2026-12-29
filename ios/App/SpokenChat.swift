@@ -74,14 +74,16 @@ struct LiveVoiceBar: View {
 }
 
 extension View {
-  /// Reserve space above full-screen content and presented sheets without covering their controls.
+  /// A NavigationStack draws its bar over an outer safeAreaInset. Give the
+  /// call its own row so sheet titles, Back and Done remain unobstructed.
   func callInset(_ call: VoiceCall?, dismiss: (() -> Void)? = nil) -> some View {
-    safeAreaInset(edge: .top, spacing: 0) {
+    VStack(spacing: 0) {
       if let call {
         LiveVoiceBar(call: call, returnFromSheet: dismiss)
-          .padding(.top, Measure.gap).padding(.bottom, Measure.tight)
-          .frame(maxWidth: .infinity).controlBackdrop(top: true)
+          .padding(.top, Measure.content)
+          .frame(maxWidth: .infinity)
       }
+      self
     }
   }
 }
