@@ -100,6 +100,44 @@ to Studio and returns a boolean `fits` and a short `note`. Failures return 502. 
 records only aggregate usage. The iPhone keeps the chosen cards and their next review
 dates locally and clears them on account change. Temporary chats are excluded.
 
+`GET /v1/practice/suggestions` reads the current shortlist. POST to the same path
+with `{"enabled": false}` or `{"enabled": true}` to change the daily setting. Both
+return `enabled`, `day`, `status` and `suggestions`. A suggestion has a day, source
+and card. A disabled or unconfigured worker returns no cards. A batch can be waiting,
+preparing, ready, empty or in error. Existing suggestions remain visible for three
+local calendar days, including the day of generation.
+
+When Studio and background work are enabled, the attention worker prepares up to ten
+exercises a day from completed saved chat questions and reading excerpts. Temporary
+chats, drafts, mail and messages are excluded from automatic selection. The server
+stores generated exercises and a recent phrase list. The phone stores selections,
+skips and first-attempt scores. Hints count as assisted attempts. Only unassisted
+recall on three distinct days moves a card out of Learning. All words keeps it.
+
+## Studio speech
+
+Both routes require the normal account token. The relay uses a separate service key.
+Audio stays in memory. Only a submitted transcript becomes an ordinary question.
+
+- `POST /v1/voice/listen` takes base64 `pcm` (signed little-endian 16-bit mono,
+  16 kHz, 0.1–30 seconds) and returns `text`. The phone previews the current segment
+  about once per second. A pause can settle a segment but only Finish submits a turn.
+- `POST /v1/voice/speak` takes `text` (1–300 characters), `voice` (sohee, serena,
+  vivian or ryan), `tone` (warm, natural or bright) and `language` (English, French
+  or Spanish). It returns base64 `wav`. The phone fetches the next sentence during
+  playback. Voice and tone have no effect on the answering model.
+- Missing configuration returns 503. Model and transport failures return 502.
+  Invalid payloads return 422 or 413. No audio is forwarded to a second provider.
+
+Run `deploy/voice_studio.py` on Apple Silicon with Python 3.13 and `mlx-audio==0.6.13`.
+Preload the MLX community snapshots named in `NAMES` into the owner's Hugging Face
+cache. The service runs offline and opens one set of weights at a time. It releases
+idle weights after about 150 seconds. Use one private random ASCII `voice.token` of
+at least 32 characters with mode 0600 in the process working directory and in the
+API data directory. Keep the listener on loopback port 18749. For separate hosts use
+a private SSH forward from API loopback to Studio loopback. Keep credentials out
+of the repository and out of other users' clients.
+
 ## Discoveries in context
 
 When background work is enabled, the Studio can select public subjects from a new message

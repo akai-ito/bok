@@ -159,6 +159,7 @@ struct Exchange: Identifiable {
 }
 @MainActor @Observable final class Session {
   let notebookLinks = NotebookLinks()
+  let spokenChat = SpokenChat()
   var connection: Connection?
   init() {
     do { connection = try Connection.current() } catch { warning = error.localizedDescription }
@@ -291,6 +292,7 @@ struct Exchange: Identifiable {
   func resetAccount() {
     notebookLinks.clear()
     UserDefaults.standard.removeObject(forKey: "motJuste")
+    UserDefaults.standard.removeObject(forKey: "motJusteSkips")
     visibleChat = nil
     chatActivity = ChatActivity()
     TodayReading.shared.clear()

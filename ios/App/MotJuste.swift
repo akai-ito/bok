@@ -49,6 +49,7 @@ struct MotJuste: View {
   @AppStorage("motJuste") private var stored = Data()
   @State private var adding = false
   @State private var browsing = false
+  @State private var testing = false
   @State private var now = Date()
   @State private var active: String?
   @Environment(\.scenePhase) private var scenePhase
@@ -57,18 +58,30 @@ struct MotJuste: View {
     (try? JSONDecoder().decode(RecallDeck.self, from: stored)) ?? .starters
   }
 
+  private var nextLesson: Date? {
+    deck.learning.compactMap(\.next).filter { $0 > now }.min()
+  }
+
   var body: some View {
     ScrollViewReader { proxy in
       ScrollView {
         VStack(alignment: .leading, spacing: Measure.gutter) {
+          practiceTools
           let cards = deck.ready(at: now)
           if let card = cards.first(where: { $0.id == active }) ?? cards.first {
-            WordRound(card: card) { review(card, $0) }.id(card.id).onAppear { active = card.id }
+            WordRound(card: card) {
+              review(card, $0)
+            } postpone: {
+              update { $0.postpone(card, at: Date()) }
+            }.id(card.id).onAppear { active = card.id }
           } else {
             VStack(alignment: .leading, spacing: Measure.content) {
               Text("That’s it for now.").font(.system(.title, design: .serif))
-              if let next = deck.cards.compactMap(\.next).min() {
+              if let next = nextLesson {
                 Text("Next word \(next, format: .relative(presentation: .named)).")
+                  .foregroundStyle(Ink.secondary)
+              } else if !deck.cards.isEmpty {
+                Text("You’ve mastered all your words. Revisit them in All words whenever you like.")
                   .foregroundStyle(Ink.secondary)
               }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -94,8 +107,8 @@ struct MotJuste: View {
     }
     .background(Ink.underlay.opacity(0.55))
     .onChange(of: scenePhase) { if scenePhase == .active { now = Date() } }
-    .task(id: deck.cards.compactMap(\.next).filter { $0 > now }.min()) {
-      if let next = deck.cards.compactMap(\.next).filter({ $0 > now }).min() {
+    .task(id: nextLesson) {
+      if let next = nextLesson {
         do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow))) } catch {
           return
         }
@@ -111,25 +124,83 @@ struct MotJuste: View {
         active = card.id
       }
     }
+    .sheet(isPresented: $testing) {
+      WordTest(deck: deck) { card, independent in
+        update { $0.recordTest(card, independent: independent, at: Date()) }
+      }
+    }
     .sheet(isPresented: $browsing) {
-      NavigationStack {
-        List {
-          ForEach(deck.cards) { card in
-            DisclosureGroup(card.expression.phrase) {
-              Text(verbatim: card.expression.meaning)
-              Text(verbatim: card.expression.example).foregroundStyle(Ink.secondary)
-              Button("Forget this word", role: .destructive) { update { $0.forget(card) } }
+      words
+    }
+  }
+
+  private var practiceTools: some View {
+    VStack(spacing: Measure.gap) {
+      DailyWords(deck: deck) { cards in
+        update { revised in for card in cards.reversed() { revised.keep(card) } }
+      }
+      Button {
+        testing = true
+      } label: {
+        HStack(spacing: Measure.inset) {
+          Image(systemName: "rectangle.stack").foregroundStyle(Ink.Data.water)
+          Text("Test yourself").font(TypeStyle.label)
+          Spacer()
+          Text("\(deck.learning.count) learning").font(TypeStyle.detail)
+            .foregroundStyle(Ink.secondary)
+          Image(systemName: "chevron.right").font(TypeStyle.caption)
+            .foregroundStyle(Ink.secondary)
+        }
+        .frame(minHeight: Measure.hit)
+        .padding(.horizontal, Measure.content).padding(.vertical, Measure.tight)
+        .tile().contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityLabel("Test yourself")
+        .accessibilityValue("\(deck.learning.count) learning")
+    }
+  }
+
+  private var words: some View {
+    NavigationStack {
+      List {
+        ForEach([false, true], id: \.self) { mastered in
+          let cards = deck.cards.filter { $0.score.mastered == mastered }
+          if !cards.isEmpty {
+            Section(mastered ? "Mastered" : "Learning") {
+              ForEach(cards) { card in
+                DisclosureGroup {
+                  Text(verbatim: card.expression.meaning)
+                  Text(verbatim: card.expression.example).foregroundStyle(Ink.secondary)
+                  if card.score.attempts > 0 {
+                    Text(
+                      "\(card.score.passed) of \(card.score.attempts) daily tests passed without help."
+                    )
+                    .font(TypeStyle.detail)
+                  }
+                  if mastered {
+                    Button("Return to Learning") { update { $0.relearn(card) } }
+                  }
+                  Button("Forget this word", role: .destructive) { update { $0.forget(card) } }
+                } label: {
+                  VStack(alignment: .leading, spacing: Measure.tight) {
+                    Text(verbatim: card.expression.phrase)
+                    if !mastered {
+                      Text("\(card.score.progress) of \(RecallScore.goal) days towards mastery")
+                        .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+                    }
+                  }
+                }
+              }
             }
           }
         }
-        .overlay {
-          if deck.cards.isEmpty {
-            ContentUnavailableView("No words yet", systemImage: "books.vertical")
-          }
-        }
-        .navigationTitle("Your words").navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("Done") { browsing = false } }
       }
+      .overlay {
+        if deck.cards.isEmpty {
+          ContentUnavailableView("No words yet", systemImage: "books.vertical")
+        }
+      }
+      .navigationTitle("Your words").navigationBarTitleDisplayMode(.inline)
+      .toolbar { Button("Done") { browsing = false } }
     }
   }
 
@@ -150,6 +221,7 @@ struct MotJuste: View {
 private struct WordRound: View {
   let card: ExpressionCard
   let finish: (Bool) -> Void
+  let postpone: () -> Void
   @Environment(Session.self) private var model
   @Environment(\.reducedMotion) private var reduce
   @State private var choices: [ExpressionCard.Alternative] = []
@@ -210,6 +282,11 @@ private struct WordRound: View {
           if word.phrase == "Le mot juste" {
             Text("French · /mo ʒyst/").foregroundStyle(Ink.secondary)
           }
+          HearPhrase(
+            label: "Hear it in context",
+            text: word.phrase == "Le mot juste"
+              ? "Le mot juste. Elle cherchait le mot juste pour exprimer cette idée."
+              : word.example, language: word.phrase == "Le mot juste" ? "French" : "English")
           Button("Try it in a sentence") { writing = true }.buttonStyle(.bordered).controlSize(
             .large)
         } else if hint {
@@ -234,7 +311,7 @@ private struct WordRound: View {
           return
         }
         let fields = [
-          "phrase": word.phrase, "meaning": word.meaning, "challenge": card.challenge,
+          "phrase": word.phrase, "meaning": word.meaning, "challenge": word.challenge,
           "sentence": attempt,
         ]
         do {
@@ -250,19 +327,24 @@ private struct WordRound: View {
       Text(verbatim: word.phrase).font(.system(.title, design: .serif))
     } else {
       Text(verbatim: card.thought).font(.system(.title2, design: .serif))
-      Button("Show choices") { assisted = true }.font(TypeStyle.detail)
+      if request == nil && feedback == nil && !comparing {
+        Button("Show choices") { assisted = true }.font(TypeStyle.detail)
+          .frame(minHeight: Measure.hit)
+      }
     }
-    Text(verbatim: card.challenge).lineSpacing(3)
+    Text(verbatim: word.challenge).lineSpacing(3)
     TextField("Try one sentence", text: $sentence, axis: .vertical).lineLimit(3...8)
       .focused($focused).accessibilityIdentifier("Practice sentence")
       .padding(Measure.content).background(Ink.underlay, in: .rect(cornerRadius: Measure.content))
       .disabled(request != nil || comparing || feedback != nil)
     if let feedback {
       Text(verbatim: feedback.note).textSelection(.enabled)
+      HearPhrase(label: "Hear feedback", text: feedback.note)
       if !feedback.fits {
         Button("Try another sentence") {
           self.feedback = nil
           assisted = true
+          writing = true
           focused = true
         }
       }
@@ -272,11 +354,10 @@ private struct WordRound: View {
       Text("One example with “\(word.phrase)”").font(TypeStyle.filter).foregroundStyle(
         Ink.secondary)
       Text(verbatim: word.example)
-      HStack {
-        Button("Practise again") { finish(false) }
-        Spacer()
-        Button("I used it") { finish(!assisted) }.buttonStyle(.bordered)
-      }
+      Text("Self-comparison is ungraded. Only tests count towards mastery.")
+        .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+      Button("Review tomorrow", action: postpone).buttonStyle(.bordered).controlSize(.large)
+      Button("Try again in 10 minutes") { finish(false) }.frame(minHeight: Measure.hit)
     } else if request != nil {
       WorkingLabel(title: "Reading your sentence")
     } else {
@@ -284,6 +365,7 @@ private struct WordRound: View {
         Text("Studio couldn’t check this sentence. Your text is still here.").foregroundStyle(
           Ink.secondary)
       }
+      SayAnswer(text: $sentence)
       if clean.unicodeScalars.count > 500 {
         Text("Keep it under 500 characters.").foregroundStyle(Ink.warning)
       }
@@ -300,6 +382,22 @@ private struct WordRound: View {
         comparing = true
       }
       .font(TypeStyle.detail).frame(minHeight: Measure.hit)
+    }
+  }
+}
+
+struct ExpressionSuggestion: Decodable, Sendable {
+  let card: Word?
+  let source: String?
+  struct Word: Decodable, Sendable {
+    let thought, phrase, meaning, challenge, example, clue: String
+    let alternatives: [ExpressionCard.Alternative]
+    var exercise: ExpressionCard {
+      ExpressionCard(
+        thought: thought,
+        expression: .init(
+          phrase: phrase, meaning: meaning, challenge: challenge, example: example, clue: clue,
+          alternatives: alternatives))
     }
   }
 }
@@ -323,21 +421,6 @@ private struct NewExpression: View {
     "questions": "Bok questions", "messages": "Messages", "mail": "Mail",
     "reading": "Saved and Discoveries", "typed": "Your thought",
   ]
-  private struct Suggestion: Decodable, Sendable {
-    let card: Word?
-    let source: String?
-    struct Word: Decodable, Sendable {
-      let thought, phrase, meaning, challenge, example, clue: String
-      let alternatives: [ExpressionCard.Alternative]
-      var exercise: ExpressionCard {
-        ExpressionCard(
-          thought: thought,
-          expression: .init(
-            phrase: phrase, meaning: meaning, challenge: challenge, example: example, clue: clue,
-            alternatives: alternatives))
-      }
-    }
-  }
   private var clean: String { thought.trimmingCharacters(in: .whitespacesAndNewlines) }
 
   var body: some View {
@@ -414,7 +497,8 @@ private struct NewExpression: View {
             return
           }
           do {
-            let response: Suggestion = try await c.fetch("practice", method: "POST", json: data)
+            let response: ExpressionSuggestion = try await c.fetch(
+              "practice", method: "POST", json: data)
             guard !Task.isCancelled, c == model.connection else { return }
             if let card = response.card?.exercise {
               if deck.cards.contains(where: { $0.id == card.id }) {

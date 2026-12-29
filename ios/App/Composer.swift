@@ -4,9 +4,15 @@ struct Composer: View {
   @Environment(Session.self) private var m
 
   var body: some View {
-    // Keep the editable field independent of the stream's updates to the turns array.
-    ComposerField(isHome: m.turns.isEmpty)
-      .disabled(m.opening || m.openFailure != nil)
+    VStack(spacing: Measure.gap) {
+      if let panel = m.spokenChat.panel {
+        SpokenChatPanel(panel: panel).id(panel.id)
+      } else {
+        // Keep the editable field independent of the stream's updates to the turns array.
+        ComposerField(isHome: m.turns.isEmpty)
+      }
+    }
+    .disabled(m.opening || m.openFailure != nil)
   }
 }
 
@@ -312,6 +318,14 @@ private struct ComposerField: View {
       }.keyboardShortcut(.return, modifiers: .command)
         .accessibilityLabel("Send").accessibilityIdentifier("Send")
         .disabled(m.opening || m.openFailure != nil)
+    } else if !expandedEditor && m.spokenChat.canStart(in: m) {
+      Button {
+        focus = false
+        m.spokenChat.begin(in: m)
+      } label: {
+        Image(systemName: "waveform").glyph(19)
+          .frame(width: Measure.hit, height: Measure.hit)
+      }.accessibilityLabel("Start voice chat")
     }
   }
 }

@@ -351,6 +351,9 @@ private struct ReplyActions: View {
       ShareLink(item: text) {
         Image(systemName: "square.and.arrow.up").frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Share")
+      if !turn.interrupted && !turn.disconnected && !turn.answer.isEmpty {
+        ReadReply(turn: turn)
+      }
       if !m.temporary {
         Button {
           if saved { m.sheet = .saved } else { Task { await save(text) } }

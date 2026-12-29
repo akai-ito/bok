@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from . import agent, conversations, discoveries, mail_routes, mailbox, personal, practice, routing, setup
 from . import memory as notebook
+from . import voice
 from .answers import LIST_RULES, RULES, ChecklistOutput, Output, checklist_request
 from .engine import ModelError, available_models
 from .store import Store, stamp
@@ -82,6 +83,7 @@ def make_app(home, key, *, runner=routing.run):
 
     conversations.install(app, db)
     practice.install(app, db, runner)
+    voice.install(app, home)
     mail_routes.install(app, home, db)
     personal.install(app, home, db)
     agent.install(app, home)
@@ -123,7 +125,7 @@ def make_app(home, key, *, runner=routing.run):
         if int(req.headers.get("content-length", "0")) > limit:
             return Response(status_code=413)
         if (
-            req.url.path.startswith(("/v1/mail/", "/v1/chat", "/v1/discoveries", "/v1/practice"))
+            req.url.path.startswith(("/v1/mail/", "/v1/chat", "/v1/discoveries", "/v1/practice", "/v1/voice/"))
             and (home / "setup.json").exists()
             and not setup.load(home)["complete"]
         ):

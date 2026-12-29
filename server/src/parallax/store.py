@@ -33,6 +33,9 @@ class Store:
                     answer TEXT NOT NULL, date TEXT NOT NULL, result TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS history ON turns(thread,date);
+                CREATE TABLE IF NOT EXISTS chats(
+                    id TEXT PRIMARY KEY, title TEXT, archived INTEGER NOT NULL DEFAULT 0
+                );
                 CREATE TABLE IF NOT EXISTS usage(
                     day TEXT, engine TEXT, outcome TEXT, calls INTEGER, seconds REAL, first REAL, emitted INTEGER,
                     inputs INTEGER, outputs INTEGER, cached INTEGER, estimated REAL, priced INTEGER,
@@ -86,6 +89,10 @@ class Store:
 
     def begin(self, turn, thread, question):
         with self.db() as db:
+            db.execute(
+                "INSERT INTO chats(id) VALUES(?) ON CONFLICT(id) DO UPDATE SET archived=0",
+                (thread,),
+            )
             db.execute(
                 "INSERT INTO turns VALUES(?,?,?,?,?,?)",
                 (turn, thread, question, "", stamp(), json.dumps({"status": "pending"})),

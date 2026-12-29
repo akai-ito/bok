@@ -44,6 +44,7 @@ targets:
         UIUserInterfaceStyle: Dark
         UILaunchScreen: {}
         NSCameraUsageDescription: Take a photo to review and attach to your question in Bok.
+        NSMicrophoneUsageDescription: Speak to Bok or practise a sentence. Audio goes to your private Mac Studio only when you start recording.
         NSContactsUsageDescription: Match people you choose to look up with their contact cards on this device.
         NSCalendarsFullAccessUsageDescription: Find the exact occurrence you tapped and display its Calendar details.
         NSSupportsLiveActivities: true
