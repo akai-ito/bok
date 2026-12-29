@@ -179,9 +179,13 @@ A partial reply at hang-up is marked interrupted. Bok stores no recording.
 The server uses its ChatGPT Pro sign-in for a fresh Codex v3 session. Audio
 travels directly between WebKit and OpenAI. Chat context covers up to the last
 three turns, completed messages only, with 1,000 trailing characters each.
-Codex can use web search and, after setup, Bok source search including memory,
-item reading and mailbox information. Activity shows searches and results.
-No attachment exports, edits, shell, apps or added MCPs. Plan limits apply.
+Spoken requests can be delegated to the same Codex tools as typed chat.
+After setup this includes source and memory tools, edits and file tools.
+With **Full access → Chats** on, new calls also allow shell commands and
+network access as the Bok server user, in the same workspace as typed chat.
+Commands can change files without a further prompt. End the call before
+changing access. The background setting is independent. Apps and MCP servers
+stay disabled. Activity shows commands and searches. Plan limits apply.
 
 ## Discoveries in context
 

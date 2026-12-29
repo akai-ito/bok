@@ -18,31 +18,6 @@ class Offer(BaseModel):
     model: str | None = Field(None, min_length=1, max_length=128)
 
 
-class VoiceLookups(agent.Assistant):
-    # Assistant.call checks this same catalog before executing each request.
-    def catalog(self, studio=False):
-        return [
-            t
-            for t in super().catalog()
-            if t["name"] in ("search_sources", "open_item", "mailbox_info")
-        ]
-
-    def instructions(self):
-        return (
-            " Use search_sources with source=memory for notebook questions and open_item for"
-            " original text. Use web search for public facts. Keep private context out of"
-            " web queries. No changes, exports or external actions."
-            " If a requirement is missing or blocked, stop immediately. Explain what is"
-            " blocked, why, what changed and what is needed. Request the specific upload"
-            " if needed. Wait for resolution or explicit changes. Never substitute."
-        )
-
-    def run(self, name, args):
-        if name == "open_item" and args.get("part") is not None:
-            raise ValueError("Voice cannot export attachments.")
-        return super().run(name, args)
-
-
 class Transcript:
     """One ordinary Bok exchange per user utterance. No audio or raw RPC events."""
 
@@ -52,6 +27,7 @@ class Transcript:
         self.question = self.answer = ""
         self.tools = {}
         self.partial = ""
+        self.files = []
 
     def interrupted(self):
         # The user can hang up before the final transcript event arrives.
@@ -70,6 +46,7 @@ class Transcript:
                 self.turn = str(uuid4())
                 self.answer = ""
                 self.tools = {}
+                self.files = []
             self.question = text
             self.db.begin(self.turn, self.thread, text)
         elif role == "assistant":
@@ -96,6 +73,8 @@ class Transcript:
             "tools": list(self.tools.values()),
             "status": "complete" if self.answer and not interrupted else "interrupted",
         }
+        if self.files:
+            result["files"] = list(self.files)
         self.db.finish(self.turn, self.answer, result)
         return {
             "type": "exchange",
@@ -110,7 +89,12 @@ class Transcript:
 
 
 async def conversation(offer, home, db):
-    async with engine.app_server() as (root, rpc, send, events):
+    model = offer.model or routing.defaults(db)["chat"]
+    log = Transcript(db, offer.thread, model)
+    assistant = agent.Assistant(home, db, log.turn) if setup.load(home)["complete"] else None
+    shell = bool(assistant and assistant.full)
+    server = engine.app_server(workspace=assistant.workspace) if shell else engine.app_server()
+    async with server as (root, rpc, send, events):
         account = (await rpc(2, "account/read", {"refreshToken": False})).get("account") or {}
         if account.get("type") != "chatgpt" or account.get("planType") not in (
             "pro",
@@ -118,13 +102,12 @@ async def conversation(offer, home, db):
             "promax",
         ):
             raise engine.ModelError("Sign in to Codex with ChatGPT Pro on the Bok server.")
-        model = offer.model or routing.defaults(db)["chat"]
-        log = Transcript(db, offer.thread, model)
-        assistant = None
-        if setup.load(home)["complete"]:
-            assistant = VoiceLookups(home, db, log.turn)
-            assistant.full = False
-        options = engine.thread_options(root, model, assistant)
+        options = engine.thread_options(root, model, assistant, shell=shell)
+        options["developerInstructions"] += (
+            " If a requirement is missing or blocked, stop immediately. Explain what is"
+            " blocked, why, what changed and what is needed. Request the specific upload"
+            " if needed. Wait for resolution or explicit changes. Never substitute."
+        )
         options["config"]["web_search"] = "live"
         options["modelProvider"] = "openai"
         thread = await rpc(3, "thread/start", options)
@@ -136,11 +119,27 @@ async def conversation(offer, home, db):
             "version": "v3",
             "outputModality": "audio",
             "includeStartupContext": False,
+            "initialItems": [
+                {
+                    "role": "developer",
+                    "text": (
+                        "Delegate requests for tools and actions to Codex in this chat. "
+                        + (
+                            "Codex can run Bash commands on the Bok server. "
+                            if shell
+                            else "Server shell access is off. "
+                        )
+                        + "Report results only after Codex confirms them. If blocked, stop, "
+                        "explain why, what changed and what is needed, and wait. Request the "
+                        "specific upload if needed. Never substitute."
+                    ),
+                }
+            ],
             "transport": {"type": "webrtc", "sdp": offer.sdp},
         }
         if offer.thread:
             history = db.history(str(offer.thread), 3)
-            params["initialItems"] = [
+            params["initialItems"] += [
                 {"role": role, "text": turn[key][-1000:]}
                 for turn in history
                 if turn["result"].get("status", "complete") == "complete"
@@ -169,14 +168,18 @@ async def conversation(offer, home, db):
                             if snapshot:
                                 yield dict(snapshot, role=p["role"])
                     elif method in ("item/started", "item/completed") and (
-                        p.get("item", {}).get("type") == "webSearch"
+                        p.get("item", {}).get("type")
+                        in ("webSearch", "commandExecution", "fileChange")
                     ):
                         if snapshot := log.activity(engine.public_event(method, p)):
                             yield snapshot
                     elif method == "item/tool/call":
                         if not assistant:
-                            raise engine.ModelError("Lookups are unavailable.")
-                        text, _, ok = result or (None, None, True)
+                            raise engine.ModelError("Chat tools are unavailable.")
+                        text, image, ok = result or (None, None, True)
+                        if result and assistant.files:
+                            log.files.extend(assistant.files)
+                            assistant.files.clear()
                         step = {
                             "type": "tool",
                             "ref": p.get("callId") or p.get("itemId") or str(event["id"]),
@@ -188,14 +191,16 @@ async def conversation(offer, home, db):
                             yield snapshot
                         if result is None:
                             continue
+                        content = [{"type": "inputText", "text": text}]
+                        if image:
+                            content.append(
+                                {
+                                    "type": "inputImage",
+                                    "imageUrl": "data:image/jpeg;base64," + image,
+                                }
+                            )
                         await send(
-                            {
-                                "id": event["id"],
-                                "result": {
-                                    "success": ok,
-                                    "contentItems": [{"type": "inputText", "text": text}],
-                                },
-                            }
+                            {"id": event["id"], "result": {"success": ok, "contentItems": content}}
                         )
                     elif method == "thread/realtime/closed":
                         return

@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import engine
+from parallax import agent, engine
 from parallax.api import make_app
 
 OFFER = {"sdp": "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}
@@ -22,20 +22,20 @@ def voice(tmp_path, monkeypatch):
     account = {"type": "chatgpt", "planType": "prolite"}
 
     @asynccontextmanager
-    async def server():
+    async def server(*, workspace=None):
         async def rpc(_, method, params):
             if method == "account/read":
                 return {"account": account}
             assert method == "thread/start"
-            assert params["sandbox"] == "read-only"
+            actor = agent.Assistant(tmp_path, app.state.store, "trial")
+            assert workspace == (actor.workspace if actor.full else None)
+            assert params["sandbox"] == ("danger-full-access" if actor.full else "read-only")
             assert not params["config"]["features.apps"]
-            assert not params["config"]["features.shell_tool"]
+            assert params["config"]["features.shell_tool"] == actor.full
             assert params["config"]["mcp_servers"] == {}
             assert params["config"]["web_search"] == "live"
             assert {t["name"] for t in params["dynamicTools"]} == {
-                "open_item",
-                "search_sources",
-                "mailbox_info",
+                tool["name"] for tool in actor.catalog()
             }
             return {"thread": {"id": "voice"}, "modelProvider": "openai", "model": params["model"]}
 
@@ -108,7 +108,8 @@ def test_live_session(voice):
     start, stop = sent
     assert start["params"]["transport"] == {"type": "webrtc", **OFFER}
     assert not start["params"]["includeStartupContext"]
-    assert start["params"]["initialItems"] == [
+    assert start["params"]["initialItems"][0]["role"] == "developer"
+    assert start["params"]["initialItems"][1:] == [
         {"role": "user", "text": "French lesson"},
         {"role": "assistant", "text": "Ready"},
     ]
@@ -129,23 +130,13 @@ def test_rejects_overrides(voice):
     assert not sent
 
 
-def test_voice_tool_limits(tmp_path):
-    from parallax.live_voice import VoiceLookups
-    from parallax.store import Store
-
-    setup = tmp_path / "setup.json"
-    setup.write_text('{"complete":true,"chat_full":true}')
-    setup.chmod(0o600)
-    actor = VoiceLookups(tmp_path, Store(tmp_path), "trial")
-    for name, args in [
-        ("open_item", {"id": "item", "part": 1}),
-        ("shell", {}),
-        ("write_page", {}),
-        ("calendar_event", {}),
-    ]:
-        text, _, ok = actor.call(name, args)
-        assert not ok
-        assert "unavailable" in text or "cannot export" in text
+def test_background_access_does_not_grant_voice_shell(voice, tmp_path):
+    client, _, sent, _ = voice
+    (tmp_path / "setup.json").write_text(
+        '{"complete":true,"chat_full":false,"background_full":true}'
+    )
+    client.post("/v1/voice/live", json=OFFER)
+    assert "shell access is off" in sent[0]["params"]["initialItems"][0]["text"]
 
 
 def test_spoken_turns_and_interruption(voice):

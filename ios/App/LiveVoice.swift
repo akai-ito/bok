@@ -95,7 +95,7 @@ struct LiveVoiceBar: View {
     }
     var exchange = Exchange(
       id: id, question: saved.question, answer: saved.answer,
-      tools: saved.result.tools ?? [], model: saved.result.model)
+      files: saved.result.files ?? [], tools: saved.result.tools ?? [], model: saved.result.model)
     if turn != nil && turn != id {
       markUnanswered(in: m)
       liveAnswer = ""

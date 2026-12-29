@@ -344,7 +344,7 @@ private struct ComposerField: View {
             m.liveVoice = VoiceCall(in: m, server: server)
           }
         } message: {
-          Text("OpenAI receives audio and recent chat text. Voice uses your Pro allowance and can search Bok and the web. Bok saves the transcript and activity here.")
+          Text("Voice uses your chat permissions. With full access, spoken requests can run server commands and change files without another prompt. OpenAI receives audio and recent chat text. Bok saves the transcript and activity here.")
         }
     }
   }
