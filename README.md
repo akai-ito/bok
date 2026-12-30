@@ -5,7 +5,7 @@ voice and device data. The Python service runs conversations, account sync and b
 
 ## Try it offline
 
-On a Mac with Xcode 26 and XcodeGen, run from the repository root.
+On a Mac with Xcode 27 and XcodeGen, run from the repository root.
 
 ```sh
 cd ios

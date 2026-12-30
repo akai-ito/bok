@@ -11,6 +11,10 @@ See [setup](setup.md#setup-api) for activation and [access](tools.md) for grants
 | GET /v1/home | Recent chat titles, the draft queue, the discovery shelf and Studio availability |
 | GET /v1/records/{id} | One record, for a specific draft or source |
 | GET /v1/related/{id} | Upcoming calendar occurrences with the same participant address as a mail item or draft |
+| GET /v1/studio | Configured Ollama model and its advertised reasoning levels and default |
+| GET /v1/threads | Active titles by last update, with offset, limit and optional archived=true |
+| PATCH /v1/threads/{id} | Set title (1–120 characters), archived, or both |
+| DELETE /v1/threads/{id} | Delete this conversation. Independent saves and drafts remain |
 | GET /v1/models | Available Codex text models, supported reasoning efforts, standard efforts and saved task defaults |
 | PUT /v1/models/{purpose} | Save a valid model ID for chat, mail or discovery |
 | GET /v1/receipts | Whether routine receipt acknowledgements are enabled |
@@ -22,11 +26,13 @@ See [setup](setup.md#setup-api) for activation and [access](tools.md) for grants
 | GET /v1/search?q=paper&kind=mail | Literal substring search. Omit kind for all sources. Use limit and offset |
 | GET /v1/calendar?start=2030-05-01&end=2030-06-01 | Start inclusive, end exclusive. Up to 370 days, including events spanning the start |
 | GET /v1/threads/{id} | Last 100 turns in chronological order, with status and answer data |
-| POST /v1/push | Register this iPhone with a hexadecimal token and sandbox flag |
+| POST /v1/push | Register this iPhone with a hexadecimal device token, sandbox flag and device preview key |
 | DELETE /v1/push | Remove the device registration |
 | GET /v1/updates | Resolve the Assistant Updates thread and latest update ID |
-| GET /v1/files/{id} | Download a file published by the assistant |
-| POST /v1/chat | Start a turn and stream events |
+| GET /v1/files/{id} | Download the original snapshot of a regular chat upload or a file published by the assistant |
+| POST /v1/chat | Start one server-owned turn and stream events |
+| GET /v1/turns/{turn}/stream?after=0 | Rejoin an active turn or read a completed snapshot |
+| DELETE /v1/turns/{turn}/generation | Stop active generation and keep the saved question |
 | POST /v1/notes/saved | Store a title and body, with an optional origin record ID |
 | POST /v1/notes/draft | Store an unsent draft. A mail origin supplies the recipient |
 | PUT /v1/drafts/{id} | Edit a local draft |
@@ -40,7 +46,9 @@ Reuse the workout UUID to retry identical content. Different content returns 409
 
 ## Search and messages
 
-Home shows 25 active chats. Use `kind=attach` for
+Home shows 25 active chats. Archive removes a chat from Home and search. A reply reopens it.
+Changing or deleting an active turn's thread returns 409. Search with `kind=chat` returns
+one result per thread with its latest matching turn in `meta.match`. Use `kind=attach` for
 eligible sources. Blank searches omit future events. Mail uses live IMAP, messaging uses
 synced records and notebook hits link to the current page via `meta.linked`.
 
@@ -125,8 +133,10 @@ POST `/v1/chat` with a `question` and `mode` of `codex`, `studio` or `auto`. Con
 `thread`. Check available `model` and `effort` overrides against the selected provider.
 Routing failures stop the turn. Context includes up to six completed turns and up to six
 explicit `attach` record IDs. Use `draft_for` with the matching mail ID for an editable
-reply. Drafts skip web search and interactive panels.
+reply. Drafts skip web search and interactive answers.
 
+Explicit Studio chats can send up to two public queries to Codex. Typed names can enter a
+query. Temporary, automatic, draft and background turns cannot use this Studio lookup.
 Temporary chats use `temporary: true` and client-supplied `previous` question and answer pairs.
 They omit automatic personal tools, turn history and saved files. Explicit context still
 reaches the selected model and aggregate usage still counts.
@@ -134,10 +144,32 @@ reaches the selected model and aggregate usage still counts.
 ### Streaming and retries
 
 - Read newline-delimited JSON without proxy buffering. Ignore blank heartbeats. `start` gives
-  thread and turn UUIDs. Expect model, tool, delta, notice, usage and panel events before
-  `done` or `error`.
+  thread and turn UUIDs. Expect model, tool, delta, notice, usage and canvas events before
+  `done` or `error`. After `steerable`, POST a unique `id` and `text` to
+  `/v1/turns/{turn}/steer`. Completed actions remain in effect.
+- Disconnecting leaves generation running for up to 20 minutes. Rejoin with `after=N` where
+  N is the count of complete events received. A terminal `snapshot` replaces partial output.
+  Unknown turns return 404. Interrupted turns and invalid live offsets return 409.
+  Temporary turns can rejoin only while running. A restart interrupts pending turns.
 - For regular turns supply a stable `turn` UUID. Retry the identical request to recover a
   completed answer. Changed requests, conflicting threads and concurrent retries return 409.
+
+### Files and interactive answers
+
+Send up to six `uploads` totalling 18 MiB decoded. Each has a plain `name` (≤240 UTF-8 bytes)
+and padded base64 `data`. Use JPEG or PNG up to 50 megapixels, PDF or UTF-8 TXT, MD, CSV or JSON.
+Invalid uploads return 422, oversized data 413. Regular replies include `uploads` and assistant
+`files` with ID, name, byte count and workspace path. Deleting the thread removes its uploads.
+
+Set `native_answers` to true for interactive replies in chat and live calls.
+Each `canvas` event contains an ID, compiled script, source and completion flag.
+A preview replaces the earlier drawing. The completed view includes its source.
+Revisions clear the previous output. Completed turns replay the same drawing ID.
+Clients without this capability receive prose. Explicit plain text requests skip drawing.
+
+Send `edits` with the view ID and a JSON string of named values. The server resolves
+the source within the current thread. Temporary chats supply `temporary_view` with
+the source and values. See [Answer Lab](answer-lab.md) for continuity and call updates.
 
 ## Voice
 
@@ -163,5 +195,8 @@ reaches the selected model and aggregate usage still counts.
 
 ## Notifications
 
-POST `/v1/push` with a hex token and sandbox flag. The alert uses `bok_thread`
-or `bok_updates: true`. Temporary chats, drafts and quiet updates send no alert.
+POST `/v1/push` with a hex token, sandbox flag and base64 32-byte `preview_key`.
+The generic alert uses `bok_thread` or `bok_updates: true`. The service extension opens
+`bok_preview` with a device-only shared key. The base64 payload holds a 12-byte nonce,
+AES-GCM ciphertext and tag, with the thread ID or `updates` as authenticated data.
+Temporary chats, drafts and quiet updates send no alert.

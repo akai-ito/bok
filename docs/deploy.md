@@ -5,11 +5,12 @@ The bearer key grants access to the owner's records. Never expose the API throug
 
 ## Server
 
-Install uv, Python 3.12 or 3.13 and libmagic (`libmagic1` on Debian, `libmagic` on Homebrew).
+Install uv, Python 3.12 or 3.13, Node.js, npm and libmagic (`libmagic1` on Debian, `libmagic` on Homebrew).
 In a fresh checkout, run the following once, then use just the last command to restart.
 
 ```sh
 cd server
+(cd visual-lab && npm ci --ignore-scripts)
 uv sync --frozen --python 3.12
 umask 077
 uv run --frozen parallax init
@@ -26,7 +27,7 @@ credentials and account sessions. Transfer the key privately. The phone stores i
 
 [Build the app](../README.md#try-it-offline). For a device, set `DEVELOPMENT_TEAM` and
 `PRODUCT_BUNDLE_IDENTIFIER` in both `ios/Config/Local.xcconfig` and `WidgetLocal.xcconfig`.
-Use distinct IDs under the app's prefix.
+Use distinct IDs under the app's prefix. The alert extension uses the app ID plus `.Alerts`.
 Provision HealthKit, push, Time Sensitive Notifications and the shared Keychain groups.
 Keep overrides private. Installing over the same identifier replaces the previous build.
 
@@ -60,7 +61,7 @@ Run [voice_studio.py](../deploy/voice_studio.py) on Apple Silicon with Python 3.
 data directory. Keep port 18749 on loopback and use a private SSH forward between hosts.
 
 For push, put `team`, `key_id`, `private_key` and `topic` in owner-only `apns.json` in the data directory.
-See [notifications](contract.md#notifications) for alert routing.
+See [notifications](contract.md#notifications) for preview handling.
 
 ## Linux user services
 

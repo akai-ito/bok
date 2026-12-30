@@ -4,6 +4,7 @@
 Run these checks from the repository root.
 
 ```sh
+(cd server/visual-lab && npm ci --ignore-scripts)
 (cd server && uv sync --frozen --python 3.12 &&
   uv run --frozen ruff check src tests &&
   uv run --frozen ruff format --check src tests &&
@@ -26,5 +27,17 @@ From `server/`, create a disposable store with
 `uv run python tests/example.py /path/to/new-directory`. Use that directory as
 `PARALLAX_HOME` for a separate service. Enable individual tests in the scheme.
 
-- **Pending mail archive** consumes the sample draft. Run it last.
+- **Pending mail archive** consumes the sample draft. Run it last. **App icon** starts and ends on Listening.
 - Live reply, stop, history and model selection tests require their configured models. Reinstall tests belong on a disposable simulator.
+
+## Interactive answers
+
+Chat and calls share the [JSX catalog](../server/visual-lab/components.json),
+[stream parser](../server/src/parallax/canvas.py) and [SwiftUI renderer](../ios/Design/AnswerProgram.swift).
+See [Answer Lab](answer-lab.md) for the runtime and isolation model.
+
+In Design Lab, open Interactive answers. Change a slider, switch to Camera bag
+and select Battery. The remaining capacity should change to 940 g. Return to
+Ridgeline and check that the slider kept its position. In a conversation, check
+a row while the answer streams, ask for another option and check that the first
+selection survives an update, a reconnect and a switch to calling.

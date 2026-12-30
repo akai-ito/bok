@@ -8,7 +8,7 @@ With a connected server, type once to request two new answers from the selected 
 
 ## Build
 
-Use Xcode 27 or later with Swift 6.4. Run the normal chart build and XcodeGen steps. The app uses the native Intelligent UI library from OpenUI 1.3.1. Inspect the package's OpenUIMacros before enabling it. Sources are pinned in `ios/project.yml`.
+Use Xcode 27 or later with Swift 6.4. Generate the project with XcodeGen. The app uses the native Intelligent UI library from OpenUI 1.3.1. Inspect the package's OpenUIMacros before enabling it. Sources are pinned in `ios/project.yml`.
 
 On the private service host, make Node.js available on the service PATH. From `server/visual-lab` run `npm ci --ignore-scripts` with the committed lockfile. Keep that directory alongside `server/src`. The Python service uses `compile.mjs` to transform JSX and reads `openui.txt` to describe the Swift catalog. To refresh that file, run `OPENUI_TELEMETRY_DISABLED=1 node generate.mjs /path/to/openui` from this directory using the matching upstream release. The spec comes from the Swift library's parity fixture. The upstream license ships alongside the generated instructions.
 
