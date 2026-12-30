@@ -95,3 +95,63 @@ def test_backfill_preserves_choices_and_saved_identity(tmp_path):
     assert updated["date"] == old["date"] and updated["meta"]["reading"] == "read"
     assert updated["meta"]["discovery"] == saved["meta"]["discovery"]
     assert saved["body"] == DATA["about"] and saved["meta"]["discovery"]["origins"] == ["original"]
+
+
+def test_related_reading_requires_distinct_checked_books():
+    url = "https://other.example.org/swifts"
+    choice = {
+        "role": "Go deeper",
+        "title": "Flight",
+        "authors": ["N. Swift"],
+        "connection": "This one follows real birds in a wind tunnel.",
+        "url": url,
+    }
+    data = DATA | {
+        "related": [
+            dict(choice, title="PAPER BIRDS"),
+            dict(choice, url=PAGE),
+            dict(choice, url="https://other.example.org/unseen"),
+            dict(choice, url="file:///untrusted"),
+            choice,
+            choice,
+        ],
+        "startingPoint": "Start here for paper models you can fold as you read.",
+    }
+    row = books.article(data, LINKS + [{"url": url}])
+    book = row["meta"]["discovery"]["book"]
+    assert book["related"] == [choice] and book["startingPoint"] == data["startingPoint"]
+    assert "subtitle" not in book
+    without = books.article(data, LINKS)["meta"]["discovery"]["book"]
+    assert not without["related"] and "separate source" in without["gaps"][-1]
+
+
+async def test_refresh_researches_again_without_sending_origins(tmp_path, monkeypatch):
+    db = Store(tmp_path)
+    prior = books.article(DATA, LINKS)
+    prior["meta"].update(why="Private message")
+    prior["meta"]["discovery"]["origins"] = ["private-id"]
+    db.put([prior])
+    calls = []
+
+    async def runner(mode, query, prompt, **options):
+        assert query == DATA["title"] and PAGE in prompt and "startingPoint" in prompt
+        assert "Private message" not in prompt and "private-id" not in prompt
+        calls.append(query)
+        yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
+        data = dict(DATA, startingPoint=f"New judgement {len(calls)}")
+        yield {"type": "delta", "text": json.dumps({"book": data})}
+
+    async def unavailable(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(books, "fetch", unavailable)
+    assert await books.refresh(db, prior, runner)
+    fresh = db.get(prior["id"])
+    assert not books.backfill(db, prior, prior)
+    assert await books.refresh(db, fresh, runner)
+    updated = db.get(prior["id"])
+    assert updated["meta"]["discovery"]["book"]["startingPoint"] == "New judgement 2"
+    assert updated["meta"]["discovery"]["origins"] == ["private-id"]
+    discoveries.respond(db, prior["id"], "hidden")
+    assert not await books.refresh(db, db.get(prior["id"]), runner)
+    assert len(calls) == 2
