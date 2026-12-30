@@ -46,6 +46,7 @@ struct Item: Decodable, Identifiable, Sendable {
     struct Field: Decodable, Sendable { let field, value: String }
     var fields: [Field]?
     var discovery: DiscoveryDetails?
+    var edition: StoryEdition?
     var updates: [DiscoveryUpdate]?
     var priority: Int?
     var mailBlocks: [MailBlock]?
