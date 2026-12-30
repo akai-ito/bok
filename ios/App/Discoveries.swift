@@ -755,6 +755,8 @@ struct DiscoveryReading: View {
       BookReading(item: item, details: research, book: book, ask: ask)
     } else if let research, let restaurant = research.restaurant, !restaurant.branches.isEmpty {
       RestaurantReading(item: item, details: research, place: restaurant, ask: ask)
+    } else if let research, let travel = research.travel, !travel.experiences.isEmpty {
+      TravelReading(item: item, details: research, travel: travel, ask: ask)
     } else {
       DiscoveryPhotos(item: item)
       item.readingBody
