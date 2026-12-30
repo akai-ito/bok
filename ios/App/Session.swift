@@ -1,3 +1,4 @@
+import CryptoKit
 import ParallaxLogic
 import SwiftUI
 
@@ -19,13 +20,6 @@ enum AnswerMode: String, CaseIterable {
     case .codex: "Codex"
     case .studio: "Mac Studio"
     case .auto: "Automatic"
-    }
-  }
-  var detail: String {
-    switch self {
-    case .codex: "Searches the web when useful"
-    case .studio: "Local model without built-in web search"
-    case .auto: "Studio chooses a mode for each question"
     }
   }
   var needsStudio: Bool { self == .studio || self == .auto }
@@ -69,10 +63,8 @@ struct Exchange: CallTurn {
   var isUpdate = false
   var updateDate: String?
   var answer = ""
-  var surface: AnswerMessage?
   var canvas: LiveAnswer?
   var citations: [WebLink] = []
-  var format: FormatDecision?
   var files: [ReplyFile] = []
   var tools: [Event] = []
   var model: String?
@@ -99,19 +91,8 @@ struct Exchange: CallTurn {
   }
   var replay = 0
   var draftSource: String?
-  func readable(checks: [ControlKey: Set<Int>], forModel: Bool = false) -> String {
-    let blocks = (surface?.items ?? []).map { node -> String in
-      let panel = node.panel
-      let progress = checks[ControlKey(turn: id, node: node.id)]
-      guard panel.kind == .list, !forModel || progress != nil else { return panel.readable }
-      let rows = panel.items.enumerated().map { index, point in
-        (progress?.contains(index) == true ? "☑ " : "☐ ") + panel.readableRow(point)
-      }
-      return ([panel.title] + rows).joined(separator: "\n")
-    }
-    let text = ([answer] + blocks).filter { !$0.isEmpty }.joined(separator: "\n\n")
-    if forModel { return text }
-    return text.replacingOccurrences(
+  var readable: String {
+    answer.replacingOccurrences(
       of: #"\[([^\]\n]*)\]\(bok-upload:[a-fA-F0-9-]+\)"#, with: "$1", options: .regularExpression)
   }
   mutating func apply(_ e: Event) {
@@ -119,7 +100,6 @@ struct Exchange: CallTurn {
     case "steerable": steerable = true
     case "revision":
       answer = ""
-      surface = nil
       canvas = nil
       notice = nil
       replay += 1
@@ -135,13 +115,11 @@ struct Exchange: CallTurn {
     case "usage":
       usage = Event.UsageRecord(input: e.input, output: e.output, cached: e.cached, cost: e.cost)
     case "canvas": canvas = e.canvas
-    case "panel": surface = e.panel
     case "done", "snapshot":
       steerable = false
       if let canvas = e.canvas { self.canvas = canvas }
       if e.type == "snapshot" {
         answer = e.text ?? ""
-        surface = e.panel
         model = e.model
         usage = e.usage
       }
@@ -153,7 +131,6 @@ struct Exchange: CallTurn {
       }
       tools = e.tools ?? tools.filter { $0.label != "Progress" && $0.label != "Working" }
       citations = e.citations ?? []
-      format = e.format
       elapsed = e.elapsed
       draft = e.draft
     default: break
@@ -168,7 +145,9 @@ struct Exchange: CallTurn {
     didSet { if connection != oldValue { liveVoice?.stop(source: "server changed") } }
   }
   private var callSubmissions = Set<String>()
+  private let choices = ChatChoices()
   init() {
+    choices[nil]?.apply(to: &editor)
     do { connection = try Connection.current() } catch { warning = error.localizedDescription }
   }
   var visited: Set<Area> = [.home]
@@ -188,7 +167,10 @@ struct Exchange: CallTurn {
   var temporary: Bool { editor.current.temporary }
   var input: String {
     get { editor.text }
-    set { editor.text = newValue }
+    set {
+      editor.provider = mode.rawValue
+      editor.text = newValue
+    }
   }
   func acceptDictation(_ text: String) {
     input = text
@@ -212,18 +194,42 @@ struct Exchange: CallTurn {
   }
   var draftFor: Item? { editor.current.replyTo }
   func attach(_ source: Item?) { editor.attach(source) }
+  var studioModel: ModelCatalogue.Choice?
+  var studioProblem: String?
+  func loadStudio() async {
+    guard let c = connection, hasStudio else { return }
+    studioProblem = nil
+    do {
+      let value: ModelCatalogue.Choice = try await c.fetch("studio")
+      guard c == connection, !Task.isCancelled else { return }
+      studioModel = value
+    } catch {
+      guard c == connection, !Task.isCancelled else { return }
+      studioModel = nil
+      studioProblem = "Couldn’t load Studio reasoning levels."
+    }
+  }
   var catalogue: ModelCatalogue?
   var catalogueProblem: String?
   var pickedModel: String? {
     get { editor.model }
-    set { editor.model = newValue }
+    set {
+      editor.provider = mode.rawValue
+      editor.model = newValue
+      rememberSelection()
+    }
   }
   var pickedEffort: String? {
     get { editor.effort }
-    set { editor.effort = newValue }
+    set {
+      editor.provider = mode.rawValue
+      editor.effort = newValue
+      rememberSelection()
+    }
   }
   var currentPurpose: String { draftFor != nil ? "mail" : "chat" }
   var selectedModel: ModelCatalogue.Choice? {
+    if mode == .studio { return studioModel }
     guard !mode.needsStudio, let catalogue else { return nil }
     return catalogue.lookup(pickedModel ?? catalogue.defaults[currentPurpose])
   }
@@ -251,19 +257,44 @@ struct Exchange: CallTurn {
       catalogueProblem = "Couldn’t load Codex models. " + error.localizedDescription
     }
   }
-  var mode = AnswerMode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .codex {
-    didSet {
-      if oldValue != mode {
-        pickedEffort = nil
-        if mode.needsStudio { pickedModel = nil }
-        UserDefaults.standard.set(mode.rawValue, forKey: "mode")
-      }
+  private var preferredMode =
+    AnswerMode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .codex
+  var mode: AnswerMode {
+    get { editor.provider.flatMap(AnswerMode.init(rawValue:)) ?? preferredMode }
+    set {
+      editor.provider = newValue.rawValue
+      rememberSelection()
     }
+  }
+
+  private var choice: ChatChoice {
+    ChatChoice(provider: mode.rawValue, model: editor.model, effort: editor.effort)
+  }
+
+  private func rememberSelection() {
+    if let thread, !temporary, draftFor == nil { choices[thread] = choice }
+  }
+
+  func setChatDefault(_ value: AnswerMode? = nil) {
+    if let value {
+      preferredMode = value
+      UserDefaults.standard.set(value.rawValue, forKey: "mode")
+    }
+    choices[nil] = nil
+    if thread == nil && !temporary && draftFor == nil {
+      ChatChoice(provider: preferredMode.rawValue).apply(to: &editor)
+    }
+  }
+
+  private func resumeEditor(_ id: String? = nil) {
+    editor.resume(thread: id)
+    if editor.provider == nil { choices[id]?.apply(to: &editor) }
   }
   var recent: [Item] = []
   private(set) var chatActivity = ChatActivity.load() {
     didSet { if chatActivity != oldValue { chatActivity.save() } }
   }
+  private var recovery: [String: Task<Void, Never>] = [:]
   var visibleChat: String? {
     didSet { if let visibleChat { chatActivity.read(visibleChat) } }
   }
@@ -271,8 +302,6 @@ struct Exchange: CallTurn {
   var warning: String?
   var hasStudio = false
   var reading: [String: CGFloat] = [:]
-  var chartSelections: [UUID: Int] = [:]
-  var chartTables: Set<UUID> = []
   var opening = false
   var openFailure: String?
   private var openingItem: Item?
@@ -285,6 +314,62 @@ struct Exchange: CallTurn {
   private var order: [String] = []
   private var tasks: [UUID: Task<Void, Never>] = [:]
   private var sending: [UUID: MessageDraft<Item>] = [:]
+  private var queues: [String?: FollowUps<Item>] = [:]
+  var followUps: FollowUps<Item> {
+    get { queues[thread] ?? FollowUps() }
+    set {
+      queues[thread] = newValue.isEmpty ? nil : newValue
+      saveQueue(thread)
+    }
+  }
+  private static let queueDirectory = URL.applicationSupportDirectory.appending(path: "FollowUps")
+  private func queueFile(_ target: String?) -> URL? {
+    guard let target, let connection else { return nil }
+    let identity = [connection.address, connection.token, target].joined(separator: "\u{0}")
+    let key = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    return Self.queueDirectory.appending(path: key)
+  }
+  private func saveQueue(_ target: String?) {
+    guard let file = queueFile(target) else { return }
+    do {
+      if let data = try queues[target]?.archive(attachment: { ($0.id, $0.title) }) {
+        try FileManager.default.createDirectory(at: Self.queueDirectory, withIntermediateDirectories: true)
+        try data.write(to: file, options: [.atomic, .completeFileProtection])
+      } else if FileManager.default.fileExists(atPath: file.path) {
+        try FileManager.default.removeItem(at: file)
+      }
+    } catch { warning = "Couldn’t save the queue on this iPhone." }
+  }
+  // Restore only after loading the server's chat, including any pending or interrupted turns.
+  private func restoreQueue(_ target: String, history: [StoredTurn]) throws {
+    let steers = Set(history.flatMap { $0.result.steers ?? [] }.map(\.id))
+    if queues[target]?.acceptSteers(steers) == true {
+      if queues[target]?.isEmpty == true { queues[target] = nil }
+      saveQueue(target)
+      return
+    }
+    guard queues[target] == nil, let file = queueFile(target),
+      FileManager.default.fileExists(atPath: file.path)
+    else { return }
+    let seen = Set(history.compactMap { UUID(uuidString: $0.id) }).union(steers)
+    let queue = try FollowUps<Item>(restoring: Data(contentsOf: file), seen: seen) { id, title in
+      Item(id: id, kind: "attachment", title: title, body: "", date: "", source: "")
+    }
+    if !queue.isEmpty { queues[target] = queue }
+    saveQueue(target)
+  }
+  @discardableResult
+  private func finishSubmission(_ id: UUID, _ target: String?, accepted: Bool) -> Bool {
+    guard queues[target]?.finishSubmission(id, accepted: accepted) == true else { return false }
+    if queues[target]?.isEmpty == true { queues[target] = nil }
+    saveQueue(target)
+    return true
+  }
+  var canSteer: Bool {
+    // A dedicated mail draft must finish or be reviewed before another save.
+    busy && turns.last?.steerable == true && turns.last?.draftSource == nil
+      && followUps.steering == nil && !followUps.paused
+  }
   var editEpoch = 0
   var account = UUID()
   var composerFocused = false
@@ -295,13 +380,14 @@ struct Exchange: CallTurn {
   var dailyRefresh = 0
   private var selection = UUID()
   var localEdits: [String: String] = [:]
-  var checks: [UUID: Set<Int>] = [:]
   func resetAccount() {
     liveVoice?.stop(source: "account reset")
     callSubmissions.removeAll()
     notebookLinks.clear()
     UserDefaults.standard.removeObject(forKey: "motJuste")
     UserDefaults.standard.removeObject(forKey: "motJusteSkips")
+    for task in recovery.values { task.cancel() }
+    recovery.removeAll()
     visibleChat = nil
     chatActivity = ChatActivity()
     TodayReading.shared.clear()
@@ -317,7 +403,12 @@ struct Exchange: CallTurn {
     for task in tasks.values { task.cancel() }
     tasks.removeAll()
     sending.removeAll()
+    queues.removeAll()
     clear()
+    if FileManager.default.fileExists(atPath: Self.queueDirectory.path) {
+      do { try FileManager.default.removeItem(at: Self.queueDirectory) }
+      catch { warning = "Couldn’t clear saved queues on this iPhone." }
+    }
     cached.removeAll()
     order.removeAll()
     account = UUID()
@@ -326,16 +417,16 @@ struct Exchange: CallTurn {
     loadingCatalogue = nil
     refreshVersion = UUID()
     hasStudio = false
+    studioModel = nil
+    studioProblem = nil
+    choices.clear()
     editor = DraftBook()
     findings = []
     researching = false
     researchNote = ""
     reading.removeAll()
-    chartSelections.removeAll()
-    chartTables.removeAll()
     lastRefresh = .distantPast
     localEdits.removeAll()
-    checks.removeAll()
     edits.reset()
     editing = nil
     libraryItem = nil
@@ -370,13 +461,6 @@ struct Exchange: CallTurn {
     } catch { warning = error.localizedDescription }
   }
 
-  private func discardLocalState(_ history: [Exchange]) {
-    for turn in history {
-      checks[turn.id] = nil
-      chartSelections[turn.id] = nil
-      chartTables.remove(turn.id)
-    }
-  }
   func switchPrivacy() {
     guard turns.isEmpty, thread == nil else { return }
     editor.togglePrivacy()
@@ -430,7 +514,7 @@ struct Exchange: CallTurn {
     if order.count > 10,
       let evict = order.first(where: { key in
         if liveVoice?.thread == key || callSubmissions.contains(key) { return false }
-        if let turn = cached[key]?.last { return tasks[turn.id] == nil }
+        if let turn = cached[key]?.last { return tasks[turn.id] == nil && queues[key] == nil }
         return true
       })
     {
@@ -440,14 +524,14 @@ struct Exchange: CallTurn {
   }
   func fresh() {
     let blank = thread == nil && turns.isEmpty && !temporary
-    if blank && (!input.isEmpty || attachment != nil) {
+    if blank && !editor.current.isEmpty {
       menu = false
       area = .home
       composerFocused = true
       return
     }
     clear()
-    editor.resume()
+    resumeEditor()
   }
   func openUpdates() async {
     guard let c=connection else{return}
@@ -456,6 +540,14 @@ struct Exchange: CallTurn {
       guard c==connection else{return}
       if item.id == liveVoice?.thread { returnToCall(); return }
       if thread==item.id && busy { warning="Finish your current answer to reload updates."; return }
+      if thread == item.id, let last = turns.last, last.disconnected {
+        resume(last.id)
+        return
+      }
+      if let last = cached[item.id]?.last, tasks[last.id] != nil || last.disconnected {
+        await open(item)
+        return
+      }
       if thread==item.id {clear()}
       cached.removeValue(forKey:item.id)
       await open(item)
@@ -464,9 +556,16 @@ struct Exchange: CallTurn {
   func clear() {
     if temporary {
       edits.clearTemporary()
-      stop()
-      discardLocalState(turns)
+      queues[nil] = nil
+      if let id = turns.last?.id {
+        tasks.removeValue(forKey: id)?.cancel()
+        sending[id] = nil
+      }
     } else if let thread, !turns.isEmpty || liveVoice?.thread == thread || callSubmissions.contains(thread) {
+      if queues[thread]?.editing == true {
+        queues[thread]?.editing = false
+        queues[thread]?.paused = true
+      }
       remember(thread, turns)
     }
     editor.leave(thread: thread)
@@ -486,8 +585,21 @@ struct Exchange: CallTurn {
   }
   private func failed(_ id: UUID, _ target: String?, _ message: String) {
     if let target { chatActivity.finish(id, in: target, completed: false, visible: false) }
+    queues[target]?.paused = true
+    let queued = finishSubmission(id, target, accepted: false)
     let backup = sending.removeValue(forKey: id)
     tasks[id] = nil
+    if queued {
+      // Until a start event, the UUID belongs to the paused queue, not the transcript.
+      if turns.last?.id == id {
+        turns.removeLast()
+        busy = false
+        warning = message
+      } else if let target, cached[target]?.last?.id == id {
+        cached[target]?.removeLast()
+      }
+      return
+    }
     if turns.last?.id == id {
       busy = false
       turns[turns.count - 1].notice = message
@@ -504,6 +616,13 @@ struct Exchange: CallTurn {
     guard busy, let last = turns.last?.id else { return }
     tasks[last]?.cancel()
     failed(last, thread, "Stopped")
+    if let connection {
+      Task {
+        do { try await connection.stopGeneration(last) } catch {
+          if self.connection == connection { warning = "Couldn’t confirm Stop with the server." }
+        }
+      }
+    }
   }
   struct UpdatePreview: Decodable, Sendable { let body, date: String }
   var recentPlans: (day: Date, refreshed: Date, entries: [Date: [CalendarEntry]])?
@@ -533,6 +652,7 @@ struct Exchange: CallTurn {
         !ids.contains($0.id) && chatActivity.running[$0.id].map { sending[$0] != nil } == true
       }
       recent = starting + home.recent
+      recoverChatActivity(connection)
       drafts = home.drafts
       hasStudio = home.studio
       findings = home.shelf.items
@@ -566,18 +686,23 @@ struct Exchange: CallTurn {
       throw Failure("The chat couldn’t be updated.")
     }
     if case .delete = action {
+      recovery.removeValue(forKey: id)?.cancel()
       chatActivity.remove(id)
       if thread == id {
         let page = sheet
         let drawer = menu
         clear()
+        resumeEditor()
         menu = drawer
         sheet = page
       }
       cached[id] = nil
       order.removeAll { $0 == id }
       reading[id] = nil
-      discardLocalState(history)
+      queues[id] = nil
+      saveQueue(id)
+      editor.remove(thread: id)
+      choices[id] = nil
       edits.forget(id)
     }
     await refresh()
@@ -602,6 +727,7 @@ struct Exchange: CallTurn {
       sheet = nil
       area = .home
       menu = false
+      if let last = turns.last, last.disconnected { resume(last.id) }
       return
     }
     clear()
@@ -610,10 +736,13 @@ struct Exchange: CallTurn {
     thread = item.id
     searchTurn = target
     openingItem = item
-    editor.resume(thread: item.id)
+    resumeEditor(item.id)
     if let prior = cached.removeValue(forKey: item.id), !prior.isEmpty {
       turns = prior
-      busy = tasks[prior.last!.id] != nil
+      if let last = prior.last {
+        busy = tasks[last.id] != nil
+        if last.disconnected { resume(last.id) }
+      }
       return
     }
     opening = true
@@ -625,9 +754,11 @@ struct Exchange: CallTurn {
         openFailure = "This conversation is no longer available."
         return
       }
+      do { try restoreQueue(item.id, history: previous) }
+      catch { warning = "Couldn’t recover this chat’s queued messages." }
       let visible = previous.enumerated().compactMap { index, value -> StoredTurn? in
-        guard index + 1 < previous.count, value.answer.isEmpty,
-          value.result.status == "interrupted", value.result.panel == nil, value.result.canvas == nil,
+        guard index + 1 < previous.count, value.answer.isEmpty, value.result.steers?.isEmpty != false,
+          value.result.status == "interrupted", value.result.canvas == nil,
           value.result.uploads?.isEmpty != false, previous[index + 1].result.uploads?.isEmpty != false,
           value.question == previous[index + 1].question,
           value.result.attachmentTitle == previous[index + 1].result.attachmentTitle
@@ -635,14 +766,27 @@ struct Exchange: CallTurn {
         return nil
       }
       turns = visible.map {
-        let stopped = ["pending", "interrupted"].contains($0.result.status ?? "")
+        let stopped = $0.result.status == "interrupted"
         return Exchange(
-          id: UUID(uuidString: $0.id) ?? UUID(), question: $0.question, answer: $0.answer,
-          surface: $0.result.panel, canvas: $0.result.canvas, files: $0.result.files ?? [], model: $0.result.model, draft: $0.result.draft,
-          notice: nil, elapsed: $0.result.elapsed,
+          id: UUID(uuidString: $0.id) ?? UUID(), question: $0.question, isUpdate: $0.result.update == true, updateDate: $0.date, answer: $0.answer,
+          canvas: $0.result.canvas, citations: $0.result.citations ?? [],
+          files: $0.result.files ?? [], tools: $0.result.tools ?? [], model: $0.result.model, usage: $0.result.usage,
+          draft: $0.result.draft,
+          notice: $0.result.notice, elapsed: $0.result.elapsed,
           attachmentTitle: $0.result.attachmentTitle,
           uploads: $0.result.uploads ?? [],
-          interrupted: stopped)
+          interrupted: stopped, steers: $0.result.steers ?? [])
+      }
+      if previous.last?.result.status == "pending", let id = turns.last?.id {
+        resume(id)
+      } else if let id = chatActivity.running[item.id], let turn = previous.first(where: {
+        UUID(uuidString: $0.id) == id
+      }) {
+        // The transcript can arrive before the recovery stream. A late snapshot must
+        // not re-mark a reply unread after the reader has already left this chat.
+        recovery.removeValue(forKey: item.id)?.cancel()
+        chatActivity.finish(id, in: item.id, completed: turn.result.status == "complete",
+                            visible: visibleChat == item.id)
       }
     } catch { if request == selection { openFailure = error.localizedDescription } }
   }
@@ -654,6 +798,10 @@ struct Exchange: CallTurn {
     guard !busy, !opening, openFailure == nil else { return }
     if let thread, callSubmissions.contains(thread) {
       warning = "Waiting for the previous message to reach the call."
+      return
+    }
+    if turns.last?.disconnected == true {
+      warning = "Reconnect to the last answer before sending another question."
       return
     }
     guard !mode.needsStudio || hasStudio else {
@@ -701,8 +849,9 @@ struct Exchange: CallTurn {
     }
     selection = UUID()
     var current = Exchange(
-      question: q, attachmentTitle: attachment?.title, draftSource: draftFor?.id)
-    // When the final reply was lost, check whether the server already committed the draft.
+      question: q, attachmentTitle: attachment?.attachmentLabel, attachmentID: attachment?.id,
+      draftSource: draftFor?.id)
+    // The server may have saved the draft before the connection dropped.
     if let source = draftFor?.id, let thread, let prior = turns.last, prior.interrupted,
       prior.draftSource == source, prior.question == q
     {
@@ -740,84 +889,268 @@ struct Exchange: CallTurn {
         return
       }
     }
-    let id = current.id
     let target = temporary ? nil : (thread ?? UUID().uuidString.lowercased())
-    var payload: [String: Any] = [
-      "turn": id.uuidString, "question": q, "temporary": temporary, "mode": mode.rawValue,
-    ]
-    if draftFor == nil {
-      payload["native_answers"] = true
-      if let target, !temporary {
-        payload["edits"] = edits.payload(target, history: turns)
-      } else if temporary {
-        payload["temporary_view"] = edits.payload(nil, history: turns)
+    start(current, draft: editor.current, target: target, history: turns, connection: connection)
+  }
+
+  func enqueue(steering: Bool) {
+    guard busy, !steering || (canSteer && attachment == nil && localFiles.isEmpty) else { return }
+    guard !editor.current.isTooLong else {
+      warning = "Shorten the message to 12,000 characters."
+      return
+    }
+    guard !mode.needsStudio || hasStudio else {
+      warning = "This mode needs a configured Mac Studio. Choose Codex to continue."
+      return
+    }
+    editor.provider = mode.rawValue
+    let selection = choice
+    guard let draft = editor.submit() else { return }
+    selection.apply(to: &editor)
+    let id = followUps.append(draft)
+    if steering { steer(id) }
+  }
+
+  func resumeQueue() {
+    guard !opening, openFailure == nil, let last = turns.last, !last.disconnected else { return }
+    followUps.paused = false
+    advance(thread)
+  }
+
+  func finishManagingQueue(_ target: String?) {
+    queues[target]?.editing = false
+    advance(target)
+  }
+
+  func steer(_ id: UUID) {
+    guard canSteer, let connection, let turn = turns.last?.id,
+      let message = followUps.beginSteer(id)
+    else { return }
+    let target = thread
+    // The original stream keeps running. Only Stop can cancel it.
+    Task {
+      do {
+        let accepted = try await connection.steer(message, turn: turn)
+        guard self.connection == connection, self.queues[target]?.steering == id else { return }
+        self.receiveSteers(accepted, turn: turn, target: target)
+        self.advance(target)
+      } catch {
+        guard self.connection == connection, self.queues[target]?.failSteer(id) == true else { return }
+        if self.thread == target {
+          self.warning = "Couldn’t confirm steering. Your message is paused in the queue."
+        }
       }
     }
-    if editor.current.dictated { payload["dictated"] = true }
-    if temporary {
-      payload["previous"] = turns.filter { !$0.interrupted }.suffix(6).map {
-        ["question": $0.question, "answer": String($0.context.prefix(32000))]
+  }
+
+  private func receiveSteers(_ messages: [SteerMessage], turn: UUID, target: String?) {
+    guard !messages.isEmpty else { return }
+    if let index = turns.firstIndex(where: { $0.id == turn }) {
+      turns[index].include(messages)
+    } else if let target, let index = cached[target]?.firstIndex(where: { $0.id == turn }) {
+      cached[target]?[index].include(messages)
+    }
+    sending[turn] = nil
+    if queues[target]?.acceptSteers(Set(messages.map(\.id))) == true {
+      if queues[target]?.isEmpty == true { queues[target] = nil }
+      saveQueue(target)
+    }
+  }
+
+  private func advance(_ target: String?) {
+    guard let connection, let pending = queues[target]?.next else { return }
+    let history = thread == target ? turns : target.flatMap { cached[$0] } ?? []
+    guard let last = history.last, tasks[last.id] == nil, !last.disconnected,
+      pending.draft.temporary == (target == nil)
+    else { return }
+    let current = Exchange(
+      id: pending.id,
+      question: pending.draft.question,
+      attachmentTitle: pending.draft.attachment?.attachmentLabel,
+      attachmentID: pending.draft.attachment?.id)
+    start(
+      current, draft: pending.draft, target: target, history: history, connection: connection,
+      pending: pending)
+  }
+
+  private func start(
+    _ current: Exchange, draft: MessageDraft<Item>, target: String?, history: [Exchange],
+    connection: Connection, pending: FollowUps<Item>.Entry? = nil
+  ) {
+    let id = current.id
+    let q = current.question
+    var current = current
+    current.localFiles = draft.uploads
+    let mode = draft.provider.flatMap(AnswerMode.init(rawValue:)) ?? preferredMode
+    var payload: [String: Any] = [
+      "turn": id.uuidString, "question": q, "temporary": draft.temporary, "mode": mode.rawValue,
+    ]
+    if !draft.isReply {
+      payload["native_answers"] = true
+      if let target, !draft.temporary {
+        payload["edits"] = edits.payload(target, history: history)
+      } else if draft.temporary {
+        payload["temporary_view"] = edits.payload(nil, history: history)
+      }
+    }
+    if draft.dictated { payload["dictated"] = true }
+    if draft.temporary {
+      payload["previous"] = history.filter { !$0.interrupted }.suffix(6).map {
+        [
+          "question": String($0.fullQuestion.unicodeScalars.suffix(12000)),
+          "answer": String($0.answer.unicodeScalars.prefix(32000)),
+        ]
       }
     } else if let target {
       payload["thread"] = target
     }
-    if !mode.needsStudio {
-      if let pickedModel { payload["model"] = pickedModel }
-      if let pickedEffort {
-        guard let selectedModel, selectedModel.efforts.contains(pickedEffort) else {
+    if mode != .auto {
+      if mode == .codex, let model = draft.model { payload["model"] = model }
+      if let effort = draft.effort {
+        let key = draft.isReply ? "mail" : "chat"
+        let model =
+          mode == .studio ? studioModel : catalogue?.lookup(draft.model ?? catalogue?.defaults[key])
+        guard let model, model.efforts.contains(effort) else {
+          queues[target]?.paused = true
           warning = "Check the reasoning effort for the selected model."
           return
         }
-        payload["model"] = selectedModel.id
-        payload["effort"] = pickedEffort
+        if mode == .codex { payload["model"] = model.id }
+        payload["effort"] = effort
       }
     }
-    if let attachment { payload["attach"] = [attachment.id] }
-    if let draftFor, !temporary { payload["draft_for"] = draftFor.id }
+    if let source = current.attachmentID { payload["attach"] = [source] }
+    if let source = draft.replyTo { payload["draft_for"] = source.id }
     guard let data = try? JSONSerialization.data(withJSONObject: payload) else {
+      queues[target]?.paused = true
       warning = "Couldn’t prepare the question."
       return
     }
-    guard let draft = editor.submit() else { return }
-    sending[id] = draft
-    sentCount += 1
-    thread = target
-    // Sending the same question after an empty interruption replaces its placeholder.
-    if let prior = turns.last, prior.interrupted, prior.answer.isEmpty, prior.panel == nil,
-      prior.question == q, prior.attachmentTitle == current.attachmentTitle
-    {
-      turns.removeLast()
+    if let pending {
+      queues[target]?.beginSubmission(pending.id)
+    } else {
+      let selected = choice
+      guard editor.submit() != nil else { return }
+      if !draft.isReply {
+        selected.apply(to: &editor)
+        if let target {
+          if thread == nil { choices[nil] = selected }
+          choices[target] = selected
+        }
+      }
+      thread = target
+      area = .home
     }
-    turns.append(current)
+    if pending == nil { sending[id] = draft }
+    if target == thread {
+      sentCount += 1
+      // A retry replaces even a partially rendered failed turn.
+      if pending == nil, let prior = turns.last, prior.interrupted, prior.steers.isEmpty,
+        prior.question == q, prior.attachmentTitle == current.attachmentTitle,
+        prior.uploads.isEmpty, prior.localFiles.map(\.id) == current.localFiles.map(\.id)
+      {
+        turns.removeLast()
+      }
+      turns.append(current)
+      busy = true
+      warning = nil
+    } else if let target {
+      cached[target] = history + [current]
+    }
     if let target {
       let title =
         recent.first(where: { $0.id == target })?.title
-        ?? String((turns.first?.question ?? q).prefix(160))
+        ?? String((history.first?.question ?? q).prefix(160))
       recent.removeAll { $0.id == target }
       recent.insert(
         Item(
           id: target, kind: "chat", title: title, body: "",
           date: Date.now.ISO8601Format(), source: "Chat"), at: 0)
     }
+    listen(connection, id: id, target: target, data: data, files: draft.uploads)
+  }
+
+  func resume(_ id: UUID) {
+    guard let connection, let thread, turns.last?.id == id, tasks[id] == nil else { return }
     busy = true
-    area = .home
-    warning = nil
+    turns[turns.count - 1].steerable = false
+    turns[turns.count - 1].replay += 1
+    turns[turns.count - 1].answer = ""
+    turns[turns.count - 1].tools = []
+    turns[turns.count - 1].canvas = nil
+    turns[turns.count - 1].disconnected = false
+    turns[turns.count - 1].interrupted = false
+    turns[turns.count - 1].notice = "Reconnecting…"
+    listen(connection, id: id, target: thread, data: nil)
+  }
+
+  private func update(_ id: UUID, _ target: String?, change: (inout Exchange) -> Void) {
+    if turns.last?.id == id {
+      change(&turns[turns.count - 1])
+    } else if let target, var history = cached[target], history.last?.id == id {
+      change(&history[history.count - 1])
+      cached[target] = history
+    }
+  }
+
+  // After relaunch, observe only the turns this phone left running. This GET never
+  // submits a question. Opening a pending chat hands replay back to its full listener.
+  private func recoverChatActivity(_ connection: Connection) {
+    for (target, id) in chatActivity.running where tasks[id] == nil && recovery[target] == nil {
+      if target == thread, turns.last?.id == id, turns.last?.disconnected == true {
+        resume(id)
+        continue
+      }
+      recovery[target] = Task { [weak self] in
+        let completed: Bool
+        do {
+          try await connection.stream(nil, id: id, saved: true, reconnecting: { _ in },
+                                      receive: { _ in })
+          completed = true
+        } catch is LostStream {
+          if !Task.isCancelled { self?.recovery[target] = nil }
+          return
+        } catch {
+          completed = false
+        }
+        guard !Task.isCancelled, let self, self.connection == connection else { return }
+        self.recovery[target] = nil
+        self.chatActivity.finish(id, in: target, completed: completed,
+                                 visible: self.visibleChat == target)
+      }
+    }
+  }
+
+  private func listen(
+    _ connection: Connection, id: UUID, target: String?, data: Data?,
+    files: [DraftFile] = []
+  ) {
     if let target {
+      recovery.removeValue(forKey: target)?.cancel()
       chatActivity.start(id, in: target)
     }
     tasks[id] = Task {
       do {
-        try await connection.stream(data) { [weak self] event in
-          guard let self, self.tasks[id] != nil else { return }
-          if self.turns.last?.id == id {
-            self.turns[self.turns.count - 1].apply(event)
-          } else if let target, let count = self.cached[target]?.count, count > 0,
-            self.cached[target]?.last?.id == id
-          {
-            self.cached[target]?[count - 1].apply(event)
+        try await connection.stream(
+          data, id: id, saved: target != nil, files: files,
+          reconnecting: { [weak self = self] waiting in
+            guard let self, self.tasks[id] != nil else { return }
+            self.update(id, target) { turn in
+              turn.notice = waiting ? "Reconnecting…" : nil
+            }
           }
+        ) { [weak self = self] event in
+          guard let self, self.tasks[id] != nil else { return }
+          if event.type == "start" || event.type == "snapshot" {
+            self.finishSubmission(id, target, accepted: true)
+          }
+          if let messages = event.steers {
+            self.receiveSteers(messages, turn: id, target: target)
+          }
+          self.update(id, target) { $0.apply(event) }
         }
         guard !Task.isCancelled else { return }
+        self.finishSubmission(id, target, accepted: true)
         self.tasks[id] = nil
         self.sending[id] = nil
         if self.turns.last?.id == id { self.busy = false }
@@ -825,7 +1158,17 @@ struct Exchange: CallTurn {
           self.chatActivity.finish(id, in: target, completed: true,
                                    visible: self.visibleChat == target)
         }
+        self.advance(target)
         if target != nil { await self.refresh() }
+      } catch is LostStream {
+        guard !Task.isCancelled else { return }
+        self.tasks[id] = nil
+        self.sending[id] = nil
+        if self.turns.last?.id == id { self.busy = false }
+        self.update(id, target) {
+          $0.disconnected = true
+          $0.notice = "Connection lost. The server may still be answering."
+        }
       } catch {
         if !Task.isCancelled { self.failed(id, target, error.localizedDescription) }
       }
@@ -843,9 +1186,10 @@ struct Exchange: CallTurn {
       return
     }
     clear()
+    if !draft { choices[nil]?.apply(to: &editor) }
     editor.attach(item, forReply: draft)
     if draft {
-      mode = AnswerMode(rawValue: UserDefaults.standard.string(forKey: "mailRouting") ?? "") ?? .codex
+      editor.provider = UserDefaults.standard.string(forKey: "mailRouting") ?? "codex"
       input = "Draft a reply saying "
     }
     composerFocused = true

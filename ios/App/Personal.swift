@@ -7,6 +7,7 @@ import UserNotifications
 
   static func beginSetup() {
     activeConnection = nil
+    AlertKey.clear()
     UserDefaults.standard.set(false, forKey: "updatesEnabled")
     for key in ["updatesError", "pendingUpdates", "pendingDraft", "mailRouting"] {
       UserDefaults.standard.removeObject(forKey: key)
@@ -145,6 +146,7 @@ struct PushAlerts: View {
               isPresented: $localOff, titleVisibility: .visible
             ) {
               Button("Unregister on iPhone", role: .destructive) {
+                AlertKey.clear()
                 UIApplication.shared.unregisterForRemoteNotifications()
                 enabled = false
                 pushError = ""
@@ -157,7 +159,7 @@ struct PushAlerts: View {
     } header: {
       Text("Assistant Updates")
     } footer: {
-      Text("Get alerts for completed answers and Assistant Updates. Alerts can show timing, answer format and counts of sources or files. Chat names and text stay private. Tap to open the chat.")
+      Text("Get alerts for completed answers and Assistant Updates. Bok decrypts the chat title and a short excerpt on this iPhone. Control lock screen visibility in iPhone Settings → Notifications → Show Previews.")
     }
   }
   private func alerts() async {
@@ -172,6 +174,7 @@ struct PushAlerts: View {
           let _: PushState = try await c.fetch("push", method: "DELETE")
           enabled = false
           UserDefaults.standard.removeObject(forKey: "pendingUpdates")
+          AlertKey.clear()
           UIApplication.shared.unregisterForRemoteNotifications()
         }
       } else {

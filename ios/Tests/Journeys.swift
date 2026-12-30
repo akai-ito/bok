@@ -11,12 +11,23 @@ import XCTest
     let lab = app.buttons["Design Lab"]
     XCTAssertTrue(lab.waitForExistence(timeout: 4))
     lab.tap()
-    let row = app.buttons["Item 1"]
-    XCTAssertTrue(row.waitForExistence(timeout: 4))
+    let answers = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Interactive answers")).firstMatch
+    XCTAssertTrue(answers.waitForExistence(timeout: 4))
+    answers.tap()
+    let bag = app.buttons["Camera bag"]
+    XCTAssertTrue(bag.waitForExistence(timeout: 5))
+    bag.tap()
+    let row = app.buttons["Battery · 60 g"]
+    XCTAssertTrue(row.waitForExistence(timeout: 5))
+    if !row.isHittable { app.swipeUp() }
     row.tap()
-    XCTAssertTrue(row.isSelected)
+    XCTAssertTrue(app.staticTexts["940 g"].waitForExistence(timeout: 4))
+    XCTAssertEqual(row.value as? String, "Checked")
     row.tap()
-    XCTAssertFalse(row.isSelected)
+    let cleared = NSPredicate(format: "value == %@", "Unchecked")
+    expectation(for: cleared, evaluatedWith: row)
+    waitForExpectations(timeout: 4)
+    app.buttons["Done"].tap()
     for _ in 0..<5 where !app.buttons["Scope Saved"].isHittable { app.swipeUp() }
     app.buttons["Scope Saved"].tap()
     XCTAssertTrue(app.buttons["Scope Saved"].isSelected)
@@ -26,7 +37,7 @@ import XCTest
     let start = effort.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.52))
     let end = effort.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.52))
     start.press(forDuration: 0.15, thenDragTo: end)
-    XCTAssertEqual(effort.value as? String, "Extra high")
+    XCTAssertEqual(effort.value as? String, "Ultra")
     let view = XCTAttachment(screenshot: app.screenshot())
     view.name = "Feedback"
     view.lifetime = .keepAlways
@@ -56,6 +67,8 @@ import XCTest
     XCTAssertTrue(codex.waitForExistence(timeout: 3))
     XCTAssertFalse(app.buttons["Web search"].exists)
     codex.tap()
+    app.buttons["Finish model choice"].tap()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
     XCTAssertEqual(composer.value as? String, "Keep this question")
     XCTAssertTrue(app.keyboards.firstMatch.exists)
   }
@@ -276,6 +289,48 @@ import XCTest
     add(story)
   }
 
+  // Paired example server with two multi-component replies.
+  // Opt in with an isolated server that interrupts the stream after the first delta.
+  private func submitSample(_ title: String) -> XCUIApplication {
+    let app = XCUIApplication()
+    app.launch()
+    let input = app.descendants(matching: .any)["Composer"].firstMatch
+    XCTAssertTrue(input.waitForExistence(timeout: 7))
+    input.tap()
+    input.typeText(title)
+    app.buttons["Send"].tap()
+    return app
+  }
+
+  func testStopSavedReply() {
+    let app = submitSample("Check Stop")
+    let stop = app.buttons["Stop"]
+    XCTAssertTrue(stop.waitForExistence(timeout: 5))
+    stop.tap()
+    XCTAssertTrue(app.staticTexts["Stopped"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 4))
+  }
+
+  // Run in two stages, uninstalling the isolated app while the fixture is paused.
+  func testStartIndependentReply() {
+    let app = submitSample("Independent reply")
+    XCTAssertTrue(app.staticTexts["Started on device."].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["Stop"].exists)
+  }
+
+  func testRecoverIndependentReply() {
+    let app = XCUIApplication()
+    app.launch()
+    XCTAssertTrue(app.buttons["Menu"].waitForExistence(timeout: 8))
+    app.buttons["Menu"].tap()
+    let item = app.buttons["Independent reply"].firstMatch
+    XCTAssertTrue(item.waitForExistence(timeout: 8))
+    item.tap()
+    XCTAssertTrue(
+      app.staticTexts["Started on device. Finished without device."].waitForExistence(timeout: 8))
+    XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "Sent question").count, 1)
+  }
+
   // A paired example account with Terra and Luna. No model turn is submitted.
   func testModelPicker() {
     let app = XCUIApplication()
@@ -285,32 +340,46 @@ import XCTest
     composer.tap()
     composer.typeText("A question to keep")
     let modes = app.buttons["Model"].firstMatch
-    func pick(_ prefix: String) throws {
-      let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
-      guard item.waitForExistence(timeout: 4) else {
-        XCTFail("Missing " + prefix)
-        throw CocoaError(.coderValueNotFound)
-      }
-      item.tap()
+    let scale = app.descendants(matching: .any)["Reasoning level"].firstMatch
+    func chooseMax() {
+      XCTAssertTrue(scale.waitForExistence(timeout: 5))
+      XCTAssertEqual(scale.elementType, .slider)
+      let drag = scale.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.5))
+      drag.press(
+        forDuration: 0.1,
+        thenDragTo: scale.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)))
     }
-    do {
-      XCTAssertTrue((modes.value as? String)?.contains("Terra") == true)
-      modes.tap()
-      try pick("Reasoning effort")
-      try pick("Ultra")
-      XCTAssertTrue((modes.value as? String)?.contains("Ultra") == true)
-      modes.tap()
-      try pick("Model")
-      try pick("GPT-6 Luna")
-      XCTAssertTrue((modes.value as? String)?.contains("Luna") == true)
-      XCTAssertFalse((modes.value as? String)?.contains("Ultra") == true)
-      modes.tap()
-      try pick("Reasoning effort")
-      XCTAssertFalse(app.buttons["Ultra"].exists)
-      try pick("High")
-      XCTAssertEqual(composer.value as? String, "A question to keep")
-      XCTAssertTrue(app.keyboards.firstMatch.exists)
-    } catch { return }
+    XCTAssertTrue(modes.waitForExistence(timeout: 3))
+    modes.tap()
+    chooseMax()
+    XCTAssertEqual(scale.value as? String, "Ultra")
+    func capture(_ name: String) {
+      let shot = XCTAttachment(screenshot: app.screenshot())
+      shot.name = name
+      shot.lifetime = .keepAlways
+      add(shot)
+    }
+    capture("Codex")
+    scale.coordinate(withNormalizedOffset: CGVector(dx: 0.23, dy: 0.5)).tap()
+    XCTAssertEqual(scale.value as? String, "Medium")
+    capture("Medium")
+    app.buttons["Choose model"].tap()
+    let luna = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'GPT-6 Luna'")).firstMatch
+    XCTAssertTrue(luna.waitForExistence(timeout: 5))
+    luna.tap()
+    chooseMax()
+    XCTAssertNotEqual(scale.value as? String, "Ultra")
+    capture("Luna")
+    if app.buttons["Mac Studio"].exists {
+      app.buttons["Mac Studio"].tap()
+      chooseMax()
+      XCTAssertEqual(scale.value as? String, "Extra high")
+      capture("Studio")
+      app.buttons["Codex"].tap()
+    }
+    app.buttons["Finish model choice"].tap()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
+    XCTAssertEqual(composer.value as? String, "A question to keep")
   }
 
   // Opt in only on the isolated example store. Simulate returning after a lost acknowledgement.
@@ -367,7 +436,7 @@ import XCTest
     app.buttons["Library"].firstMatch.tap()
     XCTAssertTrue(app.buttons["All saved"].waitForExistence(timeout: 5))
     shot("Library")
-    app.buttons["Menu"].tap()
+    app.swipeUp()
     XCTAssertTrue(app.buttons["Server activity"].waitForExistence(timeout: 5))
     app.buttons["Server activity"].firstMatch.tap()
     XCTAssertTrue(app.staticTexts["Model calls"].waitForExistence(timeout: 6))
@@ -411,35 +480,18 @@ import XCTest
     guard app.buttons["1 to review"].waitForExistence(timeout: 8) else {
       return XCTFail("Pair the separate example before this test")
     }
-    let title =
-      "Chart a walk from the valley at 140 m to a ridge at 580 m, down to a pass at 410 m and up to the summit at 720 m."
-    compose(title, in: app)
+    compose("Chart a walk from valley to summit from 140 to 740 metres.", in: app)
     app.buttons["Send"].tap()
     XCTAssertTrue(app.buttons["Stop"].waitForExistence(timeout: 4))
     app.buttons["New chat"].tap()
     XCTAssertTrue(app.buttons["Daily quote"].waitForExistence(timeout: 4))
     app.buttons["Menu"].tap()
-    let recent = app.buttons[title].firstMatch
+    let recent = app.buttons.matching(identifier: "Recent chat").firstMatch
     guard recent.waitForExistence(timeout: 5) else { return XCTFail("Lost active conversation") }
     recent.tap()
-    guard app.buttons["Toggle table"].waitForExistence(timeout: 110) else {
-      return XCTFail("Lost the answer")
-    }
-    XCTAssertGreaterThan(app.buttons["Copy"].firstMatch.frame.minX, 4)
-    let image = XCTAttachment(screenshot: app.screenshot())
-    image.name = "Returned chart"
-    image.lifetime = .keepAlways
-    add(image)
-    app.buttons["Toggle table"].tap()
-    XCTAssertEqual(app.buttons["Toggle table"].value as? String, "Table")
-    XCTAssertFalse(app.buttons["Jump to latest"].exists)
-    let table = XCTAttachment(screenshot: app.screenshot())
-    table.name = "Returned table"
-    table.lifetime = .keepAlways
-    add(table)
+    XCTAssertTrue(app.buttons["Copy"].firstMatch.waitForExistence(timeout: 110))
     app.buttons["Library"].tap()
     app.buttons["Home"].tap()
-    XCTAssertTrue(app.buttons["Toggle table"].waitForExistence(timeout: 4))
     app.buttons["Copy"].firstMatch.tap()
     XCTAssertTrue(app.staticTexts["Copied"].waitForExistence(timeout: 2))
     app.buttons["New chat"].tap()
@@ -449,7 +501,7 @@ import XCTest
     app.buttons["Hide keyboard"].tap()
     app.buttons["Menu"].tap()
     recent.tap()
-    XCTAssertTrue(app.buttons["Toggle table"].waitForExistence(timeout: 6))
+    XCTAssertTrue(app.buttons["Copy"].firstMatch.waitForExistence(timeout: 6))
     app.buttons["New chat"].tap()
     XCTAssertTrue(field.waitForExistence(timeout: 4))
     XCTAssertEqual(field.value as? String, "Original unsent draft")
@@ -513,62 +565,6 @@ import XCTest
   }
 
   // Real provider, fictional question. Run explicitly on a paired device.
-  func testGroceryInteraction() {
-    let app = XCUIApplication()
-    func shot(_ label: String) {
-      let s = XCTAttachment(screenshot: app.screenshot())
-      s.name = label
-      s.lifetime = .keepAlways
-      add(s)
-    }
-    app.launch()
-    guard app.buttons["Daily quote"].waitForExistence(timeout: 9) else {
-      return XCTFail("Home unavailable")
-    }
-    compose("Make a shopping list for a lemon tart.", in: app)
-    app.buttons["Temporary chat"].tap()
-    XCTAssertTrue(app.buttons["Hide keyboard"].waitForExistence(timeout: 4))
-    shot("Composer")
-    app.buttons["Send"].tap()
-    shot("Waiting")
-    let row = app.buttons["Item 1"]
-    guard row.waitForExistence(timeout: 60) else {
-      shot("Empty")
-      return XCTFail("The response has no interactive list")
-    }
-    shot("First items")
-    guard app.buttons["Stop"].waitForNonExistence(timeout: 65) else {
-      return XCTFail("Stream never stopped")
-    }
-    let row2 = app.buttons["Item 2"]
-    XCTAssertTrue(row2.exists)
-    XCTAssertTrue(app.buttons["Item 4"].exists)
-    XCTAssertFalse(app.activityIndicators.firstMatch.exists)
-    let name = row.label
-    let prose = app.descendants(matching: .any)["Answer prose"].firstMatch
-    if prose.exists {
-      let bullets = prose.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", name))
-      XCTAssertEqual(bullets.count, 0, "The raw list appeared again above the interactive one.")
-    }
-    shot("Shopping")
-    row.tap()
-    row2.tap()
-    XCTAssertTrue(row.isSelected && row2.isSelected)
-    app.buttons["Reset"].tap()
-    XCTAssertFalse(row.isSelected)
-    app.buttons["Undo"].tap()
-    XCTAssertTrue(row.isSelected && row2.isSelected)
-    app.buttons["Library"].tap()
-    app.buttons["Home"].tap()
-    XCTAssertTrue(row.isSelected && row2.isSelected)
-    shot("Checked")
-    app.swipeUp()
-    XCTAssertTrue(app.buttons["Copy"].firstMatch.waitForExistence(timeout: 4))
-    shot("Scrolled")
-    XCTAssertFalse(app.buttons["Jump to latest"].exists)
-  }
-
-  // Opt-in. Read-only, after testOrdinaryConversation has created the example.
   func testFindChat() {
     let app = XCUIApplication()
     app.launch()
@@ -582,7 +578,7 @@ import XCTest
     guard search.waitForExistence(timeout: 5) else { return XCTFail("Missing search") }
     search.tap()
     search.typeText("Test - Write four sentences about a lighthouse")
-    let filter = app.buttons["Scope Chats"].firstMatch
+    let filter = app.buttons["Scope Bok chats"].firstMatch
     guard filter.waitForExistence(timeout: 5) else { return XCTFail("Missing scope") }
     filter.tap()
     XCTAssertTrue(filter.isSelected)
@@ -636,9 +632,7 @@ import XCTest
     app.buttons["New chat"].tap()
     XCTAssertTrue(app.buttons["Daily quote"].waitForExistence(timeout: 4))
     app.buttons["Menu"].tap()
-    let chat = app.buttons.matching(
-      NSPredicate(format: "label BEGINSWITH %@", "Test - Write four sentences")
-    ).firstMatch
+    let chat = app.buttons.matching(identifier: "Recent chat").firstMatch
     guard chat.waitForExistence(timeout: 6) else { return XCTFail("Missing conversation") }
     chat.tap()
     XCTAssertTrue(app.buttons["Copy"].firstMatch.waitForExistence(timeout: 8))
@@ -655,12 +649,12 @@ import XCTest
     app.buttons["Temporary chat"].tap()
     XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 4))
     app.buttons["Send"].tap()
-    XCTAssertTrue(app.buttons["Toggle table"].waitForExistence(timeout: 120))
+    XCTAssertTrue(app.buttons["Copy"].firstMatch.waitForExistence(timeout: 120))
     let image = XCTAttachment(screenshot: app.screenshot())
     image.name = "Live chart"
     image.lifetime = .keepAlways
     add(image)
-    app.buttons["Toggle table"].tap()
-    XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 4))
+    app.buttons["Copy"].firstMatch.tap()
+    XCTAssertTrue(app.staticTexts["Copied"].waitForExistence(timeout: 4))
   }
 }

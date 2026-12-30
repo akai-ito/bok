@@ -9,11 +9,6 @@ struct WebLink: Decodable, Sendable, Identifiable {
     return link
   }
 }
-struct FormatDecision: Decodable, Sendable {
-  let components: [String]
-  let seconds: Double
-}
-
 private extension Event {
   var scope: String {
     let scope = detail?.components(separatedBy: " · ").first ?? "All sources"

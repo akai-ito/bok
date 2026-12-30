@@ -26,7 +26,9 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
           ["production", "development"].contains(environment)
         else { throw Failure("Check push signing configuration.") }
         let sandbox = environment == "development"
+        guard let key = AlertKey.read(create: true) else { throw Failure("Preview key unavailable.") }
         let body = try JSONSerialization.data(withJSONObject: [
+          "preview_key": key.base64EncodedString(),
           "token": data.map { String(format: "%02x", $0) }.joined(), "sandbox": sandbox,
         ])
         let _: PushState = try await c.fetch("push", method: "POST", json: body)

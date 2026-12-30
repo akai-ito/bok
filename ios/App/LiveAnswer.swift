@@ -23,6 +23,31 @@ struct LiveAnswer: Decodable, Equatable, Sendable {
     return program
   }
 
+  // Copy and save the visible values, never the generated program.
+  func readable(_ turn: Exchange) -> String {
+    guard turn.canvas != nil, let tree = drawings[turn.id]?.program.tree else { return turn.readable }
+    var lines = [turn.readable]
+    func append(_ node: AnswerProgram.Element) {
+      var label = node.text
+      if let checked = node.checked {
+        label = (checked ? "☑ " : "☐ ") + label
+      } else if node.readout != nil || node.value != nil {
+        label += " " + node.formattedAmount
+      } else if let selection = node.selection {
+        label += " " + selection
+      }
+      lines.append(label.trimmingCharacters(in: .whitespaces))
+      if let headers = node.headers { lines.append(headers.joined(separator: " · ")) }
+      for row in node.rows ?? [] { lines.append(row.joined(separator: " · ")) }
+      for (name, value) in zip(node.labels ?? [], node.values ?? []) {
+        lines.append(name + " " + value.formatted())
+      }
+      for child in node.children { append(child) }
+    }
+    append(tree)
+    return lines.filter { !$0.isEmpty }.joined(separator: "\n")
+  }
+
   private var transient: [UUID: String] = [:]
   private struct Saved: Codable {
     var recent: [UUID] = []

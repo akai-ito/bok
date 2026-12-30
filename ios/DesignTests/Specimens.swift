@@ -108,6 +108,21 @@ import XCTest
     add(large)
   }
 
+  func testNativeAnswers() {
+    let app = XCUIApplication()
+    app.launch()
+    let answers = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Interactive answers")).firstMatch
+    XCTAssertTrue(answers.waitForExistence(timeout: 8))
+    answers.tap()
+    XCTAssertTrue(app.staticTexts["Up to the ridge"].waitForExistence(timeout: 6))
+    app.buttons["Camera bag"].tap()
+    let battery = app.buttons["Battery · 60 g"]
+    if !battery.isHittable { app.swipeUp() }
+    battery.tap()
+    XCTAssertTrue(app.staticTexts["940 g"].waitForExistence(timeout: 5))
+    XCTAssertEqual(battery.value as? String, "Checked")
+  }
+
   func testSharedComponents() {
     let app = XCUIApplication()
     func keep(_ label: String) {
@@ -117,28 +132,9 @@ import XCTest
       add(s)
     }
     app.launch()
-    let ingredient = app.buttons["Item 1"]
-    guard ingredient.waitForExistence(timeout: 8) else {
-      keep("Problem")
-      return XCTFail("Row not accessible")
-    }
+    XCTAssertTrue(app.buttons["Palette"].waitForExistence(timeout: 8))
     keep("Components")
-    app.buttons["Replay stream"].tap()
-    let finish = app.buttons["Finish list"]
-    XCTAssertTrue(finish.waitForExistence(timeout: 3))
-    let last = app.buttons["Item 3"]
-    XCTAssertFalse(last.exists)
-    ingredient.tap()
-    XCTAssertTrue(ingredient.isSelected)
-    finish.tap()
-    XCTAssertTrue(last.waitForExistence(timeout: 3))
-    XCTAssertTrue(ingredient.isSelected)
-    XCTAssertFalse(last.isSelected)
-    XCTAssertEqual(app.buttons.matching(identifier: "Item 1").count, 1)
-    app.buttons["Reset"].tap()
-    XCTAssertFalse(ingredient.isSelected)
-    app.buttons["Undo"].tap()
-    XCTAssertTrue(ingredient.isSelected)
+    for _ in 0..<5 where !app.buttons["Scope Chats"].isHittable { app.swipeUp() }
     app.buttons["Scope Chats"].tap()
     XCTAssertTrue(app.buttons["Scope Chats"].isSelected)
     app.buttons["Palette"].tap()

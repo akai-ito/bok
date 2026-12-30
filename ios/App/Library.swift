@@ -947,7 +947,6 @@ private struct ModelDefaults: View {
         )
       }
     }.scrollContentBackground(.hidden).background(Ink.canvas).navigationTitle("Model defaults")
-      if key == "chat" { m.setChatDefault() }
   }
 
   private func save(_ key: String, _ id: String) async {
@@ -962,6 +961,7 @@ private struct ModelDefaults: View {
       let result: ModelCatalogue = try await c.fetch("models/" + key, method: "PUT", json: body)
       guard m.connection?.address == c.address, m.connection?.token == c.token else { return }
       m.catalogue = result
+      if key == "chat" { m.setChatDefault() }
       m.catalogueProblem = nil
     } catch { issue = error.localizedDescription }
   }
@@ -988,6 +988,7 @@ struct SettingsView: View {
           NavigationLink("Assistant, memory & contacts") { PersonalSettings() }
         }
       }
+      Section("Appearance") { AppIconLink() }
       Section {
         NavigationLink { VoiceSettings() } label: {
           Label("Voice & dictation", systemImage: "waveform")

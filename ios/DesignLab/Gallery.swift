@@ -84,21 +84,22 @@ private struct GroupLabel: View {
 
 private struct Components: View {
   @State private var selected = "All"
-  @State private var checked: Set<Int> = [1]
-  @State private var receiving = false
-  @State private var replay = 0
-  // Pause on a real partial payload so a check can be made before the next update.
-  private var sample: Panel? {
-    let rows = [
-      #"{"label":"Unwaxed lemons","quantity":"4"}"#,
-      #"{"label":"Butter","quantity":"150 g"}"#,
-      #"{"label":"Caster sugar","quantity":"90 g"}"#,
-    ].prefix(receiving ? 2 : 3).joined(separator: ",")
-    let json = #"{"kind":"list","title":"Lemon tart","items":[\#(rows)]}"#
-    return try? JSONDecoder().decode(Panel.self, from: Data(json.utf8))
+  private static var table: ReplyTable? {
+    guard var table = ReplyTable(header: "Walk | Distance | Ascent", divider: "---|---|---") else {
+      return nil
+    }
+    _ = table.append("Lake | 4 km | 65 m")
+    _ = table.append("Ridge | 7 km | 290 m")
+    return table
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 24) {
+      Text("Chat answers").font(TypeStyle.title).accessibilityAddTraits(.isHeader)
+      VStack(alignment: .leading, spacing: 10) {
+        GroupLabel("Table")
+        if let sample = Self.table { AnswerTable(table: sample) }
+      }
+      Text("App controls").font(TypeStyle.title).accessibilityAddTraits(.isHeader)
       VStack(alignment: .leading, spacing: 10) {
         GroupLabel("Suggestion")
         PreviewRow(title: "Hear it before you see it", detail: "Try two cuts of the same scene") {
@@ -110,24 +111,6 @@ private struct Components: View {
         ScopeStrip(
           values: ["All", "Chats", "Saved", "Mail", "Plans", "Strength training"].map { ($0, $0) },
           selection: $selected)
-      }
-      VStack(alignment: .leading, spacing: 10) {
-        HStack {
-          GroupLabel("Interactive list")
-          Spacer()
-          Button(receiving ? "Finish list" : "Replay stream") {
-            if !receiving {
-              checked.removeAll()
-              replay += 1
-            }
-            receiving.toggle()
-          }.font(TypeStyle.detail).frame(minHeight: Measure.hit)
-        }
-        if let sample {
-          CheckableAnswer(panel: sample, streaming: receiving, checked: $checked).id(replay)
-        } else {
-          Text("Invalid list example").foregroundStyle(Ink.danger)
-        }
       }
       VStack(alignment: .leading, spacing: 12) {
         GroupLabel("Glass and glyphs")
@@ -280,13 +263,16 @@ private struct CallExample: View {
 }
 
 private struct Motion: View {
+  @State private var level = 1
   @Environment(\.reducedMotion) var reduce
   @State private var open = false
   @State private var menu = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
-      EffortPreview()
+      ReasoningSlider(
+        labels: ["Low", "Medium", "High", "Extra high", "Max", "Ultra"], selection: $level,
+        preview: true)
       GroupLabel("Live call")
       CallExample()
       GroupLabel("Dictation")
@@ -371,64 +357,3 @@ private struct FeedbackSample: View {
 }
 
 /// Local tactile study. Moving the dial never changes a model request.
-private struct EffortPreview: View {
-  private static let labels = ["Low", "Medium", "High", "Extra high"]
-  @State private var level = 1
-  @GestureState private var horizontal: Bool?
-  @Environment(\.reducedMotion) private var reduce
-  private var last: Int { Self.labels.count - 1 }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Text("Response effort").font(TypeStyle.label)
-        Spacer()
-        Text(Self.labels[level]).font(TypeStyle.detail).foregroundStyle(Ink.primary)
-          .contentTransition(.opacity)
-      }
-      GeometryReader { frame in
-        let step = max(1, (frame.size.width - 24) / CGFloat(last))
-        ZStack(alignment: .leading) {
-          ForEach(0...(last * 6), id: \.self) { i in
-            Capsule().fill(
-              i == level * 6 ? Ink.primary : i % 6 == 0 ? Ink.secondary : Ink.outline.opacity(0.55)
-            )
-            .frame(width: i % 6 == 0 ? 3 : 1.5, height: i % 6 == 0 ? 23 : 9)
-            .position(x: 12 + CGFloat(i) * step / 6, y: 24)
-          }
-          Capsule().fill(Ink.primary).frame(width: 8, height: 32)
-            .position(x: 12 + CGFloat(level) * step, y: 24)
-        }.frame(width: frame.size.width, height: 48).contentShape(Rectangle())
-          .onTapGesture { position in select(position.x, step: step) }
-          .simultaneousGesture(
-            DragGesture(minimumDistance: 5)
-              .updating($horizontal) { sample, locked, _ in
-                if locked == nil {
-                  locked = abs(sample.translation.width) > abs(sample.translation.height)
-                }
-              }
-              .onChanged { sample in
-                if horizontal == true { select(sample.location.x, step: step) }
-              })
-      }.frame(height: 48)
-      Text("Drag across the marks to try each level.").font(TypeStyle.caption).foregroundStyle(
-        Ink.secondary)
-    }.padding(Measure.content).tile()
-      .animation(Rhythm.tap(reduce), value: level)
-      .sensoryFeedback(Feedback.selection, trigger: level)
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel("Response effort preview")
-      .accessibilityValue(Self.labels[level])
-      .accessibilityAdjustableAction { direction in
-        switch direction {
-        case .increment: level = min(last, level + 1)
-        case .decrement: level = max(0, level - 1)
-        @unknown default: break
-        }
-      }
-  }
-  private func select(_ x: CGFloat, step: CGFloat) {
-    let index = max(0, min(last, Int(((x - 12) / step).rounded())))
-    if level != index { level = index }
-  }
-}

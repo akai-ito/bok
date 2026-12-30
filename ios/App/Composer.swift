@@ -5,6 +5,7 @@ struct Composer: View {
 
   var body: some View {
     VStack(spacing: Measure.gap) {
+      FollowUpQueue()
       // The editable field, selection and keyboard outlive changes in call state.
       ComposerField(isHome: m.turns.isEmpty)
     }
@@ -36,10 +37,11 @@ private struct ComposerField: View {
   @State private var selection: TextSelection?
   @State private var expandedEditor = false
   @State private var inspecting = false
-  @State private var choiceCount = 0
+  @State private var picker = false
+  @State private var restoreKeyboard = false
 
   private var expanded: Bool {
-    focus || !m.input.isEmpty || m.attachment != nil || !m.localFiles.isEmpty
+    picker || focus || !m.input.isEmpty || m.attachment != nil || !m.localFiles.isEmpty
   }
   private var ready: Bool { m.input.contains { !$0.isWhitespace } }
   private var long: Bool {
@@ -91,7 +93,7 @@ private struct ComposerField: View {
             } label: {
               Image(systemName: "plus").glyph(21).frame(width: Measure.hit, height: Measure.hit)
             }.accessibilityLabel("Attach")
-            if expanded { modelMenu }
+            if expanded { modelMenu(inEditor: false) }
           }
           Spacer(minLength: 0)
           if focus {
@@ -109,8 +111,7 @@ private struct ComposerField: View {
     .glass(expanded ? 22 : 23, rest: !expanded && isHome)
     .padding(.horizontal, expanded ? -4 : 4)
     .animation(reduce ? nil : Rhythm.change(false), value: expanded)
-    .sensoryFeedback(Feedback.selection, trigger: m.mode)
-    .sensoryFeedback(Feedback.selection, trigger: choiceCount)
+
     .onChange(of: focus) { _, value in m.composerFocused = value }
     .onChange(of: m.composerFocused, initial: true) { _, value in
       if !expandedEditor && !inspecting { focus = value }
@@ -135,7 +136,7 @@ private struct ComposerField: View {
       VStack(alignment: .leading, spacing: 0) {
         HStack {
           if let source = m.attachment {
-            Label(source.title, systemImage: "paperclip").font(TypeStyle.detail).lineLimit(1)
+            Label(source.attachmentLabel, systemImage: "paperclip").font(TypeStyle.detail).lineLimit(1)
           }
           Spacer()
           Button {
@@ -151,7 +152,7 @@ private struct ComposerField: View {
           .autocorrectionDisabled(m.temporary).tint(.white)
           .accessibilityIdentifier("Large editor")
         HStack {
-          if currentCall == nil { modelMenu }
+          if currentCall == nil { modelMenu(inEditor: true) }
           Spacer()
           submission
         }
@@ -163,9 +164,9 @@ private struct ComposerField: View {
         NavigationStack {
           ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-              Text(item.title).font(.title2.bold())
+              item.readingTitle.font(.title2.bold())
               Text(item.source + " · " + item.date.prefix(10)).foregroundStyle(Ink.secondary)
-              Text(verbatim: item.body).lineSpacing(4).textSelection(.enabled)
+              item.readingBody
             }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
           }.navigationTitle("Source").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -184,8 +185,8 @@ private struct ComposerField: View {
         focus = false
         inspecting = true
       } label: {
-        Label(item.title, systemImage: m.draftFor == nil ? "paperclip" : "arrowshape.turn.up.left")
-          .font(.subheadline.weight(.medium)).lineLimit(1).padding(.leading, 14)
+        Label(item.attachmentLabel, systemImage: m.draftFor == nil ? "paperclip" : "arrowshape.turn.up.left")
+          .font(.subheadline.weight(.medium)).multilineTextAlignment(.leading).lineLimit(2).padding(.leading, 14)
           .frame(minHeight: Measure.hit)
       }.accessibilityIdentifier("Inspect source")
       Button {
@@ -197,106 +198,41 @@ private struct ComposerField: View {
     }.background(Ink.quietControl, in: Capsule())
   }
 
-  private var modelMenu: some View {
-    let title = m.selectedModel?.name ?? m.mode.name
-    let name = m.mode.name
-    return Menu {
-      if !m.mode.needsStudio && m.connection != nil {
-        if let catalogue = m.catalogue {
-          Section("Next answer") {
-            Menu {
-              Button {
-                if m.pickedModel != nil || m.pickedEffort != nil { choiceCount += 1 }
-                m.pickedModel = nil
-                m.pickedEffort = nil
-              } label: {
-                Text("Use default")
-                Text(catalogue.lookup(catalogue.defaults[m.currentPurpose])?.name ?? "Unavailable")
-                if m.pickedModel == nil { Image(systemName: "checkmark") }
-              }
-              Divider()
-              ForEach(catalogue.models) { choice in
-                Button {
-                  if m.pickedModel != choice.id {
-                    choiceCount += 1
-                    m.pickedModel = choice.id
-                    m.pickedEffort = nil
-                  }
-                } label: {
-                  Text(choice.name)
-                  if m.pickedModel == choice.id { Image(systemName: "checkmark") }
-                }
-              }
-            } label: {
-              Text("Model")
-              Text(m.selectedModel?.name ?? "Unavailable")
-            }
-            if let choice = m.selectedModel, !choice.efforts.isEmpty {
-              Menu {
-                Button {
-                  if m.pickedEffort != nil { choiceCount += 1 }
-                  m.pickedEffort = nil
-                } label: {
-                  Text("Use default")
-                  Text(effortLabel(choice.standard))
-                  if m.pickedEffort == nil { Image(systemName: "checkmark") }
-                }
-                Divider()
-                ForEach(choice.efforts, id: \.self) { effort in
-                  Button {
-                    if m.pickedEffort != effort { choiceCount += 1 }
-                    m.pickedEffort = effort
-                  } label: {
-                    Text(effortLabel(effort))
-                    if m.pickedEffort == effort { Image(systemName: "checkmark") }
-                  }
-                }
-              } label: {
-                Text("Reasoning effort")
-                Text(effortLabel(m.pickedEffort ?? choice.standard))
-              }
-            }
-          }
-        } else {
-          Button(m.catalogueProblem == nil ? "Loading models…" : "Retry loading models") {
-            Task { await m.loadModels() }
-          }
-        }
-      }
-      Section("Answer with") {
-        ForEach(AnswerMode.allCases, id: \.self) { mode in
-          let available = !mode.needsStudio || m.hasStudio
-          if available || mode == m.mode {
-            Button {
-              m.mode = mode
-            } label: {
-              Text(mode.name)
-              Text(
-                available
-                  ? (m.draftFor != nil && mode == .codex
-                    ? "Draft from email without web search" : mode.detail)
-                  : "Mac Studio is unavailable")
-              if m.mode == mode { Image(systemName: "checkmark") }
-            }.disabled(!available)
-              .accessibilityAddTraits(m.mode == mode ? .isSelected : [])
-          }
-        }
-      }
+  private func modelMenu(inEditor: Bool) -> some View {
+    let title = m.mode == .codex ? (m.selectedModel?.name ?? m.mode.name) : m.mode.name
+    return Button {
+      restoreKeyboard = focus || editorFocus
+      picker = true
     } label: {
       HStack(spacing: 5) {
-        Text(title + (m.pickedEffort.map { " · " + effortLabel($0) } ?? "")).font(
-          .subheadline.weight(.medium)
-        ).lineLimit(1).minimumScaleFactor(0.75)
+        ViewThatFits(in: .horizontal) {
+          Text(title + (m.pickedEffort.map { " · " + effortLabel($0) } ?? "")).fixedSize()
+          Text(title).fixedSize()
+          Text(m.mode.name).minimumScaleFactor(0.72)
+        }.font(TypeStyle.filter).lineLimit(1)
         Image(systemName: "chevron.down").glyph(10).foregroundStyle(Ink.secondary)
       }.frame(minHeight: Measure.hit).padding(.horizontal, 4)
     }.accessibilityLabel("Answer with").accessibilityValue(
-      [name, title, m.pickedEffort.map(effortLabel)].compactMap { $0 }.joined(separator: ", ")
-    )
-    .accessibilityIdentifier("Model")
+      [m.mode.name, title, m.pickedEffort.map(effortLabel)].compactMap { $0 }.joined(
+        separator: ", ")
+    ).accessibilityIdentifier("Model")
+      .sheet(
+        isPresented: Binding(get: { picker && expandedEditor == inEditor }, set: { picker = $0 }),
+        onDismiss: {
+          if restoreKeyboard { if expandedEditor { editorFocus = true } else { focus = true } }
+        }
+      ) {
+        AnswerPicker().presentationDetents([.height(520), .large]).presentationDragIndicator(
+          .visible)
+          .callInset(m.liveVoice, dismiss: { picker = false })
+      }
   }
 
-  private func effortLabel(_ value: String) -> String {
-    value == "xhigh" ? "Extra high" : value.capitalized
+  private func queue(steering: Bool) {
+    focus = false
+    editorFocus = false
+    expandedEditor = false
+    m.enqueue(steering: steering)
   }
 
   @ViewBuilder private var submission: some View {
@@ -304,10 +240,23 @@ private struct ComposerField: View {
       Button {
         m.stop()
       } label: {
-        Image(systemName: "stop.fill").glyph(14).foregroundStyle(.black)
-          .frame(width: 34, height: 34).background(.white, in: Circle())
+        Image(systemName: "stop.fill").glyph(14).foregroundStyle(ready ? Ink.primary : Ink.canvas)
+          .frame(width: 34, height: 34).background(ready ? Ink.quietControl : Ink.primary, in: Circle())
           .frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Stop")
+      if ready {
+        Menu {
+          Button("Queue message", systemImage: "text.append") { queue(steering: false) }
+            .keyboardShortcut(.return, modifiers: .command)
+          if m.canSteer && m.attachment == nil && m.localFiles.isEmpty {
+            Button("Steer now", systemImage: "arrow.turn.up.right") { queue(steering: true) }
+          }
+        } label: {
+          Image(systemName: "arrow.up").glyph(19, weight: .semibold).foregroundStyle(.black)
+            .frame(width: 34, height: 34).background(Ink.primary, in: Circle())
+            .frame(width: Measure.hit, height: Measure.hit)
+        }.accessibilityLabel("Queue or steer")
+      }
     } else if ready {
       Button {
         focus = false

@@ -42,7 +42,7 @@ struct Conversation: View {
   @State private var questionHeight: CGFloat = 0
   private var answerStarted: Bool {
     guard let last = m.turns.last else { return false }
-    return !last.answer.isEmpty || last.surface != nil || last.canvas != nil
+    return !last.answer.isEmpty || last.canvas != nil
   }
 
   private func isStreaming(_ turn: Exchange) -> Bool {
@@ -232,7 +232,7 @@ private struct ExchangeView: View {
   @Environment(\.reducedMotion) private var reduce
   @State private var replace = false
   @State private var quietWait = false
-  private var progress: Int { streaming && turn.surface == nil && turn.canvas == nil ? turn.answer.utf8.count : 0 }
+  private var progress: Int { streaming && turn.canvas == nil ? turn.answer.utf8.count : 0 }
   private var uploaded: [InputDocument.Source] {
     turn.localFiles.map(InputDocument.Source.local) + turn.uploads.map(InputDocument.Source.remote)
   }
@@ -296,7 +296,7 @@ private struct ExchangeView: View {
         }
       }
       if streaming && turn.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        && turn.surface == nil && turn.canvas == nil,
+        && turn.canvas == nil,
         let progress = turn.tools.last(where: { $0.label == "Progress" }),
         let note = progress.detail, !note.isEmpty
       {
@@ -307,10 +307,10 @@ private struct ExchangeView: View {
           .id(progress.ref).transition(.opacity)
       }
       if !turn.tools.isEmpty || !turn.citations.isEmpty
-        || (streaming && turn.answer.isEmpty && turn.surface == nil && turn.canvas == nil)
+        || (streaming && turn.answer.isEmpty && turn.canvas == nil)
       {
         ToolProgress(
-          events: turn.tools, waiting: streaming && turn.answer.isEmpty && turn.surface == nil && turn.canvas == nil,
+          events: turn.tools, waiting: streaming && turn.answer.isEmpty && turn.canvas == nil,
           streaming: streaming, citations: turn.citations)
       }
       if !turn.answer.isEmpty {
@@ -335,9 +335,6 @@ private struct ExchangeView: View {
           Label("Updated below", systemImage: "arrow.down")
             .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
         }
-      }
-      if let surface = turn.surface {
-        NativeAnswer(message: surface, turnID: turn.id, streaming: streaming)
       }
       ForEach(turn.files) { file in ReplyDocument(file: file) }
       if let notice = turn.notice {
@@ -373,7 +370,7 @@ private struct ExchangeView: View {
       if let id = turn.draft {
         Button("Review draft") { Task { await m.review(id) } }.buttonStyle(.glass)
       }
-      if !streaming && (!turn.answer.isEmpty || turn.surface != nil || turn.canvas != nil) {
+      if !streaming && (!turn.answer.isEmpty || turn.canvas != nil) {
         ReplyActions(turn: turn, copy: copy).padding(.top, -9)
           .transition(.opacity)
       }
@@ -408,11 +405,8 @@ private struct ReplyActions: View {
   @State private var saving = false
   @State private var savedText: String?
 
-  // Include interactive content even for panel-only replies.
-  private var export: String { turn.readable(checks: m.checks) }
-
   var body: some View {
-    let text = export
+    let text = m.edits.readable(turn)
     let saved = savedText == text
     HStack(spacing: 2) {
       Button {
@@ -442,17 +436,7 @@ private struct ReplyActions: View {
       Spacer()
       Menu {
         if let model = turn.model { Text(model) }
-        if let surface = turn.surface {
-          Text("Shown · " + surface.items.map { $0.panel.kind.rawValue }.joined(separator: ", "))
-        } else if turn.notice == nil {
-          Text("Text only")
-        }
-        if let decision = turn.format {
-          if !decision.components.isEmpty {
-            Text("Suggested · " + decision.components.joined(separator: ", "))
-          }
-          Text("Format decision · \(decision.seconds, specifier:"%.2f") s")
-        }
+        if turn.canvas != nil { Text("Interactive answer") }
         if let usage = turn.usage {
           Text("\(usage.input ?? 0) in · \(usage.output ?? 0) out")
         }

@@ -12,6 +12,7 @@
 	<array>
 		<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 		<string>$(AppIdentifierPrefix)$(BOK_QUOTE_GROUP)</string>
+		<string>$(AppIdentifierPrefix)$(BOK_QUOTE_GROUP).Alerts</string>
 	</array>
 </dict>
 </plist>

@@ -3,6 +3,17 @@ import Testing
 import ParallaxLogic
 
 struct AttachmentTests {
+  @Test func sixPhotosFitAtTheCombinedLimit() {
+    var book = DraftBook<String>()
+    let photos = (1...6).map { DraftFile(name: "\($0).jpg", data: Data(count: 3 * 1024 * 1024)) }
+    let extra = DraftFile(name: "larger.png", data: Data(count: photos[0].data.count + 1))
+    let rejected = book.addFiles(Array(photos.dropLast()) + [extra])
+    #expect(!rejected && book.current.uploads.isEmpty)
+    let accepted = book.addFiles(photos)
+    #expect(accepted)
+    #expect(book.current.uploads == photos)
+  }
+
   @Test func draftKeepsFilesAndSourceTogether() throws {
     var book = DraftBook<String>()
     let first = DraftFile(name: "Camera.jpg", data: Data([1]))

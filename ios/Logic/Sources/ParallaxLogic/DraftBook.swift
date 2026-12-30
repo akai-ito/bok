@@ -24,6 +24,7 @@ public struct MessageDraft<Source: Sendable>: Sendable {
   public internal(set) var uploads: [DraftFile] = []
   public fileprivate(set) var isReply = false
   public fileprivate(set) var temporary = false
+  public fileprivate(set) var provider: String?
   public fileprivate(set) var model: String?
   public fileprivate(set) var effort: String?
   public var replyTo: Source? { isReply ? attachment : nil }
@@ -40,6 +41,16 @@ public struct DraftBook<Source: Sendable>: Sendable {
   private var replies = [String: Draft]()
 
   public init() {}
+  public var provider: String? {
+    get { current.provider }
+    set {
+      if current.provider != newValue {
+        current.model = nil
+        current.effort = nil
+        current.provider = newValue
+      }
+    }
+  }
   public var model: String? {
     get { current.model }
     set {
@@ -96,8 +107,7 @@ public struct DraftBook<Source: Sendable>: Sendable {
     if !current.isReply { current.temporary.toggle() }
   }
 
-  /// The only point that hands a draft to a stream. The caller can restore it
-  /// after cancellation. A new question may already be in progress by then.
+  /// Keep the outgoing draft for recovery without blocking new typing.
   public mutating func submit() -> Draft? {
     guard current.canSend else { return nil }
     let value = current
@@ -122,6 +132,8 @@ public struct DraftBook<Source: Sendable>: Sendable {
       freshQuestions.append(current)
     }
   }
+
+  public mutating func remove(thread: String) { replies[thread] = nil }
 
   /// A silent call can end before the new conversation exists on the server.
   public mutating func releaseUnsent(thread: String) {

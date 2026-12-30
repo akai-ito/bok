@@ -15,7 +15,6 @@ struct Event: Decodable, Sendable {
   let update, failed: Bool?
   let label, ref, state, model, draft: String?
   var text: String?
-  let panel: AnswerMessage?
   let canvas: LiveAnswer?
   let tools: [Event]?
   let steers: [SteerMessage]?
@@ -29,7 +28,6 @@ struct Event: Decodable, Sendable {
   let action, pattern: String?
   let queries: [String]?
   let citations, links: [WebLink]?
-  let format: FormatDecision?
   let input, output, cached: Int?
   let elapsed, cost: Double?
 }
@@ -190,23 +188,101 @@ struct Connection: Codable, Sendable, Equatable {
     let (_, response) = try await Self.session.data(for: request("notes/" + item.id, "DELETE"))
     try check(response)
   }
-  func stream(_ data: Data, receive: @escaping @MainActor @Sendable (Event) -> Void) async throws {
-    let (bytes, response) = try await Self.session.bytes(for: request("chat", "POST", data))
+  func stopGeneration(_ id: UUID) async throws {
+    let (_, response) = try await Self.session.data(
+      for: request("turns/\(id)/generation", "DELETE"))
     try check(response)
-    let pump = await ReplyPump(receive: receive)
-    for try await line in bytes.lines {
-      try Task.checkCancellation()
-      let event = try JSONDecoder().decode(Event.self, from: Data(line.utf8))
-      if event.type == "delta" {
-        await pump.add(event)
-        continue
-      }
-      await pump.flush()
-      if event.type == "error" { throw Failure(event.label ?? "Reply interrupted.") }
-      await receive(event)
-      if event.type == "done" { return }
+  }
+
+  func steer(_ message: SteerMessage, turn: UUID) async throws -> [SteerMessage] {
+    struct Receipt: Decodable { let steers: [SteerMessage] }
+    let body = try JSONEncoder().encode(message)
+    var request = try request("turns/\(turn)/steer", "POST", body)
+    request.timeoutInterval = 30
+    let (data, response) = try await Self.session.data(for: request)
+    try check(response)
+    let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+    guard receipt.steers.contains(where: { $0.id == message.id }) else {
+      throw Failure("Couldn’t confirm steering.")
     }
-    throw Failure("The connection closed early. Your question is still here.")
+    return receipt.steers
+  }
+
+  func stream(
+    _ body: Data?, id: UUID, saved: Bool, files: [DraftFile] = [],
+    reconnecting: @escaping @MainActor @Sendable (Bool) -> Void,
+    receive: @escaping @MainActor @Sendable (Event) -> Void
+  ) async throws {
+    // Encode only when the user submits, off the main actor. Reconnects use a GET.
+    var data = body
+    if let body, !files.isEmpty {
+      guard var request = try JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+        throw Failure("Couldn’t prepare the attachments.")
+      }
+      request["uploads"] = files.map { ["name": $0.name, "data": $0.data.base64EncodedString()] }
+      data = try JSONSerialization.data(withJSONObject: request, options: .withoutEscapingSlashes)
+    }
+    var cursor = 0
+    var attempts = 0
+    let pump = await ReplyPump(receive: receive)
+    while true {
+      try Task.checkCancellation()
+      let resume = data == nil || attempts > 0
+      var next =
+        try resume
+        ? request("turns/\(id)/stream", params: ["after": String(cursor)])
+        : request("chat", "POST", data)
+      next.timeoutInterval = 1210
+      do {
+        let (bytes, response) = try await Self.session.bytes(for: next)
+        if resume, let http = response as? HTTPURLResponse {
+          if http.statusCode == 404 {
+            if !saved { throw Failure("Temporary answer is no longer available.") }
+            throw Failure("The server didn’t receive this question.")
+          }
+          if http.statusCode == 409 { throw Failure("The reply was interrupted on the server.") }
+        }
+        try check(response)
+        if resume { await reconnecting(false) }
+        for try await line in bytes.lines {
+          try Task.checkCancellation()
+          if line.isEmpty { continue }
+          let event: Event
+          do {
+            event = try JSONDecoder().decode(Event.self, from: Data(line.utf8))
+          } catch DecodingError.dataCorrupted(_) where !line.hasSuffix("}") {
+            // A socket can close halfway through a line. Never advance past an incomplete event.
+            throw URLError(.networkConnectionLost)
+          }
+          cursor += 1
+          if event.type == "delta" {
+            await pump.add(event)
+            continue
+          }
+          await pump.flush()
+          if event.type == "error" { throw Failure(event.label ?? "Reply interrupted.") }
+          await receive(event)
+          if event.type == "done" || event.type == "snapshot" { return }
+        }
+        throw URLError(.networkConnectionLost)
+      } catch let error as URLError {
+        await pump.flush()
+        try Task.checkCancellation()
+        guard
+          [
+            .networkConnectionLost, .cancelled, .timedOut, .notConnectedToInternet,
+            .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+          ].contains(error.code)
+        else { throw error }
+        guard attempts < 6 else {
+          if !saved { throw Failure("Lost connection to this temporary answer.") }
+          throw LostStream()
+        }
+        await reconnecting(true)
+        attempts += 1
+        try await Task.sleep(for: .milliseconds(min(4000, 300 << (attempts - 1))))
+      }
+    }
   }
 }
 

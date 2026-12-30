@@ -8,7 +8,7 @@ settings:
     TARGETED_DEVICE_FAMILY: 1
     MARKETING_VERSION: 0.1
     BOK_QUOTE_GROUP: org.example.Parallax.DailyLine
-    CURRENT_PROJECT_VERSION: 1
+    CURRENT_PROJECT_VERSION: 2
     ASSETCATALOG_COMPILER_APPICON_NAME: ""
 packages:
   OpenUI:
@@ -23,12 +23,14 @@ targets:
   Parallax:
     type: application
     platform: iOS
-    sources: [App,Shared,Design,DesignLab/Gallery.swift]
+    sources: [App,Shared,Design,DesignLab/Gallery.swift,Bok.xcassets]
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         BOK_PUSH_ENVIRONMENT: development
+        ASSETCATALOG_COMPILER_APPICON_NAME: BokListening
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: BokResting BokReflecting
     configFiles:
       Debug: Config/App.xcconfig
       Release: Config/App.xcconfig
@@ -38,25 +40,31 @@ targets:
         keychain-access-groups:
           - $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
           - $(AppIdentifierPrefix)$(BOK_QUOTE_GROUP)
+          - $(AppIdentifierPrefix)$(BOK_QUOTE_GROUP).Alerts
         aps-environment: $(BOK_PUSH_ENVIRONMENT)
         com.apple.developer.healthkit: true
         com.apple.developer.usernotifications.time-sensitive: true
     info:
       path: Config/App.generated.plist
       properties:
+        BokAlertGroup: $(AppIdentifierPrefix)$(BOK_QUOTE_GROUP).Alerts
         BokPushEnvironment: $(BOK_PUSH_ENVIRONMENT)
         BokQuoteGroup: $(AppIdentifierPrefix)$(BOK_QUOTE_GROUP)
-        CFBundleDisplayName: Parallax
+        CFBundleDisplayName: Bok
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleName: Bok
         UIUserInterfaceStyle: Dark
         UILaunchScreen: {}
+        NSLocationWhenInUseUsageDescription: Add your approximate area to a question when you choose Share current area.
+        NSLocationDefaultAccuracyReduced: true
         NSCameraUsageDescription: Take a photo to review and attach to your question in Bok.
         NSMicrophoneUsageDescription: Speak to Bok or practise a sentence. Local voice uses your Mac Studio. Live Codex Voice sends audio to OpenAI when you start a call.
         NSContactsUsageDescription: Match people you choose to look up with their contact cards on this device.
         NSCalendarsFullAccessUsageDescription: Find the exact occurrence you tapped and display its Calendar details.
         UIBackgroundModes: [audio, voip]
         NSSupportsLiveActivities: true
-        NSHealthUpdateUsageDescription: Save strength workouts and missing sleep you choose to add to Apple Health.
         NSHealthShareUsageDescription: Show sleep, workouts, Mindful Minutes, steps, distance and heart readings in Bok. Health data stays on this device.
+        NSHealthUpdateUsageDescription: Save strength workouts and missing sleep you choose to add to Apple Health.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
@@ -64,12 +72,39 @@ targets:
           - CFBundleURLSchemes: [parallaxpersonal]
     dependencies:
       - target: Glance
+      - target: Alerts
       - package: OpenUI
         product: OpenUI
       - package: OpenUI
         product: OpenUIIntelligentUI
       - package: WebRTC
       - package: ParallaxLogic
+  Alerts:
+    type: app-extension
+    platform: iOS
+    sources: [Alerts,Shared/AlertKey.swift]
+    configFiles:
+      Debug: Config/App.xcconfig
+      Release: Config/App.xcconfig
+    settings:
+      base:
+        SKIP_INSTALL: YES
+        CODE_SIGN_STYLE: Automatic
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).Alerts
+    entitlements:
+      path: Config/Alerts.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(BOK_QUOTE_GROUP).Alerts
+    info:
+      path: Config/Alerts.generated.plist
+      properties:
+        BokAlertGroup: $(AppIdentifierPrefix)$(BOK_QUOTE_GROUP).Alerts
+        CFBundleDisplayName: Bok
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
   Glance:
     type: app-extension
     platform: iOS
@@ -94,7 +129,9 @@ targets:
       path: Config/Widget.generated.plist
       properties:
         BokQuoteGroup: $(AppIdentifierPrefix)$(BOK_QUOTE_GROUP)
-        CFBundleDisplayName: Glance
+        CFBundleDisplayName: Bok
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleName: Bok
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
   DesignLab:
@@ -148,4 +185,4 @@ schemes:
     test:
       targets:
         - name: Journeys
-          skippedTests: [Journeys/testModelPicker(), Journeys/testPendingMailArchive(), Journeys/testFindChat(), Journeys/testOrdinaryConversation(), Journeys/testReadingAndStop(), Journeys/testGroceryInteraction(), Journeys/testLeaveDuringReply(), Journeys/testLiveReply(), Journeys/testExampleServerScreens()]
+          skippedTests: [Journeys/testStartIndependentReply(), Journeys/testRecoverIndependentReply(), Journeys/testStopSavedReply(), AppIconJourney/testSwitchAndRestore(), Journeys/testModelPicker(), Journeys/testPendingMailArchive(), Journeys/testFindChat(), Journeys/testOrdinaryConversation(), Journeys/testReadingAndStop(), Journeys/testLeaveDuringReply(), Journeys/testLiveReply(), Journeys/testExampleServerScreens()]

@@ -116,3 +116,24 @@ func wireLimitCountsUnicodeScalars(_ unit: String) {
   book.model = "another"
   #expect(book.effort == nil)
 }
+
+@Test func providerAndEffortStayTogether() throws {
+  var book = DraftBook<String>()
+  book.provider = "codex"
+  book.text = "An original"
+  book.model = "a"
+  book.effort = "medium"
+  book.leave(thread: "c")
+  book.model = "another"
+  book.effort = "high"
+  book.provider = "studio"
+  #expect(book.model == nil && book.effort == nil)
+  book.provider = "auto"
+  book.resume(thread: "c")
+  #expect(book.provider == "codex" && book.effort == "medium" && book.model == "a")
+  let submitted = book.submit()
+  let old = try #require(submitted)
+  book.provider = "studio"
+  book.recover(old)
+  #expect(book.provider == "codex" && book.effort == "medium")
+}

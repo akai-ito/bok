@@ -47,7 +47,7 @@ extension Item {
     return String(body.prefix(190)).replacingOccurrences(of: "\n", with: " ")
   }
 
-  @ViewBuilder var readingTitle: some View {
+  @MainActor @ViewBuilder var readingTitle: some View {
     if let quote {
       SelectablePassage(AttributedString(quote.line), style: .title3)
     } else if formatted {
