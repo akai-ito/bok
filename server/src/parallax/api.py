@@ -31,7 +31,6 @@ from . import (
     routing,
     setup,
     uploads,
-    visual_lab,
     voice,
 )
 from . import memory as notebook
@@ -240,7 +239,6 @@ def make_app(home, key, *, runner=routing.run):
 
     live = {}
     slots = asyncio.Semaphore(3)
-    visual_lab.install(app, db, slots)
 
     @app.middleware("http")
     async def owner(req: Request, call_next):
@@ -265,7 +263,6 @@ def make_app(home, key, *, runner=routing.run):
         if (
             req.url.path.startswith(
                 (
-                    "/v1/visual-lab",
                     "/v1/mail/",
                     "/v1/chat",
                     "/v1/discoveries",

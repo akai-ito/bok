@@ -34,7 +34,7 @@ From `server/`, create a disposable store with
 
 Chat and calls share the [JSX catalog](../server/visual-lab/components.json),
 [stream parser](../server/src/parallax/canvas.py) and [SwiftUI renderer](../ios/Design/AnswerProgram.swift).
-See [Answer Lab](answer-lab.md) for the runtime and isolation model.
+See [Interactive answers](interactive-answers.md) for the runtime and isolation model.
 
 In Design Lab, open Interactive answers. Change a slider, switch to Camera bag
 and select Battery. The remaining capacity should change to 940 g. Return to

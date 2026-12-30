@@ -28,7 +28,6 @@ enum LibrarySection: String, Hashable {
 struct LibraryPage: View {
   @Environment(Session.self) private var m
   @Environment(\.dynamicTypeSize) private var size
-  @State private var answerLab = false
   @State private var unreadChats = 0
   @State private var bookmarks: [Item]?
   @State private var request = UUID()
@@ -224,32 +223,23 @@ struct LibraryPage: View {
       Divider().padding(.bottom, Measure.inset)
       DisclosureGroup("Utilities") {
         Button {
-          answerLab = true
+          m.sheet = .usage
         } label: {
-          Label("Answer Lab", systemImage: "rectangle.split.2x1")
+          Label("Server activity", systemImage: "chart.bar")
             .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
             .contentShape(Rectangle())
-        }.sheet(isPresented: $answerLab) {
-          AnswerLab(connection: m.connection).preferredColorScheme(.dark)
         }
-      Button {
-        m.sheet = .usage
-      } label: {
-        Label("Server activity", systemImage: "chart.bar")
-          .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
-          .contentShape(Rectangle())
-      }
-      #if DEBUG
-        Button {
-          lab = true
-        } label: {
-          Label("Design Lab", systemImage: "swatchpalette")
-            .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
-            .contentShape(Rectangle())
-        }.fullScreenCover(isPresented: $lab) {
-          Specimens(embedded: true).preferredColorScheme(.dark)
-        }
-      #endif
+        #if DEBUG
+          Button {
+            lab = true
+          } label: {
+            Label("Design Lab", systemImage: "swatchpalette")
+              .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
+              .contentShape(Rectangle())
+          }.fullScreenCover(isPresented: $lab) {
+            Specimens(embedded: true).preferredColorScheme(.dark)
+          }
+        #endif
       }
     }.font(TypeStyle.detail).foregroundStyle(Ink.secondary)
   }

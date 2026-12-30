@@ -170,7 +170,7 @@ Clients without this capability receive prose. Explicit plain text requests skip
 
 Send `edits` with the view ID and a JSON string of named values. The server resolves
 the source within the current thread. Temporary chats supply `temporary_view` with
-the source and values. See [Answer Lab](answer-lab.md) for continuity and call updates.
+the source and values. See [Interactive answers](interactive-answers.md) for continuity and call updates.
 
 ## Voice
 
