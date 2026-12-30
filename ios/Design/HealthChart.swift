@@ -69,44 +69,70 @@ extension Movement {
   }
 }
 
+extension SleepSession {
+  var timeRange: String {
+    start.formatted(date: .omitted, time: .shortened) + " – "
+      + end.formatted(date: .omitted, time: .shortened)
+  }
+}
+
 struct SleepStages: View {
-  let day: HealthDay
+  let sessions: [SleepSession]
+
+  private func strip(_ session: SleepSession) -> some View {
+    Canvas { context, size in
+      let scale = size.width / session.end.timeIntervalSince(session.start)
+      for part in session.parts {
+        let x = part.start.timeIntervalSince(session.start) * scale
+        let width = max(1, part.end.timeIntervalSince(part.start) * scale)
+        let rect = CGRect(x: x, y: 0, width: width, height: size.height)
+        context.fill(Path(rect), with: .color(Ink.Data.stage(part.stage)))
+      }
+    }.frame(height: 24).clipShape(.rect(cornerRadius: 5)).accessibilityHidden(true)
+  }
+
   var body: some View {
-    if let start = day.sleep.first?.start, let end = day.sleep.last?.end, end > start {
-      VStack(alignment: .leading, spacing: 8) {
-        Text("Sleep stages").font(TypeStyle.headline)
-        Canvas { context, size in
-          let scale = size.width / end.timeIntervalSince(start)
-          for part in day.sleep {
-            let x = part.start.timeIntervalSince(start) * scale
-            let width = max(1, part.end.timeIntervalSince(part.start) * scale)
-            let rect = CGRect(x: x, y: 0, width: width, height: size.height)
-            context.fill(Path(rect), with: .color(Ink.Data.stage(part.stage)))
+    VStack(alignment: .leading, spacing: 14) {
+      Text("Sleep stages").font(TypeStyle.headline)
+      ForEach(sessions) { session in
+        VStack(alignment: .leading, spacing: 7) {
+          if sessions.count > 1 {
+            LabeledContent {
+              Text(healthDuration(session.seconds)).foregroundStyle(Ink.primary)
+            } label: {
+              Text(session.timeRange).foregroundStyle(Ink.secondary)
+            }.font(TypeStyle.filter).monospacedDigit()
+              .accessibilityElement(children: .combine)
+              .accessibilityIdentifier("Sleep session")
           }
-        }.frame(height: 24).clipShape(.rect(cornerRadius: 5))
-        HStack {
-          Text(start, style: .time)
-          Spacer()
-          Text(end, style: .time)
-        }.foregroundStyle(Ink.secondary)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), alignment: .leading)], spacing: 8) {
-          ForEach([SleepPart.Stage.deep, .core, .rem, .awake, .unspecified], id: \.self) { stage in
-            let length = day.sleep.filter { $0.stage == stage }.reduce(0) {
-              $0 + $1.end.timeIntervalSince($1.start)
-            }
-            if length > 0 {
-              VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
-                  Circle().fill(Ink.Data.stage(stage)).frame(width: 7, height: 7)
-                  Text(stage.title)
-                }.foregroundStyle(Ink.secondary)
-                Text(healthDuration(length))
-              }.accessibilityElement(children: .combine)
-            }
+          strip(session)
+          if sessions.count == 1 {
+            HStack {
+              Text(session.start, style: .time)
+              Spacer()
+              Text(session.end, style: .time)
+            }.foregroundStyle(Ink.secondary)
           }
         }
-      }.font(.caption)
-    }
+      }
+      let parts = sessions.flatMap(\.parts)
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), alignment: .leading)], spacing: 8) {
+        ForEach([SleepPart.Stage.deep, .core, .rem, .awake, .unspecified], id: \.self) { stage in
+          let length = parts.filter { $0.stage == stage }.reduce(0) {
+            $0 + $1.end.timeIntervalSince($1.start)
+          }
+          if length > 0 {
+            VStack(alignment: .leading, spacing: 3) {
+              HStack(spacing: 4) {
+                Circle().fill(Ink.Data.stage(stage)).frame(width: 7, height: 7)
+                Text(stage.title)
+              }.foregroundStyle(Ink.secondary)
+              Text(healthDuration(length))
+            }.accessibilityElement(children: .combine)
+          }
+        }
+      }
+    }.font(.caption)
   }
 }
 
@@ -159,11 +185,9 @@ extension HealthWindow {
 }
 
 extension HealthDay {
-  var sleepWindow: String? {
-    let spans = sleep.filter { $0.stage != .awake }
-    guard let first = spans.first, let last = spans.last else { return nil }
-    return first.start.formatted(date: .omitted, time: .shortened) + " – "
-      + last.end.formatted(date: .omitted, time: .shortened)
+  var sleepSummary: String? {
+    let sessions = sleepSessions
+    return sessions.count > 1 ? healthCount(sessions.count, "session") : sessions.first?.timeRange
   }
 
   var spokenSummary: String {
@@ -176,7 +200,8 @@ extension HealthDay {
       ([
         id.formatted(date: .complete, time: .omitted),
         slept == nil ? "No sleep reading" : healthDuration(slept) + " sleep",
-      ] + sessions).joined(separator: ", ")
+        sleepSessions.count > 1 ? healthCount(sleepSessions.count, "sleep session") : nil,
+      ].compactMap { $0 } + sessions).joined(separator: ", ")
   }
 }
 
@@ -282,7 +307,7 @@ struct HealthChart: View {
         if useHealth {
           metric(
             .sleep, "moon.fill", Ink.Data.sleep, healthDuration(days.mean(\.slept)),
-            "Nightly average")
+            "Daily average")
         }
         metric(
           .training, "dumbbell", Ink.Data.lifting,

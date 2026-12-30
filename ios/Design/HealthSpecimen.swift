@@ -39,6 +39,16 @@ struct HealthSpecimen: View {
             seconds: Double(1200 + i * 411 % 2380))
         ]
       }
+      if i == 363 {
+        func at(_ m: Int) -> Date { date.addingTimeInterval(Double(m * 60)) }
+        let parts = [
+          SleepPart(.core, at(-30), at(60)), .init(.deep, at(60), at(115)),
+          .init(.awake, at(115), at(130)), .init(.rem, at(130), at(180)),
+          .init(.core, at(180), at(300)), .init(.rem, at(300), at(345)),
+          .init(.core, at(1030), at(1095)), .init(.rem, at(1095), at(1120)),
+        ]
+        day.sleep = SleepPart.nights(parts, calendar: window.calendar)[date] ?? []
+      }
       if i == 364 {
         day.moves = [
           Movement(

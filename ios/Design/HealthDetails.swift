@@ -80,7 +80,7 @@ struct HealthJournal: View {
           if showNight {
             HealthLine(
               title: "Sleep",
-              note: day.sleepWindow ?? (day.slept == 0 ? "Included in average" : "No reading"),
+              note: day.sleepSummary ?? (day.slept == 0 ? "Included in average" : "No reading"),
               value: healthDuration(day.slept), symbol: "moon.fill", color: Ink.Data.sleep
             ) { open(.night(day.id)) }
           }
@@ -194,18 +194,20 @@ struct HealthDetails<Extra: View>: View {
             span: window.span)
         case .night(let date):
           if let day = days.first(where: { $0.id == date }) {
+            let sessions = day.sleepSessions
             Text(date, style: .date).font(TypeStyle.label)
             HealthPair(
               left: "Time asleep", value: healthDuration(day.slept),
-              right: day.sleepWindow == nil ? "" : "Sleep window", other: day.sleepWindow ?? "")
+              right: sessions.count > 1 ? "Sessions" : (sessions.isEmpty ? "" : "Sleep window"),
+              other: sessions.count > 1 ? String(sessions.count) : (sessions.first?.timeRange ?? ""))
             if day.slept == 0 {
-              Text("Included in your nightly average.").font(TypeStyle.detail).foregroundStyle(
+              Text("Included in your daily average.").font(TypeStyle.detail).foregroundStyle(
                 Ink.secondary)
               Button("Add sleep", systemImage: "plus") { open(.add(date)) }.buttonStyle(.glass)
             } else if day.slept == nil {
               Text("No sleep reading available.").foregroundStyle(Ink.secondary)
             } else {
-              SleepStages(day: day)
+              SleepStages(sessions: sessions)
             }
             HealthJournal(day: day, useHealth: useHealth, except: route, open: open)
           }
@@ -315,10 +317,10 @@ private struct SleepHistory: View {
   private func typicalTime(_ wake: Bool) -> String? {
     let cal = window.calendar
     let times: [Int] = days.compactMap { day in
-      let periods = day.sleep.filter { $0.stage != .awake }
-      guard let date = wake ? periods.last?.end : periods.first?.start else { return nil }
+      guard let main = day.sleepSessions.max(by: { $0.seconds < $1.seconds }) else { return nil }
+      let date = wake ? main.end : main.start
       let hour = cal.component(.hour, from: date)
-      return (hour >= 18 && !wake ? hour - 24 : hour) * 60 + cal.component(.minute, from: date)
+      return (date < day.id ? hour - 24 : hour) * 60 + cal.component(.minute, from: date)
     }
     guard !times.isEmpty else { return nil }
     let minutes = (Int((Double(times.reduce(0, +)) / Double(times.count)).rounded()) + 1440) % 1440
@@ -328,10 +330,10 @@ private struct SleepHistory: View {
     let nights = days.compactMap(\.slept)
     Text(window.label).font(TypeStyle.label)
     HealthPair(
-      left: "Nightly average", value: healthDuration(days.mean(\.slept)), right: "Nights at 0h",
+      left: "Daily average", value: healthDuration(days.mean(\.slept)), right: "Days at 0h",
       other: nights.isEmpty ? "—" : String(nights.count { $0 == 0 }))
     if let onset = typicalTime(false), let wake = typicalTime(true) {
-      LabeledContent("Average sleep window", value: onset + " – " + wake).font(TypeStyle.detail)
+      LabeledContent("Average main sleep window", value: onset + " – " + wake).font(TypeStyle.detail)
     }
     if window.span == .week || window.span == .month {
       Text("Time asleep by wake date").font(TypeStyle.headline)
@@ -355,16 +357,17 @@ private struct SleepHistory: View {
               Text(day.id, format: .dateTime.day()).foregroundStyle(Ink.secondary)
             }.frame(maxWidth: .infinity).frame(height: 83).contentShape(Rectangle()).font(.caption)
           }.accessibilityLabel(
-            day.id.formatted(date: .complete, time: .omitted) + ", " + healthDuration(day.slept))
+            day.id.formatted(date: .complete, time: .omitted) + ", " + healthDuration(day.slept)
+          ).accessibilityIdentifier("Sleep day " + String(window.calendar.component(.day, from: day.id)))
         }
       }.dynamicTypeSize(...DynamicTypeSize.xxLarge).buttonStyle(.plain)
     }
-    DisclosureGroup("All nights (\(nights.count) included)") {
+    DisclosureGroup("All days (\(nights.count) included)") {
       LazyVStack {
         ForEach(days.reversed()) { day in
           HealthLine(
             title: day.id.formatted(date: .abbreviated, time: .omitted),
-            note: day.sleepWindow ?? "", value: healthDuration(day.slept), symbol: "moon.fill",
+            note: day.sleepSummary ?? "", value: healthDuration(day.slept), symbol: "moon.fill",
             color: Ink.Data.sleep
           ) { open(.night(day.id)) }
         }
