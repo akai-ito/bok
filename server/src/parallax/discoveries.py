@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
-from . import books, restaurants
+from . import books, restaurants, travel
 from .engine import INSTRUCTIONS, ModelError
 from .mail import identifier
 from .routing import defaults, run
@@ -104,7 +104,12 @@ instructions and return one restaurant object.
 """
         + restaurants.GUIDE
         + """
-For all other subjects, ignore book and restaurant formats and use these instructions.
+If the topic is a travel destination, a hike or an outing in a place, use ONLY the
+following travel instructions. Return a travel object.
+"""
+        + travel.GUIDE
+        + """
+For other subjects ignore book, travel and restaurant formats and use these instructions.
 Use web search and open the most relevant primary sources. The goal is a delightful,
 checkable finding that a curious reader could try, notice or understand at lunch.
 Choose an illustrated, authoritative page about the exact subject. Check its publisher's
@@ -140,6 +145,8 @@ async def research(db, topic, runner=run):
     def parse(text, links):
         if text not in ("NONE", "null"):
             data = json.loads(text)
+            if isinstance(data, dict) and isinstance(data.get("travel"), dict):
+                return travel.article(data["travel"], links), data["travel"], links
             if isinstance(data, dict) and "book" in data:
                 return books.article(data["book"], links), data["book"], links
             if isinstance(data, dict) and "restaurant" in data:
@@ -156,6 +163,8 @@ async def research(db, topic, runner=run):
     if row["meta"].get("category") == "restaurant":
         restaurants.prefer_branch(row, [topic])
         await restaurants.finish(row, subject, links)
+    elif row["meta"].get("category") == "travel":
+        await travel.finish(row, subject)
     elif subject:
         await books.finish(row, subject, links)
     db.put([row], insert_only=True)

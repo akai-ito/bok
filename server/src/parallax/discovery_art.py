@@ -70,7 +70,7 @@ def _link(raw, page=None):
         return None
 
 
-async def _fetch(url, *, image):
+async def _fetch(url, *, image, gpx=False):
     """Connect to the checked IP directly, keeping TLS verification on the publisher name."""
     host = urlsplit(url).hostname
     addresses = await asyncio.get_running_loop().getaddrinfo(
@@ -86,12 +86,20 @@ async def _fetch(url, *, image):
     ):
         return None
     ip = min(ips, key=lambda address: address.version)
+    accepted = FORMATS if image else ("text/html",)
+    if gpx:
+        accepted = (
+            "application/gpx+xml",
+            "application/octet-stream",
+            "application/xml",
+            "text/xml",
+        )
     request = httpx.Request(
         "GET",
         httpx.URL(url).copy_with(host=str(ip)),
         headers={
             "Host": host,
-            "Accept": ", ".join(FORMATS) if image else "text/html",
+            "Accept": ", ".join(accepted),
             "Accept-Encoding": "identity",
         },
         extensions={"sni_hostname": host, "timeout": httpx.Timeout(4).as_dict()},
@@ -104,14 +112,16 @@ async def _fetch(url, *, image):
             if (
                 response.status_code != 200
                 or response.headers.get("content-encoding", "identity") != "identity"
-                or (mime not in FORMATS if image else mime != "text/html")
+                or mime not in accepted
             ):
                 return None
             data = bytearray()
             async for chunk in response.aiter_raw():
                 if image and len(data) + len(chunk) > IMAGE_LIMIT:
                     return None
-                if not image and len(data) + len(chunk) >= PAGE_LIMIT:
+                if gpx and len(data) + len(chunk) > PAGE_LIMIT:
+                    return None
+                if not image and not gpx and len(data) + len(chunk) >= PAGE_LIMIT:
                     data.extend(chunk[: PAGE_LIMIT - len(data)])
                     break
                 data.extend(chunk)
