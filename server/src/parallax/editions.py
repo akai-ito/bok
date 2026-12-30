@@ -72,9 +72,9 @@ def score(item):
     # A sourced development on a choice beats a feature. Repetition is never a vote.
     if meta.get("updates"):
         return 9 if meta.get("state") == "saved" or meta.get("readOriginal") else 7
-    if note.get("chapters") and note.get("photos"):
-        return 6
     if note.get("pick"):
+        return 6
+    if note.get("chapters") and note.get("photos"):
         return 5
     if meta.get("priority") == 2:
         return 4
@@ -183,16 +183,32 @@ def section(category, items):
     }, score(best) if best else 0
 
 
-def connection(items, notes):
+def connection(db, items, notes, features):
+    # A commissioned comparison is specific to the original batch. A later issue
+    # can draw a second piece from an older week, without loading that whole week.
     feature = notes.get("connection")
+    if items and (manual := features.get("comparison")) and manual["asOf"] == items[0]["date"]:
+        feature = manual
     if not feature:
         return None
     index = {x["id"]: x for x in items if reading(x) == "unread"}
+    if not any(part["id"] in index for part in feature["parts"]):
+        return None
+    parts = []
     for part in feature["parts"]:
-        item = index.get(part["id"])
-        if not item or item["date"] != part["date"] or part["quote"] not in item["body"]:
+        item = index.get(part["id"]) or db.get(part["id"])
+        if (
+            not item
+            or item["kind"] != "discovery"
+            or item["meta"].get("state") == "dismissed"
+            or reading(item) != "unread"
+            or item["meta"].get("restricted")
+            or item["date"] != part["date"]
+            or part["quote"] not in item["body"]
+        ):
             return None
-    return feature
+        parts.append({**part, "title": item["title"], "source": item["source"]})
+    return {"question": feature["question"], "parts": parts}
 
 
 def edition(db, period=None, *, today=None):
@@ -233,5 +249,5 @@ def edition(db, period=None, *, today=None):
         "period": start.isoformat(),
         "periods": [{"id": d.isoformat(), "counts": dict(groups[d])} for d in dates],
         "sections": [s for s, _ in sections],
-        "connection": connection(items, notes),
+        "connection": connection(db, items, notes, features) if period is None else None,
     }
