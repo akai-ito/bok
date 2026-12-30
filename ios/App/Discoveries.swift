@@ -366,7 +366,7 @@ struct DiscoveryFeed: View {
     .onGeometryChange(for: Bool.self) { $0.size.width >= 328 } action: { wide = $0 }
     .navigationDestination(item: $opened) { id in
       if let item = m.findings.first(where: { $0.id == id }) {
-        FindingPage(item: item).navigationTitle(item.meta?.discovery?.book == nil ? "Discovery" : "").navigationBarTitleDisplayMode(.inline)
+        FindingPage(item: item).navigationTitle(item.meta?.discovery?.hasReader != true ? "Discovery" : "").navigationBarTitleDisplayMode(.inline)
       } else {
         ContentUnavailableView("Discovery unavailable", systemImage: "book.closed")
       }
@@ -503,7 +503,7 @@ struct FindingPage: View {
   @State private var saved = false
   @State private var note = ""
   @State private var reminder = false
-  private var isBook: Bool { item.meta?.discovery?.book != nil }
+  private var hasReader: Bool { item.meta?.discovery?.hasReader == true }
   private var kept: Bool { saved || item.meta?.state == "saved" }
   private var updated: Bool { item.meta?.updates?.isEmpty == false }
 
@@ -511,7 +511,7 @@ struct FindingPage: View {
     ReadingControls(item: item) { actions in
       ScrollView {
         VStack(alignment: .leading, spacing: Measure.gutter) {
-          if !isBook || updated {
+          if !hasReader || updated {
             VStack(alignment: .leading, spacing: Measure.gap) {
               HStack(alignment: .firstTextBaseline, spacing: Measure.gap) {
                 Label("Discovery", systemImage: "sparkle.magnifyingglass")
@@ -528,12 +528,12 @@ struct FindingPage: View {
           }
           DiscoveryReading(item: item)
           if !note.isEmpty { Text(note).font(TypeStyle.caption) }
-          if !isBook { actions.finish }
+          if !hasReader { actions.finish }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(Measure.gutter)
       }
       .toolbar {
         ToolbarItem(placement: .topBarTrailing) {
-          if isBook {
+          if hasReader {
             Menu("Reading options", systemImage: "ellipsis") {
               if actions.state != .read && actions.state != .hidden {
                 Button("Mark as read", systemImage: "checkmark.circle") { actions.change(.read) }
@@ -700,14 +700,14 @@ struct DiscoveryReading: View {
       }
       DisclosureGroup(isExpanded: $showingOriginal) {
         VStack(alignment: .leading, spacing: Measure.content) {
-          if research?.book == nil { item.discoveryHook }
+          if research?.hasReader != true { item.discoveryHook }
           original
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, Measure.content)
       } label: {
         Text("Original article").font(TypeStyle.headline).frame(minHeight: Measure.hit)
       }.tint(Ink.Data.water).accessibilityIdentifier("Original article")
     }
-    if research?.book != nil {
+    if research?.hasReader == true {
       if updates.isEmpty { original }
     } else {
       if let why = item.meta?.why, !why.isEmpty {
@@ -753,6 +753,8 @@ struct DiscoveryReading: View {
   @ViewBuilder private var original: some View {
     if let research, let book = research.book {
       BookReading(item: item, details: research, book: book, ask: ask)
+    } else if let research, let restaurant = research.restaurant, !restaurant.branches.isEmpty {
+      RestaurantReading(item: item, details: research, place: restaurant, ask: ask)
     } else {
       DiscoveryPhotos(item: item)
       item.readingBody
