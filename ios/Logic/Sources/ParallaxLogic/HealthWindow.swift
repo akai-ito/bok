@@ -228,17 +228,15 @@ public struct HealthDay: Sendable, Identifiable {
     }.sorted { $0.midpoint < $1.midpoint }
   }
 
-  // Blocks arrive in midpoint order. Place each symbol in the closest free row above
-  // the track, keeping its exact horizontal position even for consecutive workouts.
-  public static func timelineRows(_ blocks: [TimelineBlock], minimumHours: Double) -> [Int] {
-    var last: [Double] = []
-    return blocks.map { block in
-      if let row = last.firstIndex(where: { block.midpoint - $0 >= minimumHours }) {
-        last[row] = block.midpoint
-        return row
-      }
-      last.append(block.midpoint)
-      return last.count - 1
+  // Keep one row. Give back-to-back sessions a little room on either side of their
+  // midpoint without shifting the time bands or moving unrelated symbols.
+  public static func timelineCenters(_ blocks: [TimelineBlock], width: Double) -> [Double] {
+    let x = blocks.map { width * $0.midpoint / 30 }
+    func nudge(_ gap: Double) -> Double { min(5, max(0, (15 - gap) / 2)) }
+    return x.indices.map { i in
+      let left = i > 0 ? nudge(x[i] - x[i - 1]) : 0
+      let right = i + 1 < x.count ? nudge(x[i + 1] - x[i]) : 0
+      return min(width, max(0, x[i] + left - right))
     }
   }
 

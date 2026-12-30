@@ -64,8 +64,12 @@ struct HealthWindowTests {
     #expect(blocks.count == 3)
     #expect(abs(blocks[0].endHour - blocks[0].hour - 1.0 / 3) < 0.0001)
     #expect(blocks.map(\.hour) == [14.5, 15, 27])
-    #expect(HealthDay.timelineRows(blocks, minimumHours: 2) == [0, 1, 0])
-    #expect(HealthDay.timelineRows(blocks, minimumHours: 0.5) == [0, 0, 0])
+    let centers = HealthDay.timelineCenters(blocks, width: 300)
+    #expect(centers[1] - centers[0] == 15)
+    let midpoint = (blocks[0].midpoint + blocks[1].midpoint) * 5
+    #expect(abs((centers[0] + centers[1]) / 2 - midpoint) < 0.0001)
+    #expect(centers[2] == 300 * blocks[2].midpoint / 30)
+    #expect(HealthDay.timelineCenters(blocks, width: 960) == blocks.map { 960 * $0.midpoint / 30 })
     #expect(day.training.count == 4)
     #expect(day.seconds == 4500)
   }
@@ -85,11 +89,13 @@ struct HealthWindowTests {
     #expect(blocks[1].hour == 14.5)
     #expect(abs(blocks[1].endHour - 14.5 - 1.0 / 6) < 0.0001)
     #expect(blocks.last?.endHour == 30)
-    #expect(HealthDay.timelineRows(blocks, minimumHours: 2) == [0, 1, 2, 0])
+    let centers = HealthDay.timelineCenters(blocks, width: 300)
+    #expect(centers.count == 4 && centers == centers.sorted())
+    #expect(centers.last == 300 * blocks[3].midpoint / 30)
     #expect(day.seconds == 1800)
     #expect(day.mindfulSeconds == 1500)
     day.moves = []
-    #expect(HealthDay.timelineRows(day.timelineBlocks, minimumHours: 2) == [0, 1, 0])
+    #expect(HealthDay.timelineCenters(day.timelineBlocks, width: 300).count == 3)
   }
 
   @Test func localDaysSurviveDaylightSaving() {

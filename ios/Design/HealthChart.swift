@@ -224,14 +224,10 @@ private struct TimelineHeader: Layout {
     let left = views[0].sizeThatFits(.unspecified)
     let right = views[1].sizeThatFits(.unspecified)
     let line = max(20, left.height, right.height)
-    let rows = HealthDay.timelineRows(blocks, minimumHours: 24 * 30 / track)
-    let centers = blocks.map { Self.inset + track * $0.midpoint / 30 }
-    var top = rows.max() ?? 0
-    for i in centers.indices where centers[i] < left.width + 14 || centers[i] > w - right.width - 14 {
-      top = max(top, rows[i] + 1)
-    }
+    let centers = HealthDay.timelineCenters(blocks, width: track).map { $0 + Self.inset }
+    let separate = centers.contains { $0 < left.width + 14 || $0 > w - right.width - 14 }
     let wrap = left.width + right.width + 6 > w
-    let height = line * CGFloat(top + (wrap ? 2 : 1))
+    let height = line * (wrap ? 2 : 1) + (separate ? line : 0)
     if let origin {
       let y = origin.y + line / 2
       views[0].place(at: CGPoint(x: origin.x, y: y), anchor: .leading, proposal: .unspecified)
@@ -241,7 +237,7 @@ private struct TimelineHeader: Layout {
       for (i, icon) in views.dropFirst(2).enumerated() {
         let bottom = origin.y + height - line / 2
         icon.place(
-          at: CGPoint(x: origin.x + centers[i], y: bottom - CGFloat(rows[i]) * line),
+          at: CGPoint(x: origin.x + centers[i], y: bottom),
           anchor: .center, proposal: .unspecified)
       }
     }
