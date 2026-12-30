@@ -594,6 +594,8 @@ struct ItemPage: View {
       VStack(alignment: .leading, spacing: 18) {
         if let quote = item.quote {
           ReadingHeading(quote.line, eyebrow: "Daily quote", detail: readingDate)
+        } else if item.kind == "saved", item.meta?.discovery?.book != nil {
+          EmptyView() // The book opens with its jacket and byline.
         } else if isReadingPage {
           ReadingHeading(
             item.kind == "saved" ? LibraryMarkdown.inline(item.title) : AttributedString(item.title),

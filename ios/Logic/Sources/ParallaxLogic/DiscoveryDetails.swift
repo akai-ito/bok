@@ -8,7 +8,8 @@ public struct DiscoveryDetails: Decodable, Sendable {
 
   public struct Book: Decodable, Sendable {
     public struct Edition: Decodable, Sendable {
-      public let imprint, format, isbn, url: String
+      public let imprint, url: String
+      public let format, isbn: String?
       public let date, price: String?
       public let pages: Int?
     }
@@ -23,6 +24,7 @@ public struct DiscoveryDetails: Decodable, Sendable {
     public let edition: Edition
     public let sample, buy, checked: String?
     public let similar: Similar?
+    public let gaps: [String]?
   }
 
   public let book: Book?

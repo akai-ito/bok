@@ -97,7 +97,7 @@ private enum ReadingState: String, CaseIterable {
     return self == .all ? state != .hidden : state == self
   }
 
-  // The only path to Read is the explicit control at the end of the article.
+  // Reading status changes only on an explicit action.
   var options: [Self] { [.unread, .later, .hidden].filter { $0 != self } }
   var leading: Self { self == .unread ? .later : .unread }
   var trailing: Self { self == .hidden ? .later : .hidden }
@@ -366,7 +366,7 @@ struct DiscoveryFeed: View {
     .onGeometryChange(for: Bool.self) { $0.size.width >= 328 } action: { wide = $0 }
     .navigationDestination(item: $opened) { id in
       if let item = m.findings.first(where: { $0.id == id }) {
-        FindingPage(item: item).navigationTitle("Discovery").navigationBarTitleDisplayMode(.inline)
+        FindingPage(item: item).navigationTitle(item.meta?.discovery?.book == nil ? "Discovery" : "").navigationBarTitleDisplayMode(.inline)
       } else {
         ContentUnavailableView("Discovery unavailable", systemImage: "book.closed")
       }
@@ -502,6 +502,8 @@ struct FindingPage: View {
   @State private var saving = false
   @State private var saved = false
   @State private var note = ""
+  @State private var reminder = false
+  private var isBook: Bool { item.meta?.discovery?.book != nil }
   private var kept: Bool { saved || item.meta?.state == "saved" }
   private var updated: Bool { item.meta?.updates?.isEmpty == false }
 
@@ -509,31 +511,48 @@ struct FindingPage: View {
     ReadingControls(item: item) { actions in
       ScrollView {
         VStack(alignment: .leading, spacing: Measure.gutter) {
-          VStack(alignment: .leading, spacing: Measure.gap) {
-            HStack(alignment: .firstTextBaseline, spacing: Measure.gap) {
-              Label("Discovery", systemImage: "sparkle.magnifyingglass")
-                .foregroundStyle(Ink.Data.water)
-              if !updated, let date = LibraryGroup.date(item.date) {
-                Text(date, format: .dateTime.day().month(.abbreviated).year())
-                  .foregroundStyle(Ink.secondary)
-              }
-            }.font(TypeStyle.caption)
-            item.readingTitle.font(.system(.largeTitle, design: .serif).weight(.medium))
-              .tracking(-0.5).accessibilityAddTraits(.isHeader)
-            if !updated { item.discoveryHook }
+          if !isBook || updated {
+            VStack(alignment: .leading, spacing: Measure.gap) {
+              HStack(alignment: .firstTextBaseline, spacing: Measure.gap) {
+                Label("Discovery", systemImage: "sparkle.magnifyingglass")
+                  .foregroundStyle(Ink.Data.water)
+                if !updated, let date = LibraryGroup.date(item.date) {
+                  Text(date, format: .dateTime.day().month(.abbreviated).year())
+                    .foregroundStyle(Ink.secondary)
+                }
+              }.font(TypeStyle.caption)
+              item.readingTitle.font(.system(.largeTitle, design: .serif).weight(.medium))
+                .tracking(-0.5).accessibilityAddTraits(.isHeader)
+              if !updated { item.discoveryHook }
+            }
           }
           DiscoveryReading(item: item)
           if !note.isEmpty { Text(note).font(TypeStyle.caption) }
-          actions.finish
+          if !isBook { actions.finish }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(Measure.gutter)
       }
       .toolbar {
-        ToolbarItem(placement: .topBarTrailing) { actions.menu }
+        ToolbarItem(placement: .topBarTrailing) {
+          if isBook {
+            Menu("Reading options", systemImage: "ellipsis") {
+              if actions.state != .read && actions.state != .hidden {
+                Button("Mark as read", systemImage: "checkmark.circle") { actions.change(.read) }
+              }
+              actions.options
+              Button("Remind me", systemImage: "bell") { reminder = true }
+            }.disabled(actions.updating).accessibilityIdentifier("Reading options")
+          } else { actions.menu }
+        }
         ToolbarItem(placement: .topBarTrailing) {
           Button(kept ? "Saved" : "Save", systemImage: kept ? "bookmark.fill" : "bookmark") {
             submit("saved")
           }.disabled(kept || saving)
         }
+      }
+      .sheet(isPresented: $reminder) {
+        ItemReminder(discovery: item.id, expanded: true)
+          .padding(Measure.gutter).presentationDetents([.medium, .large])
+          .presentationDragIndicator(.visible)
       }
       .sensoryFeedback(Feedback.confirm, trigger: saved)
     }
@@ -566,7 +585,7 @@ struct FindingPage: View {
 }
 
 /// Resolve the exact record only when the reader asks for context.
-private struct DiscoveryOrigin: View {
+struct DiscoveryOrigin: View {
   @Environment(Session.self) private var session
   let id: String
   @State private var original: Item?
@@ -681,46 +700,50 @@ struct DiscoveryReading: View {
       }
       DisclosureGroup(isExpanded: $showingOriginal) {
         VStack(alignment: .leading, spacing: Measure.content) {
-          item.discoveryHook
+          if research?.book == nil { item.discoveryHook }
           original
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, Measure.content)
       } label: {
         Text("Original article").font(TypeStyle.headline).frame(minHeight: Measure.hit)
       }.tint(Ink.Data.water).accessibilityIdentifier("Original article")
     }
-    if let why = item.meta?.why, !why.isEmpty {
-      DisclosureGroup("Why this?", isExpanded: $showingContext) {
-        VStack(alignment: .leading, spacing: Measure.gap) {
-          LibraryReading(why)
-          if showingContext, let origins = research?.origins, !origins.isEmpty {
-            ForEach(origins, id: \.self) { id in
-              DiscoveryOrigin(id: id)
+    if research?.book != nil {
+      if updates.isEmpty { original }
+    } else {
+      if let why = item.meta?.why, !why.isEmpty {
+        DisclosureGroup("Why this?", isExpanded: $showingContext) {
+          VStack(alignment: .leading, spacing: Measure.gap) {
+            LibraryReading(why)
+            if showingContext, let origins = research?.origins, !origins.isEmpty {
+              ForEach(origins, id: \.self) { id in
+                DiscoveryOrigin(id: id)
+              }
             }
-          }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, Measure.inset)
-      }.font(TypeStyle.filter).tint(Ink.Data.water)
-    }
-    if updates.isEmpty { original }
-    if let id = item.kind == "saved" ? item.meta?.origin : item.id {
-      ItemReminder(discovery: id).tint(Ink.Data.water)
-    }
-    VStack(alignment: .leading, spacing: Measure.gap) {
-      if let prompts = research?.prompts, !prompts.isEmpty {
-        heading("Continue in Bok")
-        ForEach(prompts, id: \.self) { prompt in
-          Button { ask(prompt) } label: {
-            HStack(spacing: Measure.inset) {
-              Text(verbatim: prompt).font(TypeStyle.cardTitle).multilineTextAlignment(.leading)
-              Spacer(minLength: Measure.tight)
-              Image(systemName: "arrow.up.left").font(.footnote)
-            }
-            .padding(.horizontal, Measure.content).padding(.vertical, Measure.inset)
-            .frame(minHeight: Measure.hit).contentShape(Rectangle()).tile()
-          }.buttonStyle(.plain).accessibilityHint("Opens an editable question with the discovery attached")
-        }
+          }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, Measure.inset)
+        }.font(TypeStyle.filter).tint(Ink.Data.water)
       }
-      Button("Ask about this", systemImage: "bubble.left") { ask() }
-        .font(TypeStyle.filter).frame(minHeight: Measure.hit).tint(Ink.Data.water)
+      if updates.isEmpty { original }
+      if let id = item.kind == "saved" ? item.meta?.origin : item.id {
+        ItemReminder(discovery: id).tint(Ink.Data.water)
+      }
+      VStack(alignment: .leading, spacing: Measure.gap) {
+        if let prompts = research?.prompts, !prompts.isEmpty {
+          heading("Continue in Bok")
+          ForEach(prompts, id: \.self) { prompt in
+            Button { ask(prompt) } label: {
+              HStack(spacing: Measure.inset) {
+                Text(verbatim: prompt).font(TypeStyle.cardTitle).multilineTextAlignment(.leading)
+                Spacer(minLength: Measure.tight)
+                Image(systemName: "arrow.up.left").font(.footnote)
+              }
+              .padding(.horizontal, Measure.content).padding(.vertical, Measure.inset)
+              .frame(minHeight: Measure.hit).contentShape(Rectangle()).tile()
+            }.buttonStyle(.plain).accessibilityHint("Opens an editable question with the discovery attached")
+          }
+        }
+        Button("Ask about this", systemImage: "bubble.left") { ask() }
+          .font(TypeStyle.filter).frame(minHeight: Measure.hit).tint(Ink.Data.water)
+      }
     }
     if let savedOrigin {
       ReadingControls(item: savedOrigin) { $0.finish }
@@ -728,10 +751,14 @@ struct DiscoveryReading: View {
   }
 
   @ViewBuilder private var original: some View {
-    DiscoveryPhotos(item: item)
-    item.readingBody
-    DiscoverySources(primary: item.meta?.link, label: item.meta?.publisher ?? item.source,
-      sources: (research?.references ?? []).map { WebLink(url: $0.url, title: $0.title) })
+    if let research, let book = research.book {
+      BookReading(item: item, details: research, book: book, ask: ask)
+    } else {
+      DiscoveryPhotos(item: item)
+      item.readingBody
+      DiscoverySources(primary: item.meta?.link, label: item.meta?.publisher ?? item.source,
+        sources: (research?.references ?? []).map { WebLink(url: $0.url, title: $0.title) })
+    }
   }
 
   private func update(_ entry: DiscoveryUpdate) -> some View {

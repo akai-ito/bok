@@ -129,11 +129,12 @@ final class PhotoRequest: NSObject, URLSessionDownloadDelegate {
   }
 }
 
-private struct WebPhoto: View {
+struct WebPhoto: View {
   let item: AnswerMedia
   let compact: Bool
   let open: (UIImage) -> Void
   var supplied: UIImage?
+  var uncropped = false
   @State private var downloaded: UIImage?
   private var photo: UIImage? { supplied ?? downloaded }
   @State private var failed = false
@@ -148,7 +149,7 @@ private struct WebPhoto: View {
             // Keep portrait covers whole. A cropped image must not intercept taps
             // on a neighbouring card outside its visible bounds.
             Image(uiImage: photo).resizable()
-              .aspectRatio(contentMode: photo.size.height > photo.size.width ? .fit : .fill)
+              .aspectRatio(contentMode: uncropped || photo.size.height > photo.size.width ? .fit : .fill)
               .frame(width: frame.size.width, height: frame.size.height)
               .clipped().allowsHitTesting(false)
           }

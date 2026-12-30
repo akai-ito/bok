@@ -333,7 +333,10 @@ struct ItemReminder: View {
     discovery = false
   }
 
-  init(discovery id: String) {
+  @State private var expanded = false
+
+  init(discovery id: String, expanded: Bool = false) {
+    _expanded = State(initialValue: expanded)
     key = "discovery." + id
     discovery = true
   }
@@ -342,7 +345,7 @@ struct ItemReminder: View {
   @State private var urgent = false
   @State private var note = ""
   var body: some View {
-    DisclosureGroup {
+    DisclosureGroup(isExpanded: $expanded) {
       DatePicker("When", selection: $date, in: Date.now...).labelsHidden()
       if discovery {
         Text("One notification on this iPhone. Your calendar stays unchanged.")
