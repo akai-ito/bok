@@ -8,16 +8,33 @@ struct Conversation: View {
   @State private var position: ScrollPosition
 
   @State private var firstUpdate: UUID?
+  @State private var anchoredQuestion: UUID?
+  @State private var hasDrawings: Bool
 
   init(target: UUID?, turns: [Exchange]) {
     // Earlier rich answers finish layout asynchronously. Start the update at a stable
     // leading edge so growing content above it cannot push it off screen.
     let focus = turns.first { $0.id == target && $0.isUpdate }?.id
-    _firstUpdate = State(initialValue: focus)
+    let rich = turns.contains { $0.canvas != nil }
+    _hasDrawings = State(initialValue: rich)
+    // Bound cold opening cost in long visual histories. Use the existing
+    // earlier-messages affordance for the rest, keeping search targets intact.
+    let page = target == nil ? Self.drawingPage(turns[...]) : nil
+    _firstUpdate = State(initialValue: focus ?? page)
     _position = State(initialValue: target.flatMap { id in
       focus == nil ? ScrollPosition(id: id, anchor: .top) : nil
     } ?? ScrollPosition(idType: UUID.self, edge: .top))
   }
+  private static func drawingPage(_ turns: ArraySlice<Exchange>) -> UUID? {
+    var seen = Set<UUID>()
+    for index in turns.indices.reversed() {
+      if let id = turns[index].canvas?.id, seen.insert(id).inserted, seen.count > 8 {
+        return turns[index + 1].id
+      }
+    }
+    return nil
+  }
+
   @State private var moreBelow = false
   @State private var viewport: CGFloat = 0
   @State private var copied: UUID?
@@ -34,18 +51,31 @@ struct Conversation: View {
     return call.speaking || turn.tools.contains { $0.state == "started" }
   }
 
+  // Lazy stacks estimate offscreen heights. A drawing can be several screens
+  // taller than its loading label, so keep one measured layout for these chats.
+  @ViewBuilder private func messages<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    if hasDrawings {
+      VStack(alignment: .leading, spacing: 25, content: content)
+    } else {
+      LazyVStack(alignment: .leading, spacing: 25, content: content)
+    }
+  }
+
   var body: some View {
     let start = firstUpdate.flatMap { id in m.turns.firstIndex { $0.id == id } } ?? 0
     let turns = m.turns.dropFirst(start)
     let latest = turns.last?.id
     let thread = m.thread
     let edge = m.composerBoundary
+    let anchor = hasDrawings ? anchoredQuestion : nil
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 25) {
+      messages {
         if start > 0 {
           Button {
             // Reveal the preceding update together with the follow-ups it prompted.
-            firstUpdate = m.turns.prefix(start).last(where: { $0.isUpdate })?.id
+            anchoredQuestion = nil
+            let previous = m.turns.prefix(start)
+            firstUpdate = Self.drawingPage(previous) ?? previous.last(where: { $0.isUpdate })?.id
             position.scrollTo(edge: .top)
           } label: {
             Label("Earlier messages", systemImage: "chevron.up")
@@ -64,8 +94,17 @@ struct Conversation: View {
             )
             .padding(.horizontal, 20)
             .id(turn.id)
+            .onGeometryChange(for: CGRect?.self) { proxy in
+              guard turn.id == anchor else { return nil }
+              return proxy.frame(in: .named("messages"))
+            } action: { _, frame in
+              // A revision may shrink the previous answer before the new one
+              // is tall enough to scroll to. Recheck as it grows, until touch.
+              guard let frame, anchoredQuestion == turn.id else { return }
+              position.scrollTo(y: max(0, frame.minY))
+            }
         }
-      }.scrollTargetLayout()
+      }.coordinateSpace(name: "messages").scrollTargetLayout()
         .onGeometryChange(for: Bool.self) { proxy in
           edge > 0 && proxy.frame(in: .global).maxY > edge + 35
         } action: {
@@ -74,6 +113,9 @@ struct Conversation: View {
         .padding(.bottom, 10)
     }
     .scrollPosition($position, anchor: .top)
+    .onChange(of: m.turns.last?.canvas != nil) { _, present in
+      if present { hasDrawings = true }
+    }
     .scrollDismissesKeyboard(.interactively)
     .onScrollGeometryChange(for: CGFloat.self) { g in
       max(0, g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom - 10)
@@ -92,6 +134,7 @@ struct Conversation: View {
       }
     }
     .onScrollPhaseChange { _, phase, context in
+      if phase == .tracking || phase == .interacting { anchoredQuestion = nil }
       if phase == .interacting { readingManually = true }
       if phase == .idle, let thread, m.thread == thread, !m.temporary {
         let g = context.geometry
@@ -109,11 +152,13 @@ struct Conversation: View {
       if old != id, readingManually, m.liveVoice?.isCurrent(in: m) == true { return }
       readingManually = false
       if let thread, !m.temporary, let y = m.reading[thread], old == id, y > 1 {
+        anchoredQuestion = nil
         readingManually = m.liveVoice?.isCurrent(in: m) == true
         position.scrollTo(y: y)
       } else if turns.count == 1 {
         position.scrollTo(edge: .top)
       } else {
+        anchoredQuestion = id
         if let thread { m.reading[thread] = nil }
         withAnimation(old == id || reduce ? nil : Rhythm.change(false)) {
           position.scrollTo(id: id, anchor: .top)
@@ -127,6 +172,7 @@ struct Conversation: View {
       guard !Task.isCancelled, m.searchTurn == target, m.thread == thread else { return }
       m.searchTurn = nil
       if m.turns.contains(where: { $0.id == target }) {
+        anchoredQuestion = target
         readingManually = true
         if target == firstUpdate {
           position.scrollTo(edge: .top)
@@ -142,6 +188,7 @@ struct Conversation: View {
       Color.clear.frame(height: 44).allowsHitTesting(false).overlay(alignment: .bottom) {
         if moreBelow {
           Button {
+            anchoredQuestion = nil
             readingManually = false
             withAnimation(reduce ? nil : Rhythm.change(false)) { position.scrollTo(edge: .bottom) }
           } label: {
@@ -149,7 +196,7 @@ struct Conversation: View {
               .frame(width: 33, height: 33).glass(17).frame(width: Measure.hit, height: Measure.hit)
           }.accessibilityLabel("Jump to latest").transition(.opacity)
         }
-      }
+      }.animation(Rhythm.change(reduce), value: moreBelow)
     }
     .safeAreaInset(edge: .top, spacing: 0) {
       Color.clear.frame(height: 60).allowsHitTesting(false).overlay(alignment: .bottom) {
@@ -169,7 +216,6 @@ struct Conversation: View {
     }
     .sensoryFeedback(Feedback.confirm, trigger: copied) { _, new in new != nil }
     .animation(Rhythm.change(reduce), value: copied)
-    .animation(Rhythm.change(reduce), value: moreBelow)
   }
 }
 
@@ -282,7 +328,9 @@ private struct ExchangeView: View {
       }
       if let view = turn.canvas {
         if m.turns.last(where: { $0.canvas?.id == view.id })?.id == turn.id {
-          LiveAnswerView(answer: view, thread: m.temporary ? nil : m.thread).id(view.id)
+          let owner = m.temporary ? nil : m.thread
+          LiveAnswerView(answer: view, thread: owner, program: m.edits.drawing(turn.id, thread: owner))
+            .id(view.id)
         } else {
           Label("Updated below", systemImage: "arrow.down")
             .font(TypeStyle.caption).foregroundStyle(Ink.secondary)

@@ -9,6 +9,20 @@ struct LiveAnswer: Decodable, Equatable, Sendable {
 
 @MainActor final class AnswerEdits {
   nonisolated private static let prefix = "answer.edits."
+  // Keep completed native views when returning to a chat. A cached drawing
+  // has no running worker or WebKit page once the row goes off screen.
+  private var drawings: [UUID: (thread: String?, program: AnswerProgram)] = [:]
+  private var recentDrawings: [UUID] = []
+  func drawing(_ id: UUID, thread: String?) -> AnswerProgram {
+    if let saved = drawings[id], saved.thread == thread { return saved.program }
+    let program = AnswerProgram()
+    drawings[id] = (thread, program)
+    recentDrawings.removeAll { $0 == id }
+    recentDrawings.append(id)
+    while recentDrawings.count > 32 { drawings[recentDrawings.removeFirst()] = nil }
+    return program
+  }
+
   private var transient: [UUID: String] = [:]
   private struct Saved: Codable {
     var recent: [UUID] = []
@@ -38,16 +52,33 @@ struct LiveAnswer: Decodable, Equatable, Sendable {
     while saved.recent.count > 100 { saved.states[saved.recent.removeFirst()] = nil }
     UserDefaults.standard.set(try? JSONEncoder().encode(saved), forKey: Self.prefix + thread)
   }
-  func payload(_ thread: String, history: [Exchange]) -> [String: String]? {
-    let saved = Saved(thread)
-    guard let id = history.reversed().compactMap({ $0.canvas?.id }).first ?? saved.recent.last
-    else { return nil }
-    return ["id": id.uuidString.lowercased(), "values": saved.states[id] ?? "{}"]
+  func payload(_ thread: String?, history: [Exchange]) -> [String: String]? {
+    let latest = history.last { $0.canvas != nil }
+    guard let id = latest?.canvas?.id ?? thread.flatMap({ Saved($0).recent.last }) else {
+      return nil
+    }
+    var values = state(id, thread: thread)
+    if let latest, let answer = latest.canvas, answer.complete,
+      let drawing = drawings[latest.id], drawing.thread == thread
+    {
+      values = drawing.program.followUp(values, script: answer.script)
+    }
+    var result = ["id": id.uuidString.lowercased(), "values": values]
+    if thread == nil { result["source"] = latest?.canvas?.source }
+    return result
   }
-  func clearTemporary() { transient.removeAll() }
-  func forget(_ thread: String) { UserDefaults.standard.removeObject(forKey: Self.prefix + thread) }
+  func clearTemporary() {
+    transient.removeAll()
+    drawings = drawings.filter { $0.value.thread != nil }
+  }
+  func forget(_ thread: String) {
+    drawings = drawings.filter { $0.value.thread != thread }
+    UserDefaults.standard.removeObject(forKey: Self.prefix + thread)
+  }
   func reset() {
     clearTemporary()
+    drawings.removeAll()
+    recentDrawings.removeAll()
     for key in UserDefaults.standard.dictionaryRepresentation().keys
     where key.hasPrefix(Self.prefix) {
       UserDefaults.standard.removeObject(forKey: key)
@@ -60,7 +91,15 @@ struct LiveAnswerView: View {
   let answer: LiveAnswer
   let thread: String?
   @Environment(Session.self) private var session
-  @State private var program = AnswerProgram()
+  @State private var program: AnswerProgram
+  @State private var visible = false
+
+  init(answer: LiveAnswer, thread: String?, program: AnswerProgram) {
+    self.answer = answer
+    self.thread = thread
+    _program = State(initialValue: program)
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: Measure.gap) {
       if let tree = program.tree {
@@ -72,26 +111,26 @@ struct LiveAnswerView: View {
         WorkingLabel(title: "Drawing…")
       }
     }.frame(maxWidth: .infinity, alignment: .leading)
-      .onChange(of: answer.script, initial: true) { old, script in
-        if old != script {
-          program.revise(script)
-          return
-        }
+      .onChange(of: answer, initial: true) { _, answer in
+        let thread = self.thread
         let owner = answer.id
         let account = session.account
         let store = session
-        program.onEdit = { [weak session = store] values in
+        program.onEdit = { [weak session = store, weak program = program] values in
           guard let session, session.account == account else { return }
           session.edits.store(values, id: owner, thread: thread)
           if let call = session.liveVoice, call.thread == thread {
-            call.syncEdits(id: owner, values: values)
+            let current = program?.followUp(values, script: answer.script) ?? values
+            call.syncEdits(id: owner, values: current)
           }
         }
-        program.load(script, state: session.edits.state(owner, thread: thread))
+        program.present(answer.script, state: session.edits.state(owner, thread: thread))
+        program.setVisible(visible || !answer.complete)
       }
-      .onDisappear {
-        program.onEdit = nil
-        program.stop()
+      .onScrollVisibilityChange(threshold: 0.01) { showing in
+        visible = showing
+        program.setVisible(showing || !answer.complete)
       }
+      .onDisappear { program.setVisible(false) }
   }
 }

@@ -749,11 +749,8 @@ struct Exchange: CallTurn {
       payload["native_answers"] = true
       if let target, !temporary {
         payload["edits"] = edits.payload(target, history: turns)
-      } else if temporary, let view = turns.compactMap(\.canvas).last {
-        payload["temporary_view"] = [
-          "id": view.id.uuidString.lowercased(), "source": view.source,
-          "values": edits.state(view.id, thread: nil),
-        ]
+      } else if temporary {
+        payload["temporary_view"] = edits.payload(nil, history: turns)
       }
     }
     if editor.current.dictated { payload["dictated"] = true }

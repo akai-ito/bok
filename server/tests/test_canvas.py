@@ -95,3 +95,54 @@ async def test_bad_source():
     with pytest.raises(engine.ModelError):
         async for _ in out.feed("```bok\nfunction Answer(){return <Col><Invented /></Col>}\n```"):
             pass
+
+
+def kit(*names):
+    state = "".join(f'const [{n}, set{n}] = useState(false, "{n}");\n' for n in names)
+    return (
+        "function Answer() {\n"
+        + state
+        + "return <Col>\n"
+        + "".join(
+            f'<Check label="{n.title()}" checked={{{n}}} onChange={{set{n}}}/>\n' for n in names
+        )
+    )
+
+
+async def test_checklist_extension_keeps_edits_even_with_ordinary_fence():
+    previous = {
+        "id": str(uuid4()),
+        "source": kit("camera", "battery", "lens") + "</Col>}",
+        "values": {"camera": True, "battery": False, "lens": True},
+    }
+    stream = canvas.Stream(uuid4(), previous)
+    start, more = kit("battery", "camera", "lens", "cloth").split('<Check label="Lens"')
+    assert not [item async for item in stream.feed("```bok\n" + start)]
+    stream.last_at = 0
+    events = [item async for item in stream.feed('<Check label="Lens"' + more)]
+    assert events and not events[0]["canvas"]["complete"]
+    events.extend([item async for item in stream.feed("</Col>}\n```")])
+    assert events[-1]["canvas"]["complete"]
+    assert {e["canvas"]["id"] for e in events} == {previous["id"]}
+
+
+@pytest.mark.parametrize("change", ["different", "fresh-keys", "unchanged", "no-edits"])
+async def test_similar_checkboxes_do_not_imply_a_shared_task(change):
+    previous = {
+        "id": str(uuid4()),
+        "source": kit("camera", "battery") + "</Col>}",
+        "values": {"camera": True},
+    }
+    next_body = kit("camera", "battery", "lens")
+    if change == "different":
+        next_body = next_body.replace('label="Camera"', 'label="Rent camera"')
+    elif change == "fresh-keys":
+        next_body = next_body.replace('"camera"', '"otherCamera"')
+    elif change == "unchanged":
+        next_body = kit("camera", "battery")
+    else:
+        previous["values"] = {}
+    turn = uuid4()
+    stream = canvas.Stream(turn, previous)
+    result = [e async for e in stream.feed("```bok\n" + next_body + "</Col>}\n```")]
+    assert result[-1]["canvas"]["id"] == str(turn)

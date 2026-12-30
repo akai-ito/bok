@@ -19,6 +19,60 @@ import WebKit
     let continuous: Bool
   }
 
+  // Send only a few rendered results, never the whole tree. A reserved key
+  // outside the hook alphabet keeps this out of persisted or executable state.
+  func followUp(_ saved: String, script: String) -> String {
+    guard let tree, code == script, values == saved, !busy, problem == nil else { return saved }
+    var results: [String] = []
+    func collect(_ node: Element) {
+      guard results.count < 6 else { return }
+      let text: String
+      switch node.tag {
+      case "Metric": text = [node.text, node.formattedAmount].joined(separator: " ")
+      case "Value": text = node.text
+      default:
+        for child in node.children { collect(child) }
+        return
+      }
+      if !text.isEmpty && text.utf8.count <= 160 { results.append(text) }
+    }
+    collect(tree)
+    guard !results.isEmpty,
+      var object = try? JSONSerialization.jsonObject(with: Data(saved.utf8)) as? [String: Any],
+      object.count < 240
+    else { return saved }
+    object["$display"] = results
+    guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+      data.count <= 15000
+    else { return saved }
+    return String(decoding: data, as: UTF8.self)
+  }
+
+  private var suspended = false
+
+  func present(_ script: String, state: @autoclosure () -> String) {
+    if code == script, nextCode == nil, tree != nil || page != nil { return }
+    if page != nil {
+      revise(script)
+    } else {
+      load(script, state: state())
+    }
+  }
+
+  // Finish any pending tap before releasing the isolated runtime. Keep the
+  // native tree and its state so scrolling back never shows a short placeholder.
+  func setVisible(_ visible: Bool) {
+    suspended = !visible
+    releaseIfIdle()
+  }
+
+  private func releaseIfIdle() {
+    guard suspended, !busy, queue.isEmpty, nextCode == nil, tree != nil, page?.isLoading == false
+    else { return }
+    page?.navigationDelegate = nil
+    page = nil
+  }
+
   func revise(_ script: String) {
     guard page != nil, problem == nil else {
       load(script, state: values)
@@ -38,6 +92,10 @@ import WebKit
     problem = nil
     values = state
     code = script
+    startPage()
+  }
+
+  private func startPage() {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
     config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -62,7 +120,9 @@ import WebKit
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    if webView === page { send(-1, false) }
+    if webView === page {
+      if queue.isEmpty { send(-1, false) } else { flush() }
+    }
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -79,10 +139,11 @@ import WebKit
   }
 
   func send(_ id: Int, _ value: Any, continuous: Bool = false) {
+    if id >= 0 { suspended = false }  // An interaction confirms that the view is on screen.
     if continuous && queue.last?.id == id { queue.removeLast() }
     guard queue.count < 40 else { return }
     queue.append(Interaction(id: id, value: value, continuous: continuous))
-    flush()
+    if page == nil, !code.isEmpty { startPage() } else { flush() }
   }
 
   private func flush() {
@@ -113,6 +174,7 @@ import WebKit
       self.busy = false
       if event.id >= 0 { self.onEdit?(reply.state) }
       self.flush()
+      self.releaseIfIdle()
     }
   }
 

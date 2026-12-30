@@ -1,13 +1,17 @@
 import Charts
 import SwiftUI
 
-extension AnswerElement {
-  var display: String {
+extension AnswerProgram.Element {
+  var formattedAmount: String {
     let number =
-      node.readout ?? (node.value ?? 0).formatted(.number.precision(.fractionLength(0...3)))
-    guard let unit = node.unit, !unit.isEmpty else { return number }
+      readout ?? (value ?? 0).formatted(.number.precision(.fractionLength(0...3)))
+    guard let unit, !unit.isEmpty else { return number }
     return number + (unit.first?.isLetter == true ? " " : "") + unit
   }
+}
+
+extension AnswerElement {
+  var display: String { node.formattedAmount }
   private var ratio: Double {
     let base = node.min ?? 0
     return min(1, max(0, ((node.value ?? 0) - base) / max(0.000001, (node.max ?? 100) - base)))
