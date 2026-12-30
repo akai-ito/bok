@@ -86,7 +86,8 @@ def open_pdf(data):
 
 
 def inspect(home, path, page=1):
-    return inspect_bytes(path, tools_files.load(home, path, 50 * 1024**2), page)
+    data = tools_files.load(home, path, tools_files.CHAT_FILE_MIB * 1024**2)
+    return inspect_bytes(path, data, page)
 
 
 def inspect_bytes(path, data, page=1):

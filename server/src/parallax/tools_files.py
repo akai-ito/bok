@@ -9,6 +9,8 @@ from pathlib import Path
 
 from .mailbox import MailError
 
+CHAT_FILE_MIB = 100
+
 
 def workspace(home):
     root = home / "workspace"

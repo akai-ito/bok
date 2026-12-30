@@ -13,10 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import agent, tools_files
 
-MAX_MIB = 18
+MAX_COUNT = 24
+MAX_MIB = tools_files.CHAT_FILE_MIB
 MAX_BYTES = MAX_MIB * 1024**2
 # Several encoders escape each slash in standard base64. Allow that plus JSON overhead.
-REQUEST_LIMIT = 2 * (MAX_BYTES // 3 * 4 + 24) + 2_000_000
+REQUEST_LIMIT = 2 * (MAX_BYTES // 3 + MAX_COUNT) * 4 + 2_000_000
 IMAGES = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG"}
 TEXT = {".txt", ".md", ".csv", ".json"}
 

@@ -1,8 +1,8 @@
 import Foundation
 
 public struct DraftFile: Identifiable, Codable, Sendable, Equatable {
-  public static let maxCount = 6
-  public static let maxMiB = 18
+  public static let maxCount = 24
+  public static let maxMiB = 100
   public static let maxBytes = maxMiB * 1024 * 1024
   public let id: UUID
   public fileprivate(set) var name: String

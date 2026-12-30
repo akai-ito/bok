@@ -37,7 +37,7 @@ from . import memory as notebook
 from .engine import ModelError, available_models, citations
 from .steering import FollowUp, Inactive, Steering
 from .store import Store, stamp
-from .uploads import Upload
+from .uploads import MAX_COUNT, Upload
 
 
 class Previous(BaseModel):
@@ -59,7 +59,7 @@ class Chat(BaseModel):
     temporary_view: canvas.Temporary | None = None
     previous: list[Previous] = Field(default_factory=list, max_length=6)
     attach: list[str] = Field(default_factory=list, max_length=6)
-    uploads: list[Upload] = Field(default_factory=list, max_length=6)
+    uploads: list[Upload] = Field(default_factory=list, max_length=MAX_COUNT)
     draft_for: str | None = None
 
 
@@ -674,7 +674,7 @@ def make_app(home, key, *, runner=routing.run):
         try:
             chat = Chat.model_validate_json(body)
         except ValidationError:
-            raise HTTPException(422, "Check the question and up to six uploads.") from None
+            raise HTTPException(422, f"Check the question and up to {MAX_COUNT} uploads.") from None
         if not chat.uploads and len(body) > 2_000_000:
             raise HTTPException(413)
         del body

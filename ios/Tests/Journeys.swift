@@ -73,6 +73,16 @@ import XCTest
     XCTAssertTrue(app.keyboards.firstMatch.exists)
   }
 
+  func testChatUploadLimits() {
+    let app = XCUIApplication()
+    app.launch()
+    let attach = app.buttons["Attach"].firstMatch
+    XCTAssertTrue(attach.waitForExistence(timeout: 8))
+    attach.tap()
+    XCTAssertTrue(app.staticTexts["Up to 24 files · 100 MiB total"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["Files"].firstMatch.exists)
+  }
+
   func testQuietHome() {
     let app = XCUIApplication()
     app.launch()

@@ -176,7 +176,7 @@ def test_markers_exclude_documents_and_disambiguate_a_reformatted_answer(tmp_pat
         [upload("bad.pdf", b"%PDF-invalid")],
         [upload("bad.txt", b"\xff")],
         [upload("other.bin", b"data")],
-        [upload("test.txt", b"x")] * 7,
+        [upload("test.txt", b"x")] * uploads.MAX_COUNT,
     ],
 )
 def test_invalid_uploads_do_not_echo_data_or_leave_files(tmp_path, invalid):
@@ -194,14 +194,19 @@ def test_invalid_uploads_do_not_echo_data_or_leave_files(tmp_path, invalid):
 
 
 def test_decoded_byte_limit_is_combined(tmp_path):
-    assert uploads.MAX_BYTES == 18 * 1024**2
+    assert uploads.MAX_COUNT == 24
+    assert uploads.MAX_BYTES == 100 * 1024**2
 
     async def model(*args, **kwargs):
         yield {"type": "delta", "text": "Done"}
 
     with client(tmp_path, model) as c:
-        files = [upload("large.txt", b"x" * (uploads.MAX_BYTES - 1)), upload("second.txt", b"x")]
-        assert ask(c, files, temporary=True)[-1]["type"] == "done"
+        files = [upload("large.txt", b"x" * (uploads.MAX_BYTES - 23))]
+        files.extend(upload(f"{i}.txt", b"x") for i in range(23))
+        result = ask(c, files)[-1]
+        assert result["type"] == "done" and len(result["uploads"]) == 24
+        info, _ = agent.inspect(tmp_path, result["uploads"][0]["path"], page=3000)
+        assert info["text"] == "x" * 18000
         files[-1] = upload("second.txt", b"xx")
         assert c.post("/v1/chat", json={"question": "Review", "uploads": files}).status_code == 413
 

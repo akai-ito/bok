@@ -186,7 +186,7 @@ struct Exchange: CallTurn {
   func removeFile(_ file: DraftFile) { editor.removeFile(file.id) }
   func addFiles(_ files: [DraftFile]) {
     guard editor.addFiles(files) else {
-      warning = "Choose up to six nonempty files, \(DraftFile.maxMiB) MB in total."
+      warning = "Choose up to \(DraftFile.maxCount) nonempty files, \(DraftFile.maxMiB) MiB in total."
       return
     }
     sheet = nil

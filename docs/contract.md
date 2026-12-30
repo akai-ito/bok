@@ -157,7 +157,7 @@ reaches the selected model and aggregate usage still counts.
 
 ### Files and interactive answers
 
-Send up to six `uploads` totalling 18 MiB decoded. Each has a plain `name` (≤240 UTF-8 bytes)
+Send up to 24 `uploads` totalling 100 MiB decoded. Each has a plain `name` (≤240 UTF-8 bytes)
 and padded base64 `data`. Use JPEG or PNG up to 50 megapixels, PDF or UTF-8 TXT, MD, CSV or JSON.
 Invalid uploads return 422, oversized data 413. Regular replies include `uploads` and assistant
 `files` with ID, name, byte count and workspace path. Deleting the thread removes its uploads.

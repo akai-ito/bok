@@ -165,7 +165,9 @@ struct Connection: Codable, Sendable, Equatable {
       throw Failure(
         "This session was already saved with different details. Check Health before trying again.")
     case 409: throw Failure("The request conflicts with an existing or unfinished change.")
-    case 413: throw Failure("Choose smaller files. The limit is \(DraftFile.maxMiB) MB per message.")
+    case 413 where r.url?.lastPathComponent == "reply":
+      throw Failure("Choose up to 10 MiB of files. The full reply must fit in 30 MiB.")
+    case 413: throw Failure("Choose smaller files. The limit is \(DraftFile.maxMiB) MiB per message.")
     case 422: throw Failure("Check the selected files, source and length of your message.")
     case 502 where r.url?.lastPathComponent == "studio": throw Failure("Studio is unavailable.")
     case 502 where r.url?.pathComponents.contains("models") == true:
