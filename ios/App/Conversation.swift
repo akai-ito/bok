@@ -25,7 +25,7 @@ struct Conversation: View {
   @State private var questionHeight: CGFloat = 0
   private var answerStarted: Bool {
     guard let last = m.turns.last else { return false }
-    return !last.answer.isEmpty || last.surface != nil
+    return !last.answer.isEmpty || last.surface != nil || last.canvas != nil
   }
 
   private func isStreaming(_ turn: Exchange) -> Bool {
@@ -186,7 +186,7 @@ private struct ExchangeView: View {
   @Environment(\.reducedMotion) private var reduce
   @State private var replace = false
   @State private var quietWait = false
-  private var progress: Int { streaming && turn.surface == nil ? turn.answer.utf8.count : 0 }
+  private var progress: Int { streaming && turn.surface == nil && turn.canvas == nil ? turn.answer.utf8.count : 0 }
   private var uploaded: [InputDocument.Source] {
     turn.localFiles.map(InputDocument.Source.local) + turn.uploads.map(InputDocument.Source.remote)
   }
@@ -250,7 +250,7 @@ private struct ExchangeView: View {
         }
       }
       if streaming && turn.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        && turn.surface == nil,
+        && turn.surface == nil && turn.canvas == nil,
         let progress = turn.tools.last(where: { $0.label == "Progress" }),
         let note = progress.detail, !note.isEmpty
       {
@@ -261,10 +261,10 @@ private struct ExchangeView: View {
           .id(progress.ref).transition(.opacity)
       }
       if !turn.tools.isEmpty || !turn.citations.isEmpty
-        || (streaming && turn.answer.isEmpty && turn.surface == nil)
+        || (streaming && turn.answer.isEmpty && turn.surface == nil && turn.canvas == nil)
       {
         ToolProgress(
-          events: turn.tools, waiting: streaming && turn.answer.isEmpty && turn.surface == nil,
+          events: turn.tools, waiting: streaming && turn.answer.isEmpty && turn.surface == nil && turn.canvas == nil,
           streaming: streaming, citations: turn.citations)
       }
       if !turn.answer.isEmpty {
@@ -279,6 +279,14 @@ private struct ExchangeView: View {
       }
       if quietWait && progress > 0 && turn.tools.isEmpty {
         WorkingLabel().transition(.opacity)
+      }
+      if let view = turn.canvas {
+        if m.turns.last(where: { $0.canvas?.id == view.id })?.id == turn.id {
+          LiveAnswerView(answer: view, thread: m.temporary ? nil : m.thread).id(view.id)
+        } else {
+          Label("Updated below", systemImage: "arrow.down")
+            .font(TypeStyle.caption).foregroundStyle(Ink.secondary)
+        }
       }
       if let surface = turn.surface {
         NativeAnswer(message: surface, turnID: turn.id, streaming: streaming)
@@ -317,7 +325,7 @@ private struct ExchangeView: View {
       if let id = turn.draft {
         Button("Review draft") { Task { await m.review(id) } }.buttonStyle(.glass)
       }
-      if !streaming && (!turn.answer.isEmpty || turn.surface != nil) {
+      if !streaming && (!turn.answer.isEmpty || turn.surface != nil || turn.canvas != nil) {
         ReplyActions(turn: turn, copy: copy).padding(.top, -9)
           .transition(.opacity)
       }

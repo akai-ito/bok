@@ -153,6 +153,12 @@ struct AnswerLab: View {
         }
         ToolbarItem(placement: .primaryAction) { options }
       }
+      .sensoryFeedback(Feedback.selection, trigger: selected)
+      .sensoryFeedback(Feedback.selection, trigger: model)
+      .sensoryFeedback(trigger: example?.title) { old, new in
+        old != nil && new != nil ? Feedback.selection : nil
+      }
+      .sensoryFeedback(Feedback.layer, trigger: details)
       .onAppear {
         if prompt.isEmpty, let first = LabExample.all.first { replay(first) }
       }

@@ -12,15 +12,24 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import agent, engine, routing, setup
+from . import agent, canvas, engine, routing, setup
 
 
 class Offer(BaseModel):
     model_config = ConfigDict(extra="forbid")
     call: UUID = Field(default_factory=uuid4)
+    native_answers: bool = False
+    edits: canvas.Edits | None = None
     sdp: str = Field(pattern=r"^v=0\r?\n", max_length=65536)
     thread: UUID | None = None
     model: str | None = Field(None, min_length=1, max_length=128)
+
+
+class CallValues(BaseModel):
+    call: UUID
+    thread: UUID
+    revision: int = Field(ge=1)
+    edits: canvas.Edits
 
 
 class CallText(BaseModel):
@@ -38,6 +47,7 @@ class Utterance:
     answer: str = ""
     source: str = "speech"
     complete: bool = False
+    canvas: dict | None = None
     tools: dict = field(default_factory=dict)
     files: list = field(default_factory=list)
 
@@ -105,6 +115,8 @@ class Transcript:
             "tools": list(item.tools.values()),
             "status": "complete" if item.complete else "interrupted",
         }
+        if item.canvas:
+            result["canvas"] = item.canvas
         if item.files:
             result["files"] = list(item.files)
         self.db.finish(item.turn, item.answer, result)
@@ -128,6 +140,76 @@ class LiveInput:
         self.send = None
         self.pending = None
         self.echo = None
+        self.typed_turn = None
+        self.handoffs = set()
+        self.view = (
+            canvas.context(db, self.log.thread, offer.edits) if offer.native_answers else None
+        )
+        self.revision = 0
+        self.updates = asyncio.Queue()
+
+    def edit(self, message):
+        if message.revision <= self.revision:
+            return
+        view = self.view
+        if not view or view["id"] != str(message.edits.id):
+            view = canvas.context(self.log.db, self.log.thread, message.edits)
+        if not view:
+            raise HTTPException(409, "This view is no longer available.")
+        self.view = {**view, "values": json.loads(message.edits.values)}
+        self.revision = message.revision
+
+    async def answer(self, owner, args):
+        request = args.get("request")
+        if not isinstance(request, str) or not 0 < len(request) <= 12000:
+            return ("Missing or invalid request.", None, False)
+        prior = self.view
+        before = owner.canvas
+        try:
+            async with asyncio.timeout(160):
+                async for view in canvas.voice_program(
+                    self.log.model, request, owner, prior, args.get("update")
+                ):
+                    if owner.question and not self.log.db.existing(owner.turn):
+                        return ("The turn is no longer available.", None, False)
+                    owner.canvas = view
+                    edits = (
+                        self.view["values"] if self.view and self.view["id"] == view["id"] else {}
+                    )
+                    self.view = {
+                        "id": view["id"],
+                        "values": edits,
+                        "source": view["source"] or (prior or {}).get("source", ""),
+                    }
+                    if snapshot := self.log.snapshot(owner):
+                        self.updates.put_nowait(snapshot)
+            return ("Interactive answer on screen.", None, True)
+        except (engine.ModelError, TimeoutError, OSError):
+            self.view = prior
+            owner.canvas = before
+            return ("Drawing failed. Tell the user the view could not be completed.", None, False)
+
+    async def merged(self, source):
+        # A single consumer serializes transcript and visual snapshots. Emit
+        # intermediate drawings even when the voice provider is waiting for a tool.
+        reader = asyncio.create_task(anext(source, None))
+        update = asyncio.create_task(self.updates.get())
+        try:
+            while True:
+                done, _ = await asyncio.wait([reader, update], return_when=asyncio.FIRST_COMPLETED)
+                if update in done:
+                    yield update.result()
+                    update = asyncio.create_task(self.updates.get())
+                if reader in done:
+                    item = reader.result()
+                    if item is None:
+                        break
+                    yield item
+                    reader = asyncio.create_task(anext(source, None))
+        finally:
+            reader.cancel()
+            update.cancel()
+            await asyncio.gather(reader, update, return_exceptions=True)
 
     def close(self):
         self.send = None
@@ -185,8 +267,40 @@ class LiveInput:
         snapshot = self.log.spoken("user", message.text, typed_turn=message.turn)
         self.pending = None
         self.echo = message.text
+        self.typed_turn = self.log.turn
         accepted.set_result(True)
         return dict(snapshot, role="user")
+
+    async def handoff(self, item):
+        # V3 delegates speech automatically. Before the first spoken input it
+        # can instead request a handoff with two empty transcript fields. In
+        # that case there is no backing turn, even though the user typed one.
+        if not isinstance(item, dict) or item.get("type") != "handoff_request":
+            return
+        ref = item.get("handoff_id")
+        if not isinstance(ref, str) or not ref or ref in self.handoffs:
+            return
+        self.handoffs.add(ref)
+        typed, self.typed_turn = self.typed_turn, None
+        current = self.log.current
+        if (
+            typed != current.turn
+            or current.source != "liveText"
+            or current.tools
+            or item.get("input_transcript") != ""
+            or item.get("active_transcript") != []
+        ):
+            return
+        await self.send(
+            {
+                "id": "typed-handoff-" + typed,
+                "method": "turn/start",
+                "params": {
+                    "threadId": self.tid,
+                    "input": [{"type": "text", "text": current.question, "text_elements": []}],
+                },
+            }
+        )
 
     def is_echo(self, text):
         # Some transports echo the inserted user text without speech deltas.
@@ -232,7 +346,12 @@ async def conversation(offer, home, db, call, finishing):
             actor = copy(assistant)
             actor.turn, actor.files = owner.turn, []
             p = event["params"]
-            result = await asyncio.to_thread(actor.call, p["tool"], p["arguments"])
+            if offer.native_answers and p["tool"] == "show_answer":
+                result = await call.answer(owner, p["arguments"])
+            elif offer.native_answers and p["tool"] == "read_answer":
+                result = (json.dumps(call.view or {"view": None}), None, True)
+            else:
+                result = await asyncio.to_thread(actor.call, p["tool"], p["arguments"])
             if owner.question and not db.existing(owner.turn):
                 return result, None
             return result, log.activity(tool_step(event, result), actor.files)
@@ -240,6 +359,8 @@ async def conversation(offer, home, db, call, finishing):
         async def run():
             # Cancelling the audio stream cannot cancel an already-running provider.
             # Record its result on the original turn, without queuing any new calls.
+            if event["params"]["tool"] in ("show_answer", "read_answer"):
+                return await invoke()
             task = asyncio.create_task(invoke())
             finishing.add(task)
             task.add_done_callback(finishing.discard)
@@ -265,6 +386,9 @@ async def conversation(offer, home, db, call, finishing):
         )
         options["config"]["web_search"] = "live"
         options["modelProvider"] = "openai"
+        if offer.native_answers and assistant:
+            options["dynamicTools"].extend(canvas.TOOLS)
+            options["developerInstructions"] += canvas.VOICE
         thread = await rpc(3, "thread/start", options)
         if thread["modelProvider"] != "openai" or thread["model"] != model:
             raise engine.ModelError("The selected Codex model is unavailable.")
@@ -298,6 +422,12 @@ async def conversation(offer, home, db, call, finishing):
             ],
             "transport": {"type": "webrtc", "sdp": offer.sdp},
         }
+        if offer.native_answers and assistant:
+            params["initialItems"][0]["text"] += canvas.VOICE
+            if call.view:
+                params["initialItems"][0]["text"] += (
+                    " An interactive view is already on screen. Read it before discussing it."
+                )
         if offer.thread:
             params["initialItems"].extend(recent_items(db, log.thread))
         await send({"id": 4, "method": "thread/realtime/start", "params": params})
@@ -312,12 +442,18 @@ async def conversation(offer, home, db, call, finishing):
                         continue
                     if accepted := call.acknowledge(event):
                         yield accepted
+                    elif method == "thread/realtime/itemAdded":
+                        await call.handoff(p.get("item"))
+                    elif method == "turn/started":
+                        call.typed_turn = None
                     elif method == "thread/realtime/sdp":
                         call.tid, call.send = tid, send
                         yield {"type": "answer", "sdp": p["sdp"]}
                     elif method == "thread/realtime/transcript/delta":
                         part = {"type": "partial", "role": p["role"], "text": p["delta"]}
                         call.echo = None
+                        if p["role"] == "user":
+                            call.typed_turn = None
                         if p["role"] == "assistant":
                             log.partial += p["delta"]
                             if log.current.question:
@@ -373,6 +509,14 @@ def install(app, home, db, active):
     calls = {}
     finishing = set()
 
+    @app.post("/v1/voice/live/values")
+    async def edit(message: CallValues):
+        call = calls.get(message.call)
+        if not call or call.log.thread != str(message.thread):
+            raise HTTPException(409, "The call is no longer available.")
+        call.edit(message)
+        return {"ok": True}
+
     @app.post("/v1/voice/live/text")
     async def text(message: CallText):
         call = calls.get(message.call)
@@ -392,7 +536,10 @@ def install(app, home, db, active):
 
         async def stream():
             try:
-                async with aclosing(conversation(offer, home, db, call, finishing)) as incoming:
+                async with (
+                    aclosing(conversation(offer, home, db, call, finishing)) as source,
+                    aclosing(call.merged(source)) as incoming,
+                ):
                     async for event in incoming:
                         yield json.dumps(event) + "\n"
             except (engine.ModelError, OSError, TimeoutError) as exc:

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from . import (
     agent,
+    canvas,
     conversations,
     dictation,
     discoveries,
@@ -49,6 +50,9 @@ class Chat(BaseModel):
     effort: str | None = Field(None, min_length=1, max_length=32)
     temporary: bool = False
     dictated: bool = False
+    native_answers: bool = False
+    edits: canvas.Edits | None = None
+    temporary_view: canvas.Temporary | None = None
     previous: list[Previous] = Field(default_factory=list, max_length=6)
     attach: list[str] = Field(default_factory=list, max_length=6)
     draft_for: str | None = None
@@ -459,9 +463,14 @@ def make_app(home, key, *, runner=routing.run):
         if chat.mode in ("studio", "auto") and (chat.model or chat.effort):
             raise HTTPException(422, "Choose Codex to specify a model.")
         turn = str(chat.turn)
-        binding = hashlib.sha256(
-            chat.model_dump_json(exclude={"turn", "thread"}).encode()
-        ).hexdigest()
+        exclude = {"turn", "thread"}
+        if not chat.native_answers:
+            exclude.add("native_answers")
+        if chat.temporary_view is None:
+            exclude.add("temporary_view")
+        if chat.edits is None:
+            exclude.add("edits")
+        binding = hashlib.sha256(chat.model_dump_json(exclude=exclude).encode()).hexdigest()
         old = None if chat.temporary else db.existing(turn)
         if old:
             if (
@@ -563,7 +572,18 @@ def make_app(home, key, *, runner=routing.run):
         if assistant and chat.draft_for and "mode" not in chat.model_fields_set and not chat.model:
             chat.mode = settings["mail_model"]
         selected = chat.model or routing.defaults(db)["mail" if chat.draft_for else "chat"]
-        checklist = not chat.draft_for and checklist_request(task)
+        native = chat.native_answers and not chat.draft_for
+        prior_view = None
+        if chat.temporary and chat.temporary_view and native:
+            item_view = chat.temporary_view
+            prior_view = {
+                "id": str(item_view.id),
+                "source": item_view.source,
+                "values": json.loads(item_view.values),
+            }
+        if chat.native_answers and not chat.temporary and not chat.draft_for:
+            prior_view = canvas.context(db, thread, chat.edits)
+        checklist = not native and not chat.draft_for and checklist_request(task)
         payload = {"prior": previous, "sources": docs}
         if not chat.temporary:
             memory = personal.notes(db)
@@ -573,9 +593,11 @@ def make_app(home, key, *, runner=routing.run):
                 payload["owner_profile"] = memory.profile
         if chat.draft_for and item["meta"].get("provider"):
             payload["mail_thread"] = await asyncio.to_thread(mail_routes.draft_context, home, item)
+        if prior_view:
+            payload["current_view"] = prior_view
         payload["request"] = task
         prompt = (
-            (LIST_RULES if checklist else RULES)
+            (canvas.RULES if native else LIST_RULES if checklist else RULES)
             + (dictation.SPEECH_CONTEXT if chat.dictated else "")
             + "\n"
             + json.dumps(payload, ensure_ascii=False)
@@ -595,7 +617,7 @@ def make_app(home, key, *, runner=routing.run):
             try:
                 yield {"type": "start", "thread": thread, "turn": turn}
                 async with slots, asyncio.timeout(1200):
-                    async for event in runner(
+                    stream = runner(
                         chat.mode,
                         task,
                         prompt,
@@ -603,8 +625,15 @@ def make_app(home, key, *, runner=routing.run):
                         effort=chat.effort,
                         search=not chat.draft_for,
                         **({"assistant": assistant} if assistant else {}),
-                    ):
+                    )
+                    if native:
+                        stream = canvas.events(stream, turn, prior_view)
+                    async for event in stream:
                         kind = event["type"]
+                        if kind == "canvas":
+                            if first is None:
+                                first = time.monotonic() - start
+                            result["canvas"] = event["canvas"]
                         if (
                             kind == "tool"
                             and event.get("ref") == "route"
@@ -652,7 +681,7 @@ def make_app(home, key, *, runner=routing.run):
                         yield event
                 if chat.draft_for and not out.text.strip():
                     raise ModelError("No draft text received. Nothing was saved.")
-                if not out.text.strip() and not result.get("panel"):
+                if not out.text.strip() and not result.get("panel") and not result.get("canvas"):
                     raise ModelError("Empty response.")
                 if assistant and assistant.files:
                     result["files"] = assistant.files

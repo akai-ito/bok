@@ -91,12 +91,18 @@ final class LocalAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCent
   @AppStorage("pendingUpdates") private var pendingUpdates = false
   @State private var model = Session()
   @State private var bootstrapped = false
+  #if DEBUG
+    @State private var showStudies = ProcessInfo.processInfo.arguments.contains("-answer-studies")
+  #endif
   @Environment(\.scenePhase) private var phase
   var body: some Scene {
     WindowGroup {
       Group {
         if bootstrapped {
           BokLaunch { home }
+            #if DEBUG
+              .sheet(isPresented: $showStudies) { AnswerStudies() }
+            #endif
         } else {
           Ink.canvas.ignoresSafeArea()
         }

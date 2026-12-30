@@ -27,27 +27,26 @@ Use sensible bounds and make the result of each change visible immediately.
 If a prior answer and current values are given, update that answer using the user's actual choices.
 Return one complete program. No commentary, fences or imports."""
 
-JSX = """Write JavaScript with JSX, one function Answer() returning a single native <Col>.
-Use function Answer() { const [value, setValue] = useState(3); return <Col>...</Col> }
-Hooks run in stable order. Use plain JavaScript, arrays, Math, arrow functions and .map.
-Setters accept a new value or a function. Only useState is available. No React object, DOM,
-network, storage, timers, dynamic code, effects, styles or HTML. No export. No other dependencies.
-Native components (capitalisation matters):
-<Col>...</Col> vertical group. <Row>...</Row> horizontal group. <Card>...</Card> subtle surface.
-<Title>...</Title> <Text>...</Text> <Caption>...</Caption> <Value>...</Value> prominent number.
-Use plain strings or numbers for text. Optional tone="muted"|"accent"|"warning" on text.
-<Divider/> <Spacer/>
-<Slider label="Quantity" min={0} max={10} step={1} value={value} onChange={setValue} unit=" kg"/>
-<Check label="Packed" checked={flag} onChange={setFlag}/>
-<Choice label="Size" options={["S","M","L"]} value={size} onChange={setSize}/> uses strings.
-<Input label="Name" value={name} onChange={setName}/> edits a string.
-<Button onClick={() => setValue(0)}>Reset</Button>
-<Bar label="First" value={value} max={10} unit=" s" tone="accent"/> horizontal amount, max positive.
-For drawings use <Drawing label="..." width={300} height={160}> containing only
-<Rect x={0} y={0} width={40} height={10}/>, <Circle cx={40} cy={20} r={8}/>,
-<Line x1={0} y1={0} x2={50} y2={50}/>, <Label x={50} y={40}>text</Label>.
-Coordinates scale to fit phone width. Drawing marks and bars accept tone="accent"|"gold"|"rose"|"blue"|"muted".
-onChange receives the value itself. Wire every input to derived content. Keep below 2500 output tokens."""
+
+def component_rules():
+    groups = json.loads((LAB / "components.json").read_text())
+    return "\n".join(group + " — " + ", ".join(tags) for group, tags in groups.items())
+
+
+JSX = """Write function Answer() { const [n,setN]=useState(2,"count"); return <Col>
+<Slider label="Count" value={n} onChange={setN} min={1} max={8} step={1}/>
+<Value>{n*5} g</Value>
+</Col> }
+Use JavaScript with JSX. One root Col. Native tags with their JSX property names below.
+Send complete sibling controls early, one per line. Compute values, never just illustrate controls.
+Use stable, unique useState(initial,"name") keys for separate inputs. Same keys on revision.
+Callbacks take the value directly. Check and Toggle use boolean checked. Options are strings.
+DateInput YYYY-MM-DD, TimeInput HH:mm, Rating 1-5. Tables use 2D rows. Charts use number arrays
+and optional labels. Points are [x,y] pairs. Drawing contains marks, labels use child text,
+angles in degrees. SF Symbols. MapPin only for verified public coordinates. Strings/numbers for text.
+Optional tone: muted, accent, warning, gold, rose, blue. Use defaults. No HTML, CSS, imports, async,
+external actions, network, storage, timers, dynamic code, effects, React object or DOM.
+""" + component_rules()
 
 
 class Question(BaseModel):
@@ -101,7 +100,7 @@ async def generate(q, model):
     return "".join(pieces)
 
 
-async def compile_answer(kind, raw):
+async def compile_answer(kind, raw, *, canvas=False, preview=False):
     code = raw.strip()
     if match := re.fullmatch(r"```[\w-]*\n(.*?)\n?```", code, re.DOTALL):
         code = match[1].strip()
@@ -120,6 +119,7 @@ async def compile_answer(kind, raw):
     process = await asyncio.create_subprocess_exec(
         "node",
         str(LAB / "compile.mjs"),
+        *(["--preview"] if preview else ["--canvas"] if canvas else []),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,

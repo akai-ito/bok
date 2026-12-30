@@ -70,6 +70,7 @@ struct Exchange: CallTurn {
   var updateDate: String?
   var answer = ""
   var surface: AnswerMessage?
+  var canvas: LiveAnswer?
   var citations: [WebLink] = []
   var format: FormatDecision?
   var files: [ReplyFile] = []
@@ -119,6 +120,7 @@ struct Exchange: CallTurn {
     case "revision":
       answer = ""
       surface = nil
+      canvas = nil
       notice = nil
       replay += 1
     case "model": model = e.label
@@ -132,9 +134,11 @@ struct Exchange: CallTurn {
     case "notice": notice = e.label
     case "usage":
       usage = Event.UsageRecord(input: e.input, output: e.output, cached: e.cached, cost: e.cost)
+    case "canvas": canvas = e.canvas
     case "panel": surface = e.panel
     case "done", "snapshot":
       steerable = false
+      if let canvas = e.canvas { self.canvas = canvas }
       if e.type == "snapshot" {
         answer = e.text ?? ""
         surface = e.panel
@@ -158,6 +162,7 @@ struct Exchange: CallTurn {
 }
 @MainActor @Observable final class Session {
   let notebookLinks = NotebookLinks()
+  let edits = AnswerEdits()
   var liveVoice: VoiceCall?
   var connection: Connection? {
     didSet { if connection != oldValue { liveVoice?.stop(source: "server changed") } }
@@ -331,6 +336,7 @@ struct Exchange: CallTurn {
     lastRefresh = .distantPast
     localEdits.removeAll()
     checks.removeAll()
+    edits.reset()
     editing = nil
     libraryItem = nil
     latestUpdate = nil
@@ -457,6 +463,7 @@ struct Exchange: CallTurn {
   }
   func clear() {
     if temporary {
+      edits.clearTemporary()
       stop()
       discardLocalState(turns)
     } else if let thread, !turns.isEmpty || liveVoice?.thread == thread || callSubmissions.contains(thread) {
@@ -571,6 +578,7 @@ struct Exchange: CallTurn {
       order.removeAll { $0 == id }
       reading[id] = nil
       discardLocalState(history)
+      edits.forget(id)
     }
     await refresh()
   }
@@ -619,7 +627,7 @@ struct Exchange: CallTurn {
       }
       let visible = previous.enumerated().compactMap { index, value -> StoredTurn? in
         guard index + 1 < previous.count, value.answer.isEmpty,
-          value.result.status == "interrupted", value.result.panel == nil,
+          value.result.status == "interrupted", value.result.panel == nil, value.result.canvas == nil,
           value.result.uploads?.isEmpty != false, previous[index + 1].result.uploads?.isEmpty != false,
           value.question == previous[index + 1].question,
           value.result.attachmentTitle == previous[index + 1].result.attachmentTitle
@@ -630,7 +638,7 @@ struct Exchange: CallTurn {
         let stopped = ["pending", "interrupted"].contains($0.result.status ?? "")
         return Exchange(
           id: UUID(uuidString: $0.id) ?? UUID(), question: $0.question, answer: $0.answer,
-          panel: $0.result.panel, files: $0.result.files ?? [], model: $0.result.model, draft: $0.result.draft,
+          surface: $0.result.panel, canvas: $0.result.canvas, files: $0.result.files ?? [], model: $0.result.model, draft: $0.result.draft,
           notice: nil, elapsed: $0.result.elapsed,
           attachmentTitle: $0.result.attachmentTitle,
           uploads: $0.result.uploads ?? [],
@@ -737,6 +745,17 @@ struct Exchange: CallTurn {
     var payload: [String: Any] = [
       "turn": id.uuidString, "question": q, "temporary": temporary, "mode": mode.rawValue,
     ]
+    if draftFor == nil {
+      payload["native_answers"] = true
+      if let target, !temporary {
+        payload["edits"] = edits.payload(target, history: turns)
+      } else if temporary, let view = turns.compactMap(\.canvas).last {
+        payload["temporary_view"] = [
+          "id": view.id.uuidString.lowercased(), "source": view.source,
+          "values": edits.state(view.id, thread: nil),
+        ]
+      }
+    }
     if editor.current.dictated { payload["dictated"] = true }
     if temporary {
       payload["previous"] = turns.filter { !$0.interrupted }.suffix(6).map {

@@ -5,6 +5,7 @@ struct Specimens: View {
   var embedded = false
   @Environment(\.dismiss) private var dismiss
   @State private var page = 0
+  @State private var studies = false
   @State private var bigger = false
   @State private var reduced = false
   @State private var solid = false
@@ -32,6 +33,22 @@ struct Specimens: View {
           .accessibilityLabel("Close Design Lab")
         }
       }.padding(.horizontal, Measure.gutter)
+      if page == 0 {
+        Button {
+          studies = true
+        } label: {
+          HStack {
+            Label("Interactive answers", systemImage: "slider.horizontal.below.sun.max")
+            Spacer()
+            Text(String(BokComponents.allowed.count)).foregroundStyle(Ink.secondary)
+            Image(systemName: "chevron.right").font(.footnote)
+          }.font(TypeStyle.label).frame(minHeight: Measure.hit).contentShape(Rectangle())
+        }.padding(.horizontal, Measure.gutter).sheet(isPresented: $studies) {
+          AnswerStudies().dynamicTypeSize(bigger ? .accessibility2 : type)
+            .environment(\.previewReducedMotion, reduced || reduceMotion)
+            .environment(\.previewSolid, solid || reduceTransparency)
+        }
+      }
       Picker("Section", selection: $page) {
         Text("Components").tag(0)
         Text("Palette").tag(1)

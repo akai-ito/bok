@@ -16,6 +16,7 @@ struct Event: Decodable, Sendable {
   let label, ref, state, model, draft: String?
   var text: String?
   let panel: AnswerMessage?
+  let canvas: LiveAnswer?
   let tools: [Event]?
   let steers: [SteerMessage]?
   let files: [ReplyFile]?

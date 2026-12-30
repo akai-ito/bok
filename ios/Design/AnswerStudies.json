@@ -1,0 +1,135 @@
+[
+  {
+    "name": "Ridgeline",
+    "script": "function Answer(){const[leg,setLeg]=useState(3,\"leg\");const[back,setBack]=useState(false,\"back\");const alt=[210,410,365,660,890,720,1100];const pts=alt.slice(0,leg+1).map((h2,i)=>[16+i*44,152-h2/9]);const[x,y]=pts[pts.length-1];const km=leg*1.6*(back?2:1);return h(Col,null,h(Title,null,\"Up to the ridge\"),h(Caption,null,\"Lake trail \\xB7 Six stages\"),h(Drawing,{label:\"Elevation along the lake trail\",width:300,height:165},h(Polygon,{points:[[16,148],...pts,[x,148]],tone:\"muted\"}),h(Polyline,{points:alt.map((h2,i)=>[16+i*44,152-h2/9]),tone:\"muted\"}),h(Polyline,{points:pts,tone:\"accent\"}),h(Circle,{cx:x,cy:y,r:4,tone:\"gold\"}),h(Label,{x:Math.min(272,x),y:y-15},alt[leg],\" m\"),h(Line,{x1:16,y1:148,x2:280,y2:148,tone:\"muted\"})),h(Grid,{columns:2},h(Metric,{label:\"Distance\",value:km,unit:\" km\"}),h(Metric,{label:\"Walking time\",value:String(Math.round(km*15)),unit:\"min\"})),h(Slider,{label:\"Turnaround\",value:leg,min:1,max:6,step:1,onChange:setLeg}),h(Toggle,{label:\"Include the walk back\",checked:back,onChange:setBack}),h(Disclosure,{label:\"Stage heights\"},h(Table,{headers:[\"Stage\",\"Height\"],rows:alt.map((a,i)=>[i,a+\" m\"])})))}\n",
+    "tags": [
+      "Col",
+      "Title",
+      "Caption",
+      "Drawing",
+      "Polygon",
+      "Polyline",
+      "Circle",
+      "Label",
+      "Line",
+      "Grid",
+      "Metric",
+      "Slider",
+      "Toggle",
+      "Disclosure",
+      "Table"
+    ]
+  },
+  {
+    "name": "Camera bag",
+    "script": "function Answer(){const[packed,setPacked]=useState({},\"packed\");const kit=[[\"Camera\",510],[\"35 mm\",280],[\"85 mm\",470],[\"Battery\",60]];const weight=kit.reduce((sum,[name,g])=>sum+(packed[name]?g:0),0);return h(Col,null,h(Title,null,\"Camera bag\"),h(Card,null,h(Caption,null,weight>1e3?\"Over the limit\":\"Room left\"),h(Value,{tone:weight>1e3?\"warning\":\"ink\"},Math.abs(1e3-weight),\" g\"),h(Bar,{label:\"Packed\",value:weight,max:1e3,unit:\" g\"})),kit.map(([name,g])=>h(Check,{label:name+\" \\xB7 \"+g+\" g\",checked:!!packed[name],onChange:v=>setPacked({...packed,[name]:v})})),h(Button,{onClick:()=>setPacked({})},\"Unpack\"))}\n",
+    "tags": [
+      "Col",
+      "Title",
+      "Card",
+      "Caption",
+      "Value",
+      "Bar",
+      "Check",
+      "Button"
+    ]
+  },
+  {
+    "name": "Cut list",
+    "script": "function Answer(){const[cut,setCut]=useState(\"Wide\",\"cut\");const[duration,setDuration]=useState(4,\"duration\");const[rating,setRating]=useState(3,\"rating\");const[name,setName]=useState(\"Evening light\",\"name\");const[notes,setNotes]=useState(\"Hold until the last train leaves.\",\"notes\");const[lens,setLens]=useState(\"35 mm\",\"lens\");const[take,setTake]=useState(\"Take 1\",\"take\");return h(Col,null,h(Heading,null,\"Shot notes\"),h(Input,{label:\"Title\",value:name,onChange:setName}),h(Segment,{label:\"Framing\",options:[\"Wide\",\"Medium\",\"Close\"],value:cut,onChange:setCut}),h(Chips,{label:\"Lens\",options:[\"24 mm\",\"35 mm\",\"85 mm\"],value:lens,onChange:setLens}),h(Row,null,h(Choice,{label:\"Take\",options:[\"Take 1\",\"Take 2\",\"Take 3\"],value:take,onChange:setTake}),h(Spacer,null),h(Badge,{tone:\"gold\"},cut)),h(Stepper,{label:\"Duration\",min:1,max:18,value:duration,step:1,unit:\" s\",onChange:setDuration}),h(Notes,{label:\"Notes\",value:notes,onChange:setNotes}),h(Rating,{label:\"Keep this take?\",value:rating,onChange:setRating}))}\n",
+    "tags": [
+      "Col",
+      "Heading",
+      "Input",
+      "Segment",
+      "Chips",
+      "Row",
+      "Choice",
+      "Spacer",
+      "Badge",
+      "Stepper",
+      "Notes",
+      "Rating"
+    ]
+  },
+  {
+    "name": "A day out",
+    "script": "function Answer(){const[date,setDate]=useState(\"2027-01-09\",\"date\");const[time,setTime]=useState(\"10:30\",\"time\");return h(Col,null,h(Title,null,\"A morning in Paris\"),h(DateInput,{label:\"Day\",value:date,onChange:setDate}),h(TimeInput,{label:\"Start\",value:time,onChange:setTime}),h(Timeline,null,h(Moment,{label:time},h(Text,null,\"Walk through the garden\"),h(Caption,null,\"Allow half an hour\")),h(Moment,{label:\"Next\"},h(Text,null,\"Meet at the fountain\"))),h(MapPin,{label:\"Jardin du Luxembourg\",latitude:48.846,longitude:2.337}),h(Detail,{label:\"Walking\"},h(Emphasis,null,\"2.4 km\")),h(SymbolTile,{symbol:\"tram\",label:\"Return\"},h(Caption,null,\"Take the RER from Luxembourg\")))}\n",
+    "tags": [
+      "Col",
+      "Title",
+      "DateInput",
+      "TimeInput",
+      "Timeline",
+      "Moment",
+      "Text",
+      "Caption",
+      "MapPin",
+      "Detail",
+      "Emphasis",
+      "SymbolTile"
+    ]
+  },
+  {
+    "name": "Numbers",
+    "script": "function Answer(){const v=[3,6,4,7,5,9];return h(Col,null,h(Title,null,\"Six weeks of running\"),h(Delta,{label:\"Distance\",value:6,unit:\" km\",tone:\"accent\"}),h(LineChart,{label:\"Distance \\xB7 km\",values:v}),h(Grid,{columns:2},h(Ring,{label:\"Runs\",value:6,max:8}),h(Fraction,{value:6,max:8})),h(Gauge,{label:\"Goal \\xB7 km\",value:34,min:0,max:40}),h(BarChart,{label:\"Time \\xB7 min\",values:v.map(n=>n*6)}),h(AreaChart,{label:\"Climb \\xB7 m\",values:v.map(n=>n*12)}),h(Sparkline,{label:\"Pace\",values:[6.4,6,6.1,5.9,6.1,5.7]}),h(Donut,{label:\"Surface \\xB7 km\",labels:[\"Trail\",\"Road\",\"Track\"],values:[20,9,5]}),h(Scatter,{label:\"Distance and time\",points:v.map((n,i)=>[n,n*6-i])}),h(Heatmap,{label:\"Week by week\",rows:[[3,6,4],[7,5,9]]}))}\n",
+    "tags": [
+      "Col",
+      "Title",
+      "Delta",
+      "LineChart",
+      "Grid",
+      "Ring",
+      "Fraction",
+      "Gauge",
+      "BarChart",
+      "AreaChart",
+      "Sparkline",
+      "Donut",
+      "Scatter",
+      "Heatmap"
+    ]
+  },
+  {
+    "name": "Light",
+    "script": "function Answer(){const[angle,setAngle]=useState(30,\"angle\");const end=44+40/Math.tan(angle*Math.PI/180);return h(Col,null,h(Title,null,\"Light and shadow\"),h(Drawing,{label:\"A pole in sunlight\",width:300,height:146},h(Ellipse,{cx:45,cy:24,rx:16,ry:8,tone:\"gold\"}),h(Rect,{x:42,y:70,width:4,height:40}),h(Arrow,{x1:44,y1:70,x2:end,y2:110,tone:\"gold\"}),h(Line,{x1:44,y1:110,x2:end,y2:110,tone:\"accent\"}),h(Arc,{cx:end,cy:110,r:14,start:180,end:180+angle,tone:\"gold\"}),h(Curve,{x1:12,y1:119,cx:140,cy:127,x2:290,y2:119,tone:\"muted\"}),h(Dot,{x:end,y:110})),h(Slider,{label:\"Angle\",min:10,max:80,step:1,value:angle,onChange:setAngle,unit:\"\\xB0\"}),h(Metric,{label:\"Shadow of a 2 m pole\",value:(end-44)/20,unit:\" m\"}))}\n",
+    "tags": [
+      "Col",
+      "Title",
+      "Drawing",
+      "Ellipse",
+      "Rect",
+      "Arrow",
+      "Line",
+      "Arc",
+      "Curve",
+      "Dot",
+      "Slider",
+      "Metric"
+    ]
+  },
+  {
+    "name": "Field notes",
+    "script": "function Answer(){return h(Col,null,h(Heading,null,\"In the margins\"),h(Quote,null,\"By six the light had gone blue.\"),h(Section,{label:\"Colour study\"},h(Wrap,null,h(Swatch,{label:\"Sun\",tone:\"gold\"}),h(Swatch,{label:\"Sea\",tone:\"blue\"}),h(Swatch,{label:\"Rose\",tone:\"rose\"}))),h(Divider,null),h(Carousel,null,h(Card,null,h(Icon,{symbol:\"moon\"}),h(Emphasis,null,\"Blue hour\"),h(Text,null,\"Look west.\")),h(Card,null,h(Icon,{symbol:\"sunrise\"}),h(Text,null,\"Return before dawn.\"))),h(Callout,{label:\"Exposures\",tone:\"accent\"},h(Numbered,{value:1},\"Start with the sky.\"),h(Inset,null,h(Bullet,null,\"Hold the highlights.\"))),h(Code,null,\"ISO 200   f/4   1/60\"),h(Footnote,null,\"Exposure depends on the scene.\"))}\n",
+    "tags": [
+      "Col",
+      "Heading",
+      "Quote",
+      "Section",
+      "Wrap",
+      "Swatch",
+      "Divider",
+      "Carousel",
+      "Card",
+      "Icon",
+      "Emphasis",
+      "Text",
+      "Callout",
+      "Numbered",
+      "Inset",
+      "Bullet",
+      "Code",
+      "Footnote"
+    ]
+  }
+]

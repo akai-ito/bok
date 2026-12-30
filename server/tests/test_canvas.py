@@ -1,0 +1,97 @@
+import json
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from parallax import canvas, engine, live_voice
+from parallax.api import make_app
+
+HEADER = {"Authorization": "Bearer " + "k" * 44}
+START = 'function Answer() { const [camera,setCamera]=useState(false,"camera"); return (<Col>\n<Check label="Camera" checked={camera} onChange={setCamera}/>'
+END = "<Value>{camera ? 490 : 1000} g left</Value></Col>); }"
+
+
+@pytest.mark.parametrize("chunks", [1, 8, 27])
+async def test_prefix(chunks):
+    out = canvas.Stream(uuid4(), None)
+    text = "Packing\n```bok\n" + START + "\n" + END + "\n```\n"
+    events = [e for i in range(0, len(text), chunks) async for e in out.feed(text[i : i + chunks])]
+    assert "".join(e.get("text", "") for e in events).strip() == "Packing"
+    views = [e["canvas"] for e in events if "canvas" in e]
+    assert len(views) >= 2 and not views[0]["complete"] and views[-1]["complete"]
+    assert "h(Check," in views[0]["script"] and "h(Value," not in views[0]["script"]
+    assert "h(Value," in views[-1]["script"]
+
+
+def test_messages(tmp_path):
+    prompts = []
+
+    async def runner(mode, task, prompt, **kwargs):
+        prompts.append(prompt)
+        yield {"type": "delta", "text": "Camera bag\n```bok-update\n" + START}
+        yield {"type": "delta", "text": END + "\n```"}
+
+    with TestClient(make_app(tmp_path, "k" * 44, runner=runner), headers=HEADER) as client:
+        thread = str(uuid4())
+
+        def send(**kw):
+            data = {"native_answers": True, "question": "add one lens", "thread": thread, **kw}
+            r = client.post("/v1/chat", json=data)
+            assert r.status_code == 200
+            rows = [json.loads(line) for line in r.iter_lines() if line]
+            assert rows[-1]["type"] == "done", rows[-1]
+            return rows[-1]["canvas"]
+
+        view = send()
+        edits = {"id": view["id"], "values": '{"camera":true}'}
+        assert send(edits=edits)["id"] == view["id"]
+        assert '"camera": true' in prompts[-1]
+        assert send(thread=str(uuid4()), edits=edits)["id"] != view["id"]
+        assert '"camera": true' not in prompts[-1]
+        stored = client.get("/v1/threads/" + thread).json()
+        assert stored[0]["result"]["canvas"] == view and "function" not in stored[0]["answer"]
+        assert (
+            send(thread=None, temporary=True, temporary_view={**edits, "source": view["source"]})[
+                "id"
+            ]
+            == view["id"]
+        )
+
+
+async def test_call_edits(tmp_path, monkeypatch):
+    async def codex(prompt, model):
+        yield {"type": "delta", "text": START}
+        yield {"type": "delta", "text": END}
+
+    monkeypatch.setattr(engine, "codex", codex)
+    db = make_app(tmp_path, "k" * 44).state.store
+    call = live_voice.LiveInput(live_voice.Offer(sdp="v=0\r\n", native_answers=True), db)
+    call.log.spoken("user", "Make me a packing list")
+    owner = call.log.current
+    assert (await call.answer(owner, {"request": "camera", "update": False}))[2]
+    assert not call.updates.get_nowait()["turn"]["result"]["canvas"]["complete"]
+    assert call.updates.get_nowait()["turn"]["result"]["canvas"]["complete"]
+    call.log.spoken("assistant", "Here it is.")
+    edits = canvas.Edits(id=call.view["id"], values='{"camera":true}')
+    call.edit(live_voice.CallValues(call=uuid4(), thread=call.log.thread, revision=2, edits=edits))
+    call.edit(
+        live_voice.CallValues(
+            call=uuid4(),
+            thread=call.log.thread,
+            revision=1,
+            edits=canvas.Edits(id=edits.id, values="{}"),
+        )
+    )
+    assert call.view["values"] == {"camera": True}
+    call.log.spoken("user", "include a lens")
+    assert (await call.answer(call.log.current, {"request": "lens", "update": True}))[2]
+    assert call.view["id"] == owner.turn and call.view["values"] == {"camera": True}
+    assert canvas.context(db, call.log.thread, edits)["values"] == {"camera": True}
+
+
+async def test_bad_source():
+    out = canvas.Stream(uuid4(), None)
+    with pytest.raises(engine.ModelError):
+        async for _ in out.feed("```bok\nfunction Answer(){return <Col><Invented /></Col>}\n```"):
+            pass

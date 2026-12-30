@@ -270,3 +270,40 @@ def test_chat_and_call_retain_corrections_without_unfinished_answers(tmp_path):
     prior = prompts[0]["prior"]
     assert [q["question"] for q in prior] == ["Plan a run", "Actually, thirty", "Keep it easy."]
     assert [q["answer"] for q in prior] == ["Ready", "", ""]
+
+
+@pytest.mark.parametrize("case", ["empty", "speech", "active", "started", "interrupted", "unknown"])
+async def test_typed_handoff_only_for_confirmed_empty_transcript(wire, case):
+    async with asyncio.timeout(5):
+        post = wire.post()
+        request = await wire.sent.get()
+        wire.inbox.put_nowait({"id": request["id"], "result": {}})
+        assert (await post).status_code == 200
+        item = {
+            "type": "handoff_request",
+            "handoff_id": "delegation",
+            "input_transcript": "",
+            "active_transcript": [],
+        }
+        if case == "speech":
+            item["input_transcript"] = "Make it thirty."
+        elif case == "active":
+            item["active_transcript"] = [{"role": "user", "text": "Make it thirty."}]
+        elif case == "started":
+            wire.inbox.put_nowait({"method": "turn/started", "params": {"threadId": "live"}})
+        elif case == "interrupted":
+            wire.event("transcript/delta", role="user", delta="Actually")
+        elif case == "unknown":
+            del item["active_transcript"]
+        wire.event("itemAdded", item=item)
+        wire.event("itemAdded", item=item)
+        wire.event("itemAdded", item=dict(item, handoff_id="another"))
+        await wire.finish()
+        if case == "empty":
+            task = wire.sent.get_nowait()
+            assert task["method"] == "turn/start"
+            assert task["params"]["threadId"] == "live"
+            assert task["params"]["input"][0]["text"] == wire.message["text"]
+        assert wire.sent.get_nowait()["method"] == "thread/realtime/stop"
+        assert wire.sent.empty()
+        assert len(wire.db.history(wire.offer["thread"])) == 1

@@ -9,6 +9,8 @@ import WebKit
   private(set) var problem: String?
   private var page: WKWebView?
   private var code = ""
+  var onEdit: ((String) -> Void)?
+  private var nextCode: String?
   private var busy = false
   private var queue: [Interaction] = []
   private struct Interaction {
@@ -17,11 +19,24 @@ import WebKit
     let continuous: Bool
   }
 
-  func load(_ script: String) {
+  func revise(_ script: String) {
+    guard page != nil, problem == nil else {
+      load(script, state: values)
+      return
+    }
+    if script == code {
+      nextCode = nil
+      return
+    }
+    nextCode = script
+    flush()
+  }
+
+  func load(_ script: String, state: String = "[]") {
     stop()
     tree = nil
     problem = nil
-    values = "[]"
+    values = state
     code = script
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
@@ -42,6 +57,7 @@ import WebKit
     page = nil
     code = ""
     busy = false
+    nextCode = nil
     queue.removeAll()
   }
 
@@ -70,7 +86,13 @@ import WebKit
   }
 
   private func flush() {
-    guard let view = page, !busy, !queue.isEmpty else { return }
+    guard let view = page, !view.isLoading, !busy else { return }
+    if queue.isEmpty, let nextCode {
+      code = nextCode
+      self.nextCode = nil
+      queue.append(Interaction(id: -1, value: false, continuous: false))
+    }
+    guard !queue.isEmpty else { return }
     busy = true
     let event = queue.removeFirst()
     view.callAsyncJavaScript(
@@ -89,6 +111,7 @@ import WebKit
       self.tree = reply.tree
       self.values = reply.state
       self.busy = false
+      if event.id >= 0 { self.onEdit?(reply.state) }
       self.flush()
     }
   }
@@ -114,26 +137,36 @@ import WebKit
 
   static let worker = #"""
     onmessage = ({data:{source, slot, input, prior}}) => {
-      const names = "Col Row Card Title Text Caption Value Divider Spacer Slider Check Choice Input Button Bar Drawing Rect Circle Line Label".split(" ");
+      const names = "\#(BokComponents.names)".split(" ");
       const state = JSON.parse(prior);
       let hooks = 0, actions = [], count = 0;
-      const useState = initial => {
+      const useState = (initial, key) => {
         const i = hooks++;
-        if (i >= state.length) state[i] = typeof initial === "function" ? initial() : initial;
-        return [state[i], next => {state[i] = typeof next === "function" ? next(state[i]) : next}];
+        const named = !Array.isArray(state);
+        const k = named ? (key ?? "slot"+i) : i;
+        if(named && (typeof k!=="string" || !/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(k) || k==="constructor")) throw Error("State key");
+        const value = Object.hasOwn(state,k) ? state[k] : typeof initial === "function" ? initial() : initial;
+        if(!named) state[k] = value;
+        return [value, next => {state[k] = typeof next === "function" ? next(value) : next}];
       };
       function h(tag, props, ...children) {
         if (typeof tag === "function") return tag({...props, children});
         if (!names.includes(tag) || ++count > 240) throw Error("Unknown or too large");
         const p = props || {}, parts = children.flat(5).filter(c=>c != null && typeof c!=="boolean");
         const handler = p.onChange || p.onClick;
-        if (["Slider","Check","Choice","Input","Button"].includes(tag) && typeof handler!=="function") throw Error("Disconnected");
+        if (["Slider","Check","Choice","Input","Button","Toggle","Segment","Chips","Stepper","Notes","DateInput","TimeInput","Rating"].includes(tag) && typeof handler!=="function") throw Error("Disconnected");
         const node = {tag, id:count, text:parts.filter(c=>typeof c!=="object").join("") || String(p.label ?? ""),
           children:parts.filter(c=>typeof c==="object"), tone:p.tone, unit:p.unit};
         if (handler) node.action=actions.push(handler)-1;
-        if (tag==="Check") node.checked=!!p.checked;
-        if (tag==="Choice" || tag==="Input") node.selection=String(p.value??"");
-        if (tag==="Choice") node.options=p.options.map(String);
+        if (tag==="Metric" && typeof p.value==="string") node.readout=p.value;
+        if (tag==="Check" || tag==="Toggle") node.checked=!!p.checked;
+        if (["Choice","Input","Notes","Segment","Chips","DateInput","TimeInput"].includes(tag)) node.selection=String(p.value??"");
+        if (["Choice","Segment","Chips"].includes(tag)) node.options=p.options.map(String);
+        for(const key of ["symbol","columns","rx","ry","start","end","latitude","longitude","points","values"]) {
+          if (p[key] != null) node[key] = p[key];
+        }
+        for(const key of ["labels","headers"]) if(p[key]) node[key]=p[key].map(String);
+        if(p.rows) node.rows=p.rows.map(row=>row.map(String));
         for (const key of ["min","max","step","value","x","y","x1","x2","y1","y2","width","height","cx","cy","r"]) {
           if (Number.isFinite(p[key])) node[key]=p[key];
         }
@@ -157,26 +190,48 @@ import WebKit
     let id: Int
     let children: [Element]
     let action: Int?
-    let tone, unit, selection: String?
+    let tone, unit, selection, readout: String?
     let options: [String]?
     let checked: Bool?
+    let columns: Int?
+    let symbol: String?
+    let labels, headers: [String]?
+    let rows: [[String]]?
+    let points: [[Double]]?
+    let values: [Double]?
+    let rx, ry, start, end, latitude, longitude: Double?
     let min, max, step, value: Double?
     let x, y, x1, y1, x2, y2, width, height, cx, cy, r: Double?
 
     func valid(at depth: Int) -> Bool {
       guard depth < 16, children.count <= 240, text.count <= 8000,
         children.allSatisfy({ $0.valid(at: depth + 1) }),
-        [min, max, step, value, x, y, x1, x2, y1, y2, width, height, cx, cy, r]
-          .compactMap({ $0 }).allSatisfy({ abs($0) < 1e9 })
+        BokComponents.allowed.contains(tag), (1...6).contains(columns ?? 1),
+        (rows ?? []).count <= 100, (rows ?? []).allSatisfy({ $0.count <= 16 }),
+        (headers ?? []).count <= 16, (values ?? []).count <= 300,
+        (values ?? []).allSatisfy({ abs($0) < 1e12 }),
+        (points ?? []).count <= 300,
+        (points ?? []).allSatisfy({ $0.count == 2 && $0.allSatisfy { abs($0) < 1e9 } }),
+        [
+          min, max, step, value, x, y, x1, x2, y1, y2, width, height, cx, cy, r, rx, ry, start, end,
+          latitude, longitude,
+        ]
+        .compactMap({ $0 }).allSatisfy({ abs($0) < 1e9 })
       else { return false }
       switch tag {
-      case "Slider": return (max ?? 1) >= (min ?? 0) && (step ?? 1) >= 0.000001 && value != nil
-      case "Choice": return !(options ?? []).isEmpty && (options?.count ?? 0) <= 40
+      case "Slider", "Stepper":
+        return (max ?? 1) >= (min ?? 0) && (step ?? 1) >= 0.000001 && value != nil
+      case "Choice", "Segment", "Chips":
+        return !(options ?? []).isEmpty && (options?.count ?? 0) <= 40
       case "Drawing": return (width ?? 300) >= 1 && (height ?? 160) >= 1
-      case "Col", "Row", "Card", "Title", "Text", "Caption", "Value", "Divider", "Spacer",
-        "Check", "Input", "Button", "Bar", "Rect", "Line", "Circle", "Label":
-        return true
-      default: return false
+      case "LineChart", "BarChart", "Sparkline", "AreaChart", "Donut":
+        return !(values ?? []).isEmpty
+      case "Table", "Heatmap": return rows?.first?.isEmpty == false
+      case "Scatter", "Polygon", "Polyline": return !(points ?? []).isEmpty
+      case "MapPin": return abs(latitude ?? 91) <= 90 && abs(longitude ?? 181) <= 180
+      case "Metric": return value != nil || (1...256).contains(readout?.count ?? 0)
+      case "Ring", "Gauge", "Bar", "Rating", "Delta", "Fraction": return value != nil
+      default: return true
       }
     }
 
@@ -198,19 +253,50 @@ struct AnswerElement: View {
   let node: AnswerProgram.Element
   let program: AnswerProgram
 
-  private var children: some View {
+  var children: some View {
     ForEach(node.children) { child in AnswerElement(node: child, program: program) }
   }
 
-  private func apply(_ value: Any, continuous: Bool = false) {
-    if let id = node.action { program.send(id, value, continuous: continuous) }
+  @State private var taps = 0
+  @State private var feedback = Feedback.selection
+  @State private var lastStep: Double?
+  @State private var lastTick = ContinuousClock.now - .seconds(1)
+  @State var expanded = false
+
+  func apply(_ value: Any, continuous: Bool = false) {
+    guard let id = node.action else { return }
+    // Feedback belongs to the gesture, never to a replay, re-render or restore.
+    switch node.tag {
+    case "Check", "Toggle":
+      feedback = value as? Bool == true ? Feedback.check : Feedback.release
+      taps += 1
+    case "Input", "Notes": break
+    case "Slider":
+      if let amount = value as? Double, amount != (lastStep ?? node.value) {
+        lastStep = amount
+        if lastTick.duration(to: .now) >= .milliseconds(65) {
+          feedback = Feedback.selection
+          taps += 1
+          lastTick = .now
+        }
+      }
+    default:
+      feedback = node.tag == "Button" ? Feedback.layer : Feedback.selection
+      taps += 1
+    }
+    program.send(id, value, continuous: continuous)
   }
 
-  private var textValue: Binding<String> {
+  var textValue: Binding<String> {
     Binding(get: { node.selection ?? "" }, set: { apply($0, continuous: true) })
   }
 
-  @ViewBuilder var body: some View {
+  var body: some View {
+    content.sensoryFeedback(trigger: taps) { _, _ in feedback }
+      .sensoryFeedback(Feedback.layer, trigger: expanded)
+  }
+
+  @ViewBuilder private var content: some View {
     switch node.tag {
     case "Col":
       VStack(alignment: .leading, spacing: 16) { children }.frame(
@@ -228,11 +314,7 @@ struct AnswerElement: View {
       Button {
         apply(!(node.checked ?? false))
       } label: {
-        HStack(spacing: 12) {
-          Image(systemName: node.checked == true ? "checkmark.circle.fill" : "circle")
-            .foregroundStyle(node.checked == true ? Ink.accent : Ink.secondary)
-          Text(verbatim: node.text).strikethrough(node.checked == true)
-        }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        CheckRow(label: node.text, quantity: nil, selected: node.checked == true)
       }.buttonStyle(.plain).accessibilityValue(node.checked == true ? "Checked" : "Unchecked")
     case "Choice":
       Picker(node.text, selection: textValue) {
@@ -250,7 +332,7 @@ struct AnswerElement: View {
         HStack {
           Text(verbatim: node.text)
           Spacer()
-          Text(value.formatted(.number.precision(.fractionLength(0...3))) + (node.unit ?? ""))
+          Text(display)
             .monospacedDigit()
         }.font(.subheadline)
         if node.tag == "Slider" {
@@ -266,40 +348,8 @@ struct AnswerElement: View {
         }
       }
     case "Drawing":
-      Canvas { context, size in
-        let scale = min(size.width / (node.width ?? 300), size.height / (node.height ?? 160))
-        context.scaleBy(x: scale, y: scale)
-        for mark in node.children {
-          let paint = GraphicsContext.Shading.color(mark.color)
-          switch mark.tag {
-          case "Rect":
-            context.fill(
-              Path(
-                CGRect(
-                  x: mark.x ?? 0, y: mark.y ?? 0, width: mark.width ?? 0, height: mark.height ?? 0)),
-              with: paint)
-          case "Circle":
-            let r = mark.r ?? 0
-            context.fill(
-              Path(
-                ellipseIn: CGRect(
-                  x: (mark.cx ?? 0) - r, y: (mark.cy ?? 0) - r, width: 2 * r, height: 2 * r)),
-              with: paint)
-          case "Line":
-            var path = Path()
-            path.move(to: CGPoint(x: mark.x1 ?? 0, y: mark.y1 ?? 0))
-            path.addLine(to: CGPoint(x: mark.x2 ?? 0, y: mark.y2 ?? 0))
-            context.stroke(path, with: paint, lineWidth: 2)
-          case "Label":
-            context.draw(
-              Text(verbatim: mark.text).font(.caption).foregroundColor(mark.color),
-              at: CGPoint(x: mark.x ?? 0, y: mark.y ?? 0))
-          default: break
-          }
-        }
-      }.aspectRatio(min(4, max(0.5, (node.width ?? 300) / (node.height ?? 160))), contentMode: .fit)
-        .accessibilityElement().accessibilityLabel(node.text)
-    default:
+      illustration
+    case "Title", "Text", "Caption", "Value":
       Text(verbatim: node.text)
         .font(
           node.tag == "Value"
@@ -309,6 +359,7 @@ struct AnswerElement: View {
         )
         .foregroundStyle(node.color).monospacedDigit()
         .accessibilityAddTraits(node.tag == "Title" ? .isHeader : [])
+    default: extended
     }
   }
 }

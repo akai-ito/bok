@@ -33,6 +33,31 @@ import SwiftUI
   private var peer: VoicePeer?
   private var request: Task<Void, Never>?
   private var monitor: Task<Void, Never>?
+  private var sync: Task<Void, Never>?
+  private var version = 0
+  func syncEdits(id owner: UUID, values: String) {
+    version += 1
+    let revision = version
+    sync?.cancel()
+    sync = Task { [weak self] in
+      guard let self else { return }
+      do {
+        try await Task.sleep(for: .milliseconds(150))
+        guard connected, let m = session, matches(m) else { return }
+        let data = try JSONSerialization.data(withJSONObject: [
+          "call": id.uuidString.lowercased(), "thread": thread, "revision": revision,
+          "edits": ["id": owner.uuidString.lowercased(), "values": values],
+        ])
+        let request = try server.request("voice/live/values", "POST", data)
+        let (_, response) = try await Connection.session.data(for: request)
+        try server.check(response)
+      } catch {
+        if !Task.isCancelled && connected && revision == version {
+          session?.warning = "Changes saved on this phone. The call couldn’t see them."
+        }
+      }
+    }
+  }
   private var confirmed: [(id: UUID, text: String)] = []
 
   init(in session: Session, server: Connection) {
@@ -145,6 +170,7 @@ import SwiftUI
     }
     sending = true
     defer { sending = false }
+    await sync?.value
     let body = [
       "call": self.id.uuidString.lowercased(), "thread": thread,
       "turn": id.uuidString.lowercased(), "text": text,
@@ -177,12 +203,14 @@ import SwiftUI
     }
     confirmed.removeAll { $0.id == id }
     let exchange = Exchange(
-      id: id, question: saved.question, answer: saved.answer,
+      id: id, question: saved.question, answer: saved.answer, canvas: saved.result.canvas,
       files: saved.result.files ?? [], tools: saved.result.tools ?? [], model: saved.result.model,
       notice: saved.result.notice, interrupted: saved.result.status == "interrupted")
     // A typed correction can arrive while the user is still speaking.
     let spokenRole = saved.result.voiceInput == "liveText" && role == "user" ? nil : role
-    let isNew = m.withCallHistory(thread) { transcript.receive(exchange, role: spokenRole, in: &$0) }
+    let isNew = m.withCallHistory(thread) {
+      transcript.receive(exchange, role: spokenRole, in: &$0)
+    }
     if isNew { updateRecent(in: m, text: saved.question) }
   }
 
@@ -212,6 +240,7 @@ import SwiftUI
     peer = nil
     request?.cancel()
     monitor?.cancel()
+    sync?.cancel()
     request = nil
     monitor = nil
     CallAudio.shared.finished(self, failed: reason != nil)
@@ -243,9 +272,16 @@ import SwiftUI
       updateMicrophone()
       let sdp = try await peer.offer()
       try Task.checkCancellation()
-      var body = ["sdp": sdp, "thread": thread, "call": id.uuidString.lowercased()]
+      var body: [String: Any] = [
+        "sdp": sdp, "thread": thread, "call": id.uuidString.lowercased(), "native_answers": true,
+      ]
+      if let m = session {
+        let history = m.withCallHistory(thread) { $0 }
+        body["edits"] = m.edits.payload(thread, history: history)
+      }
       body["model"] = model
-      let request = try server.request("voice/live", "POST", JSONEncoder().encode(body))
+      let request = try server.request(
+        "voice/live", "POST", JSONSerialization.data(withJSONObject: body))
       let (bytes, response) = try await Connection.session.bytes(for: request)
       try server.check(response)
       for try await line in bytes.lines {
