@@ -106,3 +106,16 @@ import Testing
     """
   #expect(request.menuPhotos(in: Data(page.utf8)).map(\.url.lastPathComponent) == ["bread.jpg", "pastry.png"])
 }
+
+@Test func restaurantPinsVerifyTheBuildingEvenWithUnitAndRangeNumbers() {
+  let kitchen = RestaurantAddress("Unit 9, Wharf Centre, 14A Fisher's Lane, Port Z6 2TT")
+  #expect(kitchen.building == "14A Fisher's Lane, Port Z6 2TT")
+  #expect(kitchen.matches("14A Wharf Centre, Fisher’s Ln, Port, Z6 2TT"))
+  #expect(!kitchen.matches("14B Fisher’s Lane, Port, Z6 2TT"))
+  #expect(!kitchen.matches("14A Fisher’s Road, Port, Z6 2TT"))
+  let shop = RestaurantAddress("24–26 Birch Place, Town, Port Z8 1XX")
+  #expect(shop.matches("24 Birch Place, Port, Z8 1XX"))
+  #expect(!shop.matches("24 Birch Place, Port, Z9 1XX"))
+  #expect(!shop.matches("28 Birch Place, Port, Z8 1XX"))
+  #expect(!shop.matches("Birch Place, Port, Z8 1XX"))
+}
