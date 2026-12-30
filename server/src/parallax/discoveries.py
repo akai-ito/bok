@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
+from . import books
 from .engine import INSTRUCTIONS, ModelError
 from .mail import identifier
 from .routing import defaults, run
@@ -93,6 +94,12 @@ def research_prompt(topic, seen):
     return (
         INSTRUCTIONS
         + """
+If the request names a book or asks for a book, use ONLY these book instructions and
+return a book object. If it asks for further reading choose a different book.
+"""
+        + books.GUIDE
+        + """
+For all other subjects, ignore the book format and use the following instructions.
 Use web search and open the most relevant primary sources. The goal is a delightful,
 checkable finding that a curious reader could try, notice or understand at lunch.
 Choose an illustrated, authoritative page about the exact subject. Check its publisher's
@@ -124,19 +131,23 @@ async def research(db, topic, runner=run):
         {"title": r["title"], "url": r["meta"]["link"]}
         for r in db.search("", "discovery", 60, 0, include_hidden=True)
     ]
-    row = await generate(
-        db,
-        topic,
-        research_prompt(topic, seen),
-        runner,
-        lambda text, links: candidate(text, topic, links),
-    )
+
+    def parse(text, links):
+        if text not in ("NONE", "null"):
+            data = json.loads(text)
+            if isinstance(data, dict) and "book" in data:
+                return books.article(data["book"], links), data["book"], links
+        return candidate(text, topic, links), None, links
+
+    row, book, links = await generate(db, topic, research_prompt(topic, seen), runner, parse)
     if (
         not row
         or db.get(row["id"])
         or any(row["title"].casefold() == x["title"].casefold() for x in seen)
     ):
         return None
+    if book:
+        await books.finish(row, book, links)
     db.put([row], insert_only=True)
     return row
 

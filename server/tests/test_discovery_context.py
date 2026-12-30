@@ -18,7 +18,7 @@ SUBJECT = "Paper Wheels"
 def topic(subject=SUBJECT, **values):
     return {
         "subject": subject,
-        "category": "book",
+        "category": "essay",
         "item": 1,
         "public": True,
         "why": "A private local reason.",
@@ -105,7 +105,7 @@ async def test_multiple_public_subjects_keep_private_context_and_sources(db, tmp
     result = discoveries.shelf(db)
     assert len(result["items"]) == 2
     for row in result["items"]:
-        assert row["meta"]["category"] == "book"
+        assert row["meta"]["category"] == "essay"
         context = row["meta"]["discovery"]
         assert context["origins"] == ["one"] and row["meta"]["why"] == "A private local reason."
         assert context["references"] == entry()["references"][:1]

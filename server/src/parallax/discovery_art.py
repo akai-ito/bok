@@ -180,7 +180,9 @@ class _Page(HTMLParser):
             re.fullmatch(r"\s*(?:[0-9]|1[0-6])(?:px)?\s*", fields.get(axis, ""))
             for axis in ("width", "height")
         ):
-            self.images.append((fields.get("src"), fields.get("alt", ""), False))
+            self.images.append(
+                (fields.get("data-lazy") or fields.get("src"), fields.get("alt", ""), False)
+            )
 
     def handle_data(self, data):
         if self.in_title:

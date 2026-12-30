@@ -9,7 +9,7 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
-from . import discoveries, discovery_art, memory, setup
+from . import books, discoveries, discovery_art, memory, setup
 from .engine import INSTRUCTIONS, ModelError
 from .mail import identifier
 from .store import stamp
@@ -436,17 +436,24 @@ async def consider(home, db, state, runner):
                         lambda text, links, since=since: development(text, links, since),
                     )
                 else:
-                    row = await discoveries.generate(
-                        db,
-                        topic.subject,
-                        INSTRUCTIONS + PUBLIC + json.dumps(public, ensure_ascii=False),
-                        runner,
-                        evidence,
-                    )
+                    if topic.category == "book":
+                        row = await books.research(db, topic.subject, runner)
+                    else:
+                        row = await discoveries.generate(
+                            db,
+                            topic.subject,
+                            INSTRUCTIONS + PUBLIC + json.dumps(public, ensure_ascii=False),
+                            runner,
+                            evidence,
+                        )
                     if not row:
                         continue
                     row["meta"].update(topic=topic.subject, why=topic.why, priority=topic.priority)
-                    if not row["meta"]["discovery"]["images"] and enabled(home):
+                    if (
+                        topic.category != "book"
+                        and not row["meta"]["discovery"]["images"]
+                        and enabled(home)
+                    ):
                         picture = await discovery_art.publisher_art(row, topic.category)
                         if picture:
                             row["meta"]["discovery"]["images"] = [picture]
