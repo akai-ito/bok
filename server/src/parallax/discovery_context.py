@@ -49,7 +49,14 @@ class Picture(Reference):
     source: HttpUrl
 
 
+class Chapter(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    label: str = Field(min_length=2, max_length=24)
+    text: str = Field(min_length=20, max_length=800)
+
+
 class Entry(discoveries.Finding):
+    chapters: list[Chapter] = Field(default_factory=list, max_length=4)
     body: str = Field(min_length=40, max_length=2400)
     why: str = ""  # Only the local selector knows why this item matters.
     references: list[Reference] = Field(default_factory=list, max_length=6)
@@ -194,6 +201,11 @@ site-wide banners, tracking images and unrelated thumbnails. Open the direct HTT
 image as well as its exact source page so both appear in web activity. Put the best
 one first. Supply its credit and include any extra source page in references. Never
 invent a URL. Only use an empty image list after checking for relevant artwork.
+When two to four paragraphs stand on their own as different questions, include chapters,
+each with a short label (2–24 characters) and text copied verbatim from one paragraph of
+body (20–800 characters). Use the subject’s own vocabulary. For a place distinguish
+the sights, how to get there and different outings. For a festival separate eligibility
+from dates. For a book focus on an idea and a concrete example. Omit for a short piece.
 Return ONLY JSON. No Markdown links or images in prose. Required keys:
 title (4–72 characters), hook (8–115, concrete summary), body (40–2400, readable Markdown),
 publisher (2–80), url (primary HTTPS page you opened), references (0–6 other checked
@@ -280,6 +292,11 @@ def evidence(text, links):
     for label in (entry.title, entry.hook, entry.body, entry.publisher, *entry.followUps):
         if not label.strip() or re.search(r"(?i)https?://|\]\(|<img\b", label):
             raise ValueError("Use only checked links.")
+    chapters = [
+        c.model_dump()
+        for c in entry.chapters
+        if c.text in entry.body and not re.search(r"(?i)https?://|\]\(|<", c.label)
+    ]
     return {
         "kind": "discovery",
         "source": entry.publisher,
@@ -290,7 +307,12 @@ def evidence(text, links):
             "link": str(entry.url),
             "hook": entry.hook,
             "state": "new",
-            "discovery": {"references": references, "images": images, "followUps": entry.followUps},
+            "discovery": {
+                "references": references,
+                "images": images,
+                "followUps": entry.followUps,
+                **({"chapters": chapters} if len(chapters) > 1 else {}),
+            },
         },
     }
 
@@ -340,6 +362,7 @@ def attach(db, key, origins, row, *, update=None):
         if fresh:
             meta["updates"] = [update, *updates]
             if meta.get("reading") == "read":
+                meta["readOriginal"] = True
                 meta["reading"] = "unread"
         conn.execute(
             "UPDATE records SET meta=?,date=coalesce(?,date) WHERE id=?",
