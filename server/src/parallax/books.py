@@ -1,17 +1,15 @@
 """Edition-specific research for the book reader."""
 
 import asyncio
-import io
 import json
 import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-import httpx
-from PIL import Image
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints
 
 from . import discovery_art as art
+from .discovery_art import fetch
 from .engine import INSTRUCTIONS
 from .store import stamp
 
@@ -238,32 +236,6 @@ def article(data, links, *, previous=None):
     }
 
 
-def picture_size(mime, content):
-    # Some publisher CDNs serve WebP with a JPEG header. Verify the actual file format.
-    with Image.open(io.BytesIO(content), formats=list(art.FORMATS.values())) as image:
-        actual = Image.MIME[image.format]
-        return image.size if art._usable(actual, content) else None
-
-
-async def fetch(url, *, image):
-    try:
-        result = await art._fetch(url, image=image)
-        if not result:
-            return None
-        if image:
-            return await asyncio.to_thread(picture_size, *result)
-        return result[1]
-    except (
-        OSError,
-        ValueError,
-        SyntaxError,
-        Image.DecompressionBombError,
-        httpx.HTTPError,
-        httpx.InvalidURL,
-    ):
-        return None
-
-
 async def illustrate(row, data, links, previous=None):
     """Check real pixels from an opened image or the edition's own jacket gallery."""
     details = row["meta"]["discovery"]
@@ -379,49 +351,6 @@ async def refresh(db, previous, runner):
 
 
 def backfill(db, previous, article):
-    """Refresh public content in place without replaying a save or a new discovery."""
-    from .mail import identifier
+    from . import discoveries
 
-    key = previous["id"]
-    with db.db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        current = conn.execute(
-            "SELECT * FROM records WHERE id=? AND kind='discovery'", (key,)
-        ).fetchone()
-        if not current:
-            return False
-        row = db.unpack(current)
-        meta = row["meta"]
-        if (
-            row["body"] != previous["body"]
-            or meta.get("link") != previous["meta"]["link"]
-            or meta.get("reading") == "hidden"
-            or meta["state"] == "dismissed"
-            or meta.get("restricted")
-            or meta["discovery"].get("book") != previous["meta"]["discovery"].get("book")
-        ):
-            return False
-        details = article["meta"]["discovery"]
-        if meta["discovery"]["images"] and not details["images"]:
-            return False
-        content = {
-            "hook": article["meta"]["hook"],
-            "link": article["meta"]["link"],
-            "category": "book",
-            "discovery": {**details, "origins": meta["discovery"].get("origins", [])},
-        }
-        conn.execute(
-            "UPDATE records SET title=?, body=?, source=?, meta=? WHERE id=?",
-            (article["title"], article["body"], article["source"], json.dumps(meta | content), key),
-        )
-        saved = conn.execute(
-            "SELECT * FROM records WHERE id=? AND kind='saved'", (identifier("saved", key),)
-        ).fetchone()
-        if saved:
-            fields = json.loads(saved["meta"])
-            fields.update(content, publisher=article["source"])
-            conn.execute(
-                "UPDATE records SET title=?, body=?, meta=? WHERE id=?",
-                (article["title"], article["body"], json.dumps(fields), saved["id"]),
-            )
-        return True
+    return discoveries.backfill(db, previous, article, "book")

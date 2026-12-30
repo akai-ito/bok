@@ -139,6 +139,32 @@ def _usable(mime, content):
         return pixels.getbbox() is not None and any(hi - lo > 12 for lo, hi in pixels.getextrema())
 
 
+def picture_size(mime, content):
+    # Some publisher CDNs serve WebP with a JPEG header. Verify the actual file format.
+    with Image.open(io.BytesIO(content), formats=list(FORMATS.values())) as image:
+        actual = Image.MIME[image.format]
+        return image.size if _usable(actual, content) else None
+
+
+async def fetch(url, *, image):
+    try:
+        result = await _fetch(url, image=image)
+        if not result:
+            return None
+        if image:
+            return await asyncio.to_thread(picture_size, *result)
+        return result[1]
+    except (
+        OSError,
+        ValueError,
+        SyntaxError,
+        Image.DecompressionBombError,
+        httpx.HTTPError,
+        httpx.InvalidURL,
+    ):
+        return None
+
+
 def _words(text):
     letters = unicodedata.normalize("NFKD", text.casefold())
     plain = "".join(c for c in letters if not unicodedata.combining(c))

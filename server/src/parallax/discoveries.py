@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
-from . import books
+from . import books, restaurants
 from .engine import INSTRUCTIONS, ModelError
 from .mail import identifier
 from .routing import defaults, run
@@ -99,7 +99,12 @@ return a book object. If it asks for further reading choose a different book.
 """
         + books.GUIDE
         + """
-For all other subjects, ignore the book format and use the following instructions.
+If the topic is a restaurant or named food venue, use ONLY the following restaurant
+instructions and return one restaurant object.
+"""
+        + restaurants.GUIDE
+        + """
+For all other subjects, ignore book and restaurant formats and use these instructions.
 Use web search and open the most relevant primary sources. The goal is a delightful,
 checkable finding that a curious reader could try, notice or understand at lunch.
 Choose an illustrated, authoritative page about the exact subject. Check its publisher's
@@ -137,17 +142,22 @@ async def research(db, topic, runner=run):
             data = json.loads(text)
             if isinstance(data, dict) and "book" in data:
                 return books.article(data["book"], links), data["book"], links
+            if isinstance(data, dict) and "restaurant" in data:
+                return restaurants.article(data["restaurant"], links), data["restaurant"], links
         return candidate(text, topic, links), None, links
 
-    row, book, links = await generate(db, topic, research_prompt(topic, seen), runner, parse)
+    row, subject, links = await generate(db, topic, research_prompt(topic, seen), runner, parse)
     if (
         not row
         or db.get(row["id"])
         or any(row["title"].casefold() == x["title"].casefold() for x in seen)
     ):
         return None
-    if book:
-        await books.finish(row, book, links)
+    if row["meta"].get("category") == "restaurant":
+        restaurants.prefer_branch(row, [topic])
+        await restaurants.finish(row, subject, links)
+    elif subject:
+        await books.finish(row, subject, links)
     db.put([row], insert_only=True)
     return row
 
@@ -295,4 +305,51 @@ def respond(db, key, action):
                 ),
             )
         refresh_saved(conn, key, meta)
+        return True
+
+
+def backfill(db, previous, article, category):
+    """Refresh public content in place without replaying a save or a new discovery."""
+    key = previous["id"]
+    with db.db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute(
+            "SELECT * FROM records WHERE id=? AND kind='discovery'", (key,)
+        ).fetchone()
+        if not current:
+            return False
+        row = db.unpack(current)
+        meta = row["meta"]
+        if (
+            row["body"] != previous["body"]
+            or meta.get("link") != previous["meta"]["link"]
+            or meta.get("reading") == "hidden"
+            or meta["state"] == "dismissed"
+            or meta.get("restricted")
+            or meta["discovery"].get(category) != previous["meta"]["discovery"].get(category)
+        ):
+            return False
+        details = article["meta"]["discovery"]
+        if meta["discovery"]["images"] and not details["images"]:
+            return False
+        content = {
+            "hook": article["meta"]["hook"],
+            "link": article["meta"]["link"],
+            "category": category,
+            "discovery": {**details, "origins": meta["discovery"].get("origins", [])},
+        }
+        conn.execute(
+            "UPDATE records SET title=?, body=?, source=?, meta=? WHERE id=?",
+            (article["title"], article["body"], article["source"], json.dumps(meta | content), key),
+        )
+        saved = conn.execute(
+            "SELECT * FROM records WHERE id=? AND kind='saved'", (identifier("saved", key),)
+        ).fetchone()
+        if saved:
+            fields = json.loads(saved["meta"])
+            fields.update(content, publisher=article["source"])
+            conn.execute(
+                "UPDATE records SET title=?, body=?, meta=? WHERE id=?",
+                (article["title"], article["body"], json.dumps(fields), saved["id"]),
+            )
         return True

@@ -9,7 +9,7 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
-from . import books, discoveries, discovery_art, memory, setup
+from . import books, discoveries, discovery_art, memory, restaurants, setup
 from .engine import INSTRUCTIONS, ModelError
 from .mail import identifier
 from .store import stamp
@@ -438,6 +438,12 @@ async def consider(home, db, state, runner):
                 else:
                     if topic.category == "book":
                         row = await books.research(db, topic.subject, runner)
+                    elif topic.category == "restaurant":
+                        row = await restaurants.research(db, topic.subject, runner)
+                        if row:
+                            restaurants.prefer_branch(
+                                row, [selected[ref]["text"] for ref in origins]
+                            )
                     else:
                         row = await discoveries.generate(
                             db,
@@ -450,7 +456,7 @@ async def consider(home, db, state, runner):
                         continue
                     row["meta"].update(topic=topic.subject, why=topic.why, priority=topic.priority)
                     if (
-                        topic.category != "book"
+                        topic.category not in ("book", "restaurant")
                         and not row["meta"]["discovery"]["images"]
                         and enabled(home)
                     ):
