@@ -110,3 +110,32 @@ public struct VenuePreview: Sendable, Hashable {
     return AnswerMedia(url: imageURL, caption: name + " · " + (url.host ?? ""), kind: .image)
   }
 }
+
+extension VenuePreview {
+  /// For a verified restaurant menu, look beyond the site's generic share image.
+  public func menuPhotos(in data: Data) -> [AnswerMedia] {
+    guard let original = image(in: data, from: page) else { return [] }
+    let html = String(decoding: data.prefix(4 * 1024 * 1024), as: UTF8.self)
+    var photos: [AnswerMedia] = []
+    var seen = Set<URL>()
+    for tag in html.matches(of: /<img\s+[^<>]{1,4096}>/.ignoresCase()).prefix(100) {
+      var values: [String: String] = [:]
+      for field in tag.0.matches(of: /\s(src|alt)\s*=\s*["']([^"']+)["']/.ignoresCase()) {
+        values[field.1.lowercased()] = String(field.2).replacingOccurrences(of: "&amp;", with: "&")
+      }
+      guard let caption = values["alt"], (5...145).contains(caption.count),
+        let src = values["src"], let url = URL(string: src, relativeTo: page)?.absoluteURL,
+        AnswerMedia.canEmbed(url), url.query == nil, url.fragment == nil,
+        ["jpg", "jpeg", "webp", "png"].contains(url.pathExtension.lowercased()),
+        !["logo","banner","icon","avatar","placeholder","tracking"].contains(where: url.path.lowercased().contains),
+        let host = url.host?.lowercased(),
+        (host == page.host || host.split(separator: ".").contains(where: { Self.key(String($0)) == Self.key(name) })),
+        caption.lowercased().split(whereSeparator: { !$0.isLetter }).contains(where: {
+          $0.count > 3 && url.path.lowercased().contains($0)
+        }), seen.insert(url).inserted else { continue }
+      photos.append(AnswerMedia(url: url, caption: caption + " · " + name, kind: .image))
+      if photos.count == 5 { break }
+    }
+    return photos.isEmpty ? [original] : photos
+  }
+}

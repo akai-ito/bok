@@ -94,3 +94,15 @@ import Testing
     #expect(!url.absoluteString.contains("+"))
   }
 }
+
+@Test func menuPhotographyChecksPublisherAndCaptions() throws {
+  let url = try #require(URL(string: "https://birch.example.org/menu"))
+  let request = try #require(VenuePreview(topic: "Birch", publisher: url))
+  let page = """
+    <meta property="og:image" content="/social.png">
+    <img src="https://menu.birch.example/bread.jpg" alt="Cloche of bread">
+    <img src="https://other.example/tart.jpg" alt="Lemon tart">
+    <img src="/pastry.png" alt="Butter pastry">
+    """
+  #expect(request.menuPhotos(in: Data(page.utf8)).map(\.url.lastPathComponent) == ["bread.jpg", "pastry.png"])
+}

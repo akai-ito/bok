@@ -104,6 +104,20 @@ final class PhotoRequest: NSObject, URLSessionDownloadDelegate {
     return media
   }
 
+  static func restaurantPhotos(_ request: VenuePreview) async throws -> [AnswerMedia] {
+    let limit = 4 * 1024 * 1024
+    let page = URLRequest(url: request.page, timeoutInterval: 8)
+    let (file, response) = try await session.download(
+      for: page, delegate: PhotoRequest(maximumBytes: limit))
+    defer { try? FileManager.default.removeItem(at: file) }
+    guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+      response.mimeType == "text/html", response.url?.host == request.page.host,
+      let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= limit
+    else { throw URLError(.cannotParseResponse) }
+    let data = try Data(contentsOf: file)
+    return await Task.detached { request.menuPhotos(in: data) }.value
+  }
+
   static func load(_ url: URL, preview: Bool = false) async throws -> UIImage {
     guard AnswerMedia.canEmbed(url) else { throw URLError(.badURL) }
     let (file, response) = try await session.download(from: url, delegate: PhotoRequest())
