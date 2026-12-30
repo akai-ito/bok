@@ -7,9 +7,9 @@ public enum HealthSpan: Int, CaseIterable, Sendable {
   case year = 365
   public var title: String {
     switch self {
-    case .week: "7 days"
-    case .month: "4 weeks"
-    case .quarter: "90 days"
+    case .week: "Week"
+    case .month: "Month"
+    case .quarter: "Quarter"
     case .year: "Year"
     }
   }
@@ -20,6 +20,39 @@ public struct HealthWindow: Sendable, Equatable {
   public let span: HealthSpan
   public let start, end: Date
   public let days: [Date]
+  public init(
+    _ span: HealthSpan, containing date: Date, calendar: Calendar = Calendar(identifier: .gregorian)
+  ) {
+    var cal = calendar
+    cal.firstWeekday = 2
+    self.calendar = cal
+    self.span = span
+    let first: Date
+    let last: Date
+    if span == .quarter {
+      let month = cal.dateInterval(of: .month, for: date)!.start
+      let offset = (cal.component(.month, from: date) - 1) % 3
+      first = cal.date(byAdding: .month, value: -offset, to: month)!
+      last = cal.date(byAdding: .month, value: 3, to: first)!
+    } else {
+      let unit: Calendar.Component = span == .week ? .weekOfYear : span == .year ? .year : .month
+      let period = cal.dateInterval(of: unit, for: date)!
+      first = period.start
+      last = period.end
+    }
+    start = first
+    end = last
+    let count = cal.dateComponents([.day], from: first, to: last).day!
+    days = (0..<count).map { cal.date(byAdding: .day, value: $0, to: first)! }
+  }
+
+  public func shifting(_ day: Date, by step: Int, today: Date) -> Date {
+    let unit: Calendar.Component = span == .week ? .weekOfYear : span == .year ? .year : .month
+    let moved = calendar.date(byAdding: unit, value: step * (span == .quarter ? 3 : 1), to: day)!
+    return calendar.startOfDay(for: min(moved, today))
+  }
+
+  // Fixed-length lookups such as the upcoming agenda are independent of Health's calendar.
   public init(
     _ span: HealthSpan, through: Date, calendar: Calendar = Calendar(identifier: .gregorian)
   ) {
@@ -76,18 +109,41 @@ public struct SleepPart: Sendable, Equatable {
   }
 }
 
+public struct HeartZone: Identifiable, Equatable, Sendable {
+  public let id: Int
+  public let seconds: Double
+  public init(index: Int, seconds: Double) {
+    id = index + 1
+    self.seconds = seconds
+  }
+}
+
 public struct Movement: Sendable, Identifiable {
   public let id: UUID
   public let name: String
   public let start: Date?
   public let seconds: Double
   public let km: Double?
-  public init(id: UUID = UUID(), name: String, start: Date?, seconds: Double, km: Double? = nil) {
+  public let logID: String?
+  public let zones: [HeartZone]
+  public let averageBPM: Double?
+  public let activities: [String]
+  public var zoneSeconds: Double { zones.reduce(0) { $0 + $1.seconds } }
+  public var unclassified: Double { max(0, seconds - zoneSeconds) }
+  public init(
+    id: UUID = UUID(), name: String, start: Date?, seconds: Double, km: Double? = nil,
+    logID: String? = nil, zones: [HeartZone] = [], averageBPM: Double? = nil,
+    activities: [String] = []
+  ) {
     self.id = id
     self.name = name
     self.start = start
     self.seconds = seconds
     self.km = km
+    self.logID = logID?.lowercased()
+    self.zones = zones.sorted { $0.id < $1.id }
+    self.averageBPM = averageBPM
+    self.activities = activities.isEmpty ? [name] : activities
   }
 }
 
@@ -120,7 +176,10 @@ public struct HealthDay: Sendable, Identifiable {
   }
   public mutating func includeLog(id: String, seconds: Double, linked: Set<String>) {
     guard !linked.contains(id.lowercased()) else { return }
-    moves.append(Movement(name: "Strength", start: nil, seconds: seconds))
+    moves.append(
+      Movement(
+        id: UUID(uuidString: id) ?? UUID(), name: "Strength", start: nil,
+        seconds: seconds, logID: id))
   }
   public enum Activity: Identifiable, Sendable {
     case workout(Movement)
@@ -207,13 +266,19 @@ extension Array where Element == HealthDay {
   }
   // No extrapolation across a window with no sleep records. Today's empty
   // night is provisional until noon, so opening Bok at 2 am won't add a zero.
-  public mutating func resolveNights(_ nights: [Date: [SleepPart]], calendar: Calendar, now: Date) {
+  public mutating func resolveNights(
+    _ nights: [Date: [SleepPart]], calendar: Calendar, now: Date,
+    earliest: Date? = nil
+  ) {
     let history = contains { day in nights[day.id]?.contains { $0.stage != .awake } == true }
     for index in indices {
       let date = self[index].id
       self[index].sleep = nights[date] ?? []
+      let prior = calendar.date(byAdding: .day, value: -1, to: date)!
+      let onset = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: prior)!
       self[index].countMissing =
-        history && calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date)! <= now
+        history && onset >= (earliest ?? .distantPast)
+        && calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date)! <= now
     }
   }
 }

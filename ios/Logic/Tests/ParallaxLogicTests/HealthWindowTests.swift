@@ -165,7 +165,7 @@ extension HealthWindowTests {
     var days = HealthWindow(.quarter, through: last, calendar: cal).days.map(HealthDay.init)
     #expect(HealthTrend(days, field: \.cardio).points.isEmpty)
     days[0].pulse = 60
-    days[6].pulse = 70
+    days[1].pulse = 70
     days[89].pulse = 50
     let trend = HealthTrend(days, field: \.pulse)
     #expect(trend.readings.map(\.value) == [60, 70, 50])
@@ -226,5 +226,59 @@ extension HealthWindowTests {
     #expect(day.clockHour(start, calendar: cal) == 6)
     #expect(day.clockHour(start.addingTimeInterval(5 * 3600), calendar: cal) == 12)
     #expect(day.clockHour(start.addingTimeInterval(17 * 3600), calendar: cal) == 24)
+  }
+
+  @Test func calendarWeeksAndCompletePeriods() {
+    func date(_ y: Int, _ m: Int, _ d: Int) -> Date {
+      cal.date(from: DateComponents(year: y, month: m, day: d))!
+    }
+    let today = date(2032, 1, 1)
+    let week = HealthWindow(.week, containing: today, calendar: cal)
+    #expect(week.start == date(2031, 12, 29))
+    #expect(week.end == date(2032, 1, 5))
+    #expect(week.days.filter { $0 <= today }.count == 4)
+    #expect(week.shifting(week.start, by: 1, today: today) == today)
+    let year = HealthWindow(.year, containing: today, calendar: cal)
+    #expect(year.days.count == 366)
+    #expect(year.end == date(2033, 1, 1))
+    let quarter = HealthWindow(.quarter, containing: week.start, calendar: cal)
+    #expect(quarter.start == date(2031, 10, 1))
+    #expect(quarter.days.count == 92)
+    #expect(quarter.end == today)
+    #expect(quarter.shifting(quarter.start, by: -1, today: today) == date(2031, 7, 1))
+    let march = HealthWindow(.month, containing: date(2032, 3, 31), calendar: cal)
+    #expect(march.days.count == 31)
+    #expect(march.end.timeIntervalSince(march.start) == 31 * 86400 - 3600)
+    #expect(march.shifting(march.days.last!, by: -1, today: march.end) == date(2032, 2, 29))
+    #expect(
+      HealthTrend(quarter.days.map(HealthDay.init), field: \.pulse, span: .quarter).interval
+        == "Weekly averages")
+  }
+
+  @Test func sleepBoundariesDoNotCreateZeroesOutsideAccess() {
+    let week = HealthWindow(.week, containing: last, calendar: cal)
+    var days = week.days.map(HealthDay.init)
+    let d = week.days[3]
+    let nights = [d: [SleepPart(.core, d, d.addingTimeInterval(3600))]]
+    days.resolveNights(nights, calendar: cal, now: last, earliest: week.days[1])
+    #expect(days.map(\.slept) == [nil, nil, 0, 3600, 0, 0, nil])
+    days.resolveNights(
+      nights, calendar: cal, now: last.addingTimeInterval(43200), earliest: week.days[1])
+    #expect(days.last?.slept == 0)
+  }
+
+  @Test func distinctSessionsAndGroupedActivities() {
+    var day = HealthDay(last)
+    let zones = [HeartZone(index: 1, seconds: 100), HeartZone(index: 0, seconds: 365)]
+    let move = Movement(
+      name: "Running", start: last, seconds: 500, zones: zones, activities: ["Running", "Strength"])
+    day.moves = [move]
+    #expect(day.training.count == 1 && day.training.flatMap(\.activities).count == 2)
+    #expect(move.zones.map(\.id) == [1, 2])
+    #expect(move.unclassified == 35)
+    let log = UUID()
+    day.includeLog(id: log.uuidString, seconds: 900, linked: [])
+    #expect(day.training.last?.id == log)
+    #expect(day.training.count == 2 && day.seconds == 1400)
   }
 }
