@@ -1,8 +1,12 @@
+import base64
 import json
+import os
+import re
 import time
 
 import httpx
 import jwt
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, SecretStr
 
@@ -17,6 +21,7 @@ class Memory(BaseModel):
 class Registration(BaseModel):
     token: SecretStr
     sandbox: bool
+    preview_key: SecretStr | None = None
 
 
 def notes(db):
@@ -67,6 +72,13 @@ def install(app, home, db):
         except (OSError, ValueError):
             raise HTTPException(409, "Set up Apple Push for this server.") from None
         token = device.token.get_secret_value()
+        key = device.preview_key.get_secret_value() if device.preview_key else None
+        if key is not None:
+            try:
+                if len(base64.b64decode(key, validate=True)) != 32:
+                    raise ValueError
+            except ValueError:
+                raise HTTPException(422, "Invalid preview key.") from None
         if not (
             32 <= len(token) <= 512
             and len(token) % 2 == 0
@@ -76,7 +88,7 @@ def install(app, home, db):
         with db.db() as c:
             c.execute(
                 "INSERT OR REPLACE INTO preferences VALUES('personal.push',?)",
-                (json.dumps({"token": token, "sandbox": device.sandbox}),),
+                (json.dumps({"token": token, "sandbox": device.sandbox, "preview_key": key}),),
             )
         return {"enabled": True}
 
@@ -104,42 +116,48 @@ def install(app, home, db):
         }
 
 
-def alert_body(thread, result):
-    """Only fixed labels and numeric summaries may leave the server in an alert."""
-    summary = "Your answer is ready" if thread else "New assistant update"
-    if not result or result.get("status") != "complete":
-        return summary
-    details = []
-    if thread:
-        elapsed = result.get("elapsed")
-        if type(elapsed) in (int, float) and 0 <= elapsed < 86400:
-            minutes, seconds = divmod(round(elapsed), 60)
-            duration = f"{minutes}m" if minutes else ""
-            if seconds:
-                duration = f"{duration} {seconds}s".strip()
-            summary = "Answered in " + (duration or "under a second")
-        panel = result.get("panel")
-        if panel:
-            names = {
-                "Checklist": "Checklist",
-                "Chart": "Chart",
-                "VegaChart": "Chart",
-                "Timeline": "Timeline",
-                "Comparison": "Comparison",
+def preview_text(text, limit):
+    text = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", text[:4000])
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"(?m)^\s*(?:#{1,6}|[-*>])\s+", "", text)
+    text = re.sub(r"(?:https?://|bok-upload:)\S+|\*\*|__|`", "", text)
+    text = " ".join(text.split())
+    if len(text) > limit:
+        return (text[:limit].rsplit(" ", 1)[0] or text[:limit]).rstrip(".,") + "…"
+    return text
+
+
+def alert(db, device, thread, result):
+    payload = {
+        "aps": {
+            "alert": {
+                "title": "Bok",
+                "body": "Your answer is ready" if thread else "New assistant update",
             }
-            for node in panel.get("createSurface", {}).get("components", []):
-                label = names.get(node.get("component"))
-                if label and label not in details:
-                    details.append(label)
-                if len(details) == 2:
-                    break
-        links = result.get("citations")
-        if isinstance(links, list) and links:
-            details.append("1 source" if len(links) == 1 else f"{len(links)} sources")
-    files = result.get("files")
-    if isinstance(files, (list, tuple)) and files:
-        details.append("1 file" if len(files) == 1 else f"{len(files)} files")
-    return " · ".join([summary, *details])
+        },
+        **({"bok_thread": thread} if thread else {"bok_updates": True}),
+    }
+    if not device.get("preview_key") or not result or result.get("status") != "complete":
+        return payload
+    with db.db() as conn:
+        row = conn.execute(
+            "SELECT c.title,t.answer,t.thread FROM turns t JOIN chats c ON t.thread=c.id "
+            "WHERE t.id=? AND c.archived=0",
+            (result.get("preview_turn"),),
+        ).fetchone()
+    if not row or (thread and row[2] != thread) or (not thread and not result.get("update")):
+        return payload
+    title = (preview_text(row[0] or "", 65) or "New reply") if thread else "Assistant Updates"
+    body = preview_text(row[1], 185)
+    message = json.dumps(
+        {"title": title, "body": body or "Open the answer in Bok."}, ensure_ascii=False
+    )
+    nonce = os.urandom(12)
+    aes = AESGCM(base64.b64decode(device["preview_key"], validate=True))
+    sealed = nonce + aes.encrypt(nonce, message.encode(), (thread or "updates").encode())
+    payload["bok_preview"] = base64.b64encode(sealed).decode()
+    payload["aps"]["mutable-content"] = 1
+    return payload
 
 
 def notify(db, thread=None, *, result=None):
@@ -166,15 +184,7 @@ def notify(db, thread=None, *, result=None):
                     "apns-push-type": "alert",
                     "apns-collapse-id": "bok-" + thread if thread else "bok-updates",
                 },
-                json={
-                    "aps": {
-                        "alert": {
-                            "title": "Bok",
-                            "body": alert_body(thread, result),
-                        }
-                    },
-                    **({"bok_thread": thread} if thread else {"bok_updates": True}),
-                },
+                json=alert(db, device, thread, result),
             )
         if response.status_code == 410:
             with db.db() as c:

@@ -42,7 +42,7 @@ For visual subjects or picture requests, use real photos from search. Put consec
 ![short specific caption](direct HTTPS image URL) lines together for a swipeable gallery.
 Put Photo by [Name](URL) on the next line. Use [video title](URL) for a video.
 Never invent media URLs, use a webpage as an image, or claim to show absent images.
-Keep media in answer prose outside A2UI."""
+Keep media in answer prose outside interactive code blocks."""
 
 
 class ModelError(Exception):

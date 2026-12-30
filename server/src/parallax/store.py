@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -14,6 +15,31 @@ def job_id(row):
     if row["kind"] == "mail":
         return row["id"]
     return identifier(row["id"], row["body"], row["title"])
+
+
+def topic(question, answer=""):
+    heading = re.match(r"^#{1,3} (.{1,72})$", answer, re.MULTILINE)
+    if heading:
+        return heading[1]
+    short = re.sub(
+        r"^(?:(?:hi|hey|hello|please|well|so|okay|actually|um|i was wondering if|(?:could|would|can) you|help me|show me|tell me about|i was thinking (?:of|about))[\s,.!]+)+",
+        "",
+        question.strip(),
+        flags=re.IGNORECASE,
+    )
+    short = re.sub(
+        r"^(?:what do you know about|when is|where is|what is|what are|tell me everything about|find out about|you should know that)\s+(?:my\s+)?",
+        "",
+        short,
+        flags=re.IGNORECASE,
+    )
+    segments = re.split(r"[?!]|\.\s", short, maxsplit=2)
+    short = segments[0].strip()
+    if short.casefold() in {"me", "myself", "help", "read only"} and len(segments) > 1:
+        short = segments[1].strip() or short
+    words = (short or question).split()
+    title = " ".join(words[:9])[:64].strip(" ,?.")
+    return title[:1].upper() + title[1:] if title else "New chat"
 
 
 class Store:
@@ -70,10 +96,13 @@ class Store:
         finally:
             db.close()
 
-    def history(self, thread, n=100):
+    def history(self, thread, n=100, *, completed_only=False):
         with self.db() as db:
             rows = db.execute(
-                "SELECT * FROM turns WHERE thread=? ORDER BY date DESC LIMIT ?", (thread, n)
+                """SELECT * FROM turns WHERE thread=?
+                   AND (?=0 OR coalesce(json_extract(result,'$.status'),'complete')='complete')
+                   ORDER BY date DESC LIMIT ?""",
+                (thread, completed_only, n),
             )
             return [dict(r) | {"result": json.loads(r["result"])} for r in rows][::-1]
 
@@ -136,7 +165,7 @@ class Store:
                 (turn, thread, question, "", stamp(), json.dumps({"status": "pending"})),
             )
 
-    def finish(self, turn, answer, result, draft=None):
+    def finish(self, turn, answer, result, draft=None, title=None):
         with self.db() as db:
             if draft:
                 db.execute(
@@ -155,12 +184,35 @@ class Store:
                 "UPDATE turns SET answer=?, result=? WHERE id=?", (answer, json.dumps(result), turn)
             )
 
-    def interrupt(self, turn):
+            first = db.execute(
+                "SELECT thread,question FROM turns WHERE thread=(SELECT thread FROM turns WHERE id=?) ORDER BY rowid LIMIT 1",
+                (turn,),
+            ).fetchone()
+            if title and (
+                first["question"].strip().startswith(title.strip().rstrip("…"))
+                or len(title) > 64
+                or title.endswith("?")
+            ):
+                title = None
+            heading = (result.get("canvas") or {}).get("heading")
+            current = title or heading or topic(first["question"], answer)
+            written = db.execute(
+                "UPDATE chats SET title=? WHERE id=? AND title IS NULL",
+                (current, first["thread"]),
+            )
+            if written.rowcount and not heading and not result.get("update"):
+                return current
+
+    def interrupt(self, turn, partial="", steers=None):
         with self.db() as db:
             db.execute(
-                """UPDATE turns SET result='{"status":"interrupted"}'
+                """UPDATE turns SET answer=?,result=?
                 WHERE id=? AND json_extract(result,'$.status')='pending'""",
-                (turn,),
+                (
+                    partial,
+                    json.dumps({"status": "interrupted", **({"steers": steers} if steers else {})}),
+                    turn,
+                ),
             )
 
     def restricted(self, row):
@@ -183,55 +235,67 @@ class Store:
             row = self.get(origin)
         return True
 
-    def recent_chats(self, limit):
-        """Keep the original conversation title even when the latest turn is 'thanks'."""
+    def recent_chats(self, limit, offset=0, archived=False):
         with self.db() as db:
             rows = db.execute(
                 """
-                SELECT thread AS id, 'chat' AS kind,
-                       (SELECT substr(question, 1, 160) FROM turns AS first
-                        WHERE first.thread=latest.thread ORDER BY date,rowid LIMIT 1) AS title,
-                       '' AS body, latest.date, 'Chat' AS source, '{}' AS meta
-                FROM (SELECT thread, max(date) AS date FROM turns
-                      GROUP BY thread ORDER BY date DESC, thread LIMIT ?) AS latest
-                ORDER BY latest.date DESC, thread
-                """,
-                (limit,),
+                SELECT chats.id, 'chat' AS kind, coalesce(chats.title,'New chat') AS title,
+                       '' AS body,max(turns.date) AS date,'Chat' AS source,'{}' AS meta
+                FROM chats JOIN turns ON chats.id=turns.thread WHERE archived=?
+                GROUP BY chats.id ORDER BY date DESC,chats.id LIMIT ? OFFSET ?
+            """,
+                (archived, limit, offset),
             )
-            return [self.unpack(r) for r in rows]
+            return [self.unpack(row) for row in rows]
+
+    def edit_chat(self, thread, *, title=None, archived=None, delete=False):
+        with self.db() as db:
+            if delete:
+                db.execute("DELETE FROM turns WHERE thread=?", (thread,))
+                return db.execute("DELETE FROM chats WHERE id=?", (thread,)).rowcount
+            return db.execute(
+                """
+              UPDATE chats SET title=coalesce(?,title), archived=coalesce(?,archived)
+                WHERE id=?""",
+                (title, archived, thread),
+            ).rowcount
 
     @staticmethod
-    def matching_chats(db, q, limit):
-        # Search the visible content of panels too. Never search operational metadata.
+    def matching_chats(db, q, limit, *, model=False, turn=None, start=None, end=None):
+        # Search questions and visible replies. Never index generated code or tool metadata.
         rows = db.execute(
             """
             WITH content AS (
-              SELECT rowid AS seq, id, thread, question, date, answer ||
-                CASE WHEN ? <> '' AND json_type(result,'$.panel')='object'
-                THEN ' ' || coalesce(json_extract(result,'$.panel.title'),'') || ' ' ||
-                    coalesce((SELECT group_concat(trim(
-                      coalesce(json_extract(value,'$.group'),'') || ' ' ||
-                      coalesce(json_extract(value,'$.label'),'') || ' ' ||
-                      coalesce(json_extract(value,'$.quantity'),'') || ' ' ||
-                      coalesce(json_extract(value,'$.value'),'')
-                    ),' ') FROM json_each(result,'$.panel.items')), '')
-                ELSE '' END AS content
-              FROM turns
+              SELECT turns.rowid AS seq, turns.id, thread, question ||
+                coalesce((SELECT ' ' || group_concat(json_extract(value,'$.text'),' ') FROM
+                  json_each(result,'$.steers')), '') AS question, date,chats.title, answer ||
+                coalesce(' ' || nullif(json_extract(result, '$.canvas.captions'),''), '') AS content
+              FROM turns JOIN chats ON turns.thread=chats.id AND chats.archived=0
+              WHERE (NOT :model OR json_extract(result,'$.status')='complete')
+                AND (:turn IS NULL OR turns.id=:turn)
+                AND (:start IS NULL OR date>=:start) AND (:end IS NULL OR date<:end)
             ), matched AS (
-              SELECT *, row_number() OVER (PARTITION BY thread ORDER BY date DESC, seq DESC) AS rank
+              SELECT *, row_number() OVER (PARTITION BY thread ORDER BY instr(lower(question||' '||content),lower(:q))>0 DESC,date DESC, seq DESC) AS rank
               FROM content
-              WHERE ? = '' OR instr(lower(question||' '||content),lower(?))>0
+              WHERE :q = '' OR instr(lower(question||' '||content||' '||coalesce(title,'')),lower(:q))>0
             )
-            SELECT thread AS id,'chat' AS kind, question AS title,content AS body,date,
+            SELECT CASE WHEN :model THEN 'chat-'||id ELSE thread END AS id,
+              'chat' AS kind, coalesce(title,'New chat') AS title,
+              CASE WHEN :model THEN 'Owner: ' || question || char(10) || 'Bok: ' || content
+                   ELSE question || ' ' || content END AS body,date,
               'Chat' AS source, json_object('match',id) AS meta
-            FROM matched WHERE rank=1 ORDER BY date DESC,thread LIMIT ?
+            FROM matched WHERE rank=1
+            ORDER BY lower(coalesce(title,''))=lower(nullif(:q,'')) DESC,date DESC,id DESC LIMIT :limit
             """,
-            (q, q, q, limit),
+            {"q": q, "limit": limit, "model": model, "turn": turn, "start": start, "end": end},
         )
         for row in rows:
             item = dict(row)
             if not q:
                 item["meta"] = "{}"
+            if turn:
+                yield item
+                continue
             for field in ("title", "body"):
                 text = item[field]
                 offset = max(0, text.lower().find(q.lower()) - 34) if q else 0
@@ -240,11 +304,15 @@ class Store:
                 ]
             yield item
 
-    def search(self, q, kind, limit, offset, *, include_hidden=False):
+    def search(
+        self, q, kind, limit, offset, *, include_hidden=False, model=False, start=None, end=None
+    ):
         items = []
         with self.db() as db:
             if not kind or kind == "chat":
-                items.extend(self.matching_chats(db, q, limit + offset))
+                items.extend(
+                    self.matching_chats(db, q, limit + offset, model=model, start=start, end=end)
+                )
             if kind != "chat":
                 # Filter before pagination. A year of upcoming events or a busy message
                 # thread used to fill pages with records that couldn't be attached.
@@ -270,7 +338,13 @@ class Store:
                     filters.append(
                         "(kind!='discovery' OR coalesce(json_extract(meta,'$.state'),'new')!='dismissed')"
                     )
-                if kind in ("", "attach"):
+                if start:
+                    filters.append("date>=?")
+                    values.append(start)
+                if end:
+                    filters.append("date<?")
+                    values.append(end)
+                if kind in ("", "attach") or (model and kind == "discovery"):
                     filters.append(
                         "(kind!='discovery' OR coalesce(json_extract(meta,'$.state'),'new')!='saved')"
                     )
@@ -281,8 +355,8 @@ class Store:
                     values.append(q)
                 where = " AND ".join(filters) or "1"
                 rows = db.execute(
-                    f"SELECT * FROM records WHERE {where} ORDER BY date DESC,id LIMIT ?",
-                    (*values, limit + offset),
+                    f"SELECT * FROM records WHERE {where} ORDER BY lower(title)=lower(nullif(?,'')) DESC,date DESC,id DESC LIMIT ?",
+                    (*values, q, limit + offset),
                 )
                 items.extend(dict(r) for r in rows)
         items.sort(key=lambda x: x["date"], reverse=True)
@@ -464,8 +538,10 @@ class Store:
         with self.db() as db:
             return [
                 dict(r)
-                for r in db.execute("""SELECT s.source,s.last,s.status, (SELECT count(*) FROM records
-                WHERE source=s.source) AS count FROM sync s ORDER BY s.source""")
+                for r in db.execute("""SELECT s.source,s.last,s.status, CASE WHEN s.source IN ('Telegram','WhatsApp','Calendar') OR
+                    s.source LIKE '% Inbox' OR s.source LIKE '% Sent'
+                THEN (SELECT count(*) FROM records WHERE source=s.source)
+                ELSE s.count END AS count FROM sync s ORDER BY s.source""")
             ]
 
     def dates(self, start, end):

@@ -9,7 +9,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from parallax import api, learning, routing, setup, sources, steps, tools
-from parallax.answers import Output
 
 
 def test_collection_is_not_an_event(tmp_path, monkeypatch):
@@ -116,14 +115,6 @@ async def test_ends_studio_empty_pagination(monkeypatch):
     events = [e async for e in routing.local("query", assistant=Actor())]
     assert calls == ["search_sources"]
     assert events[-1]["text"] == "Done" and any(e.get("ref") == "limit" for e in events)
-
-
-def test_keep_valid_first_panel():
-    answer = Output()
-    answer.feed('<a2ui>root = Timeline("Pack",[{"label":"Soap"}])</a2ui>')
-    answer.feed('<a2ui>root = HTML("oops")</a2ui>')
-    events = list(answer.close())
-    assert answer.panel and events[-1]["type"] == "notice"
 
 
 def test_personal_quote_daily_and_manual(tmp_path):

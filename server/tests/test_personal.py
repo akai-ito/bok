@@ -94,62 +94,44 @@ def test_uploaded_image_or_scanned_page(format):
         assert info["size"] == (60, 50)
 
 
-def test_completion_alert_counts_without_private_text(tmp_path, monkeypatch):
+def test_private_notification_preview(tmp_path, monkeypatch):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     db = make_app(tmp_path, KEY).state.store
+    key = AESGCM.generate_key(bit_length=256)
+    device = {"token": "test", "sandbox": False, "preview_key": base64.b64encode(key).decode()}
     with db.db() as c:
-        c.execute("""INSERT INTO preferences VALUES('personal.push',
-            '{"token":"test","sandbox":false}')""")
+        c.execute("INSERT INTO preferences VALUES('personal.push',?)", (json.dumps(device),))
     cfg = {"team": "test", "topic": "test", "private_key": "test", "key_id": "test"}
     monkeypatch.setattr(personal, "push_config", lambda home: cfg)
     monkeypatch.setattr(personal.jwt, "encode", lambda *args, **kw: "test")
     send = Mock(return_value=Mock(status_code=200))
     monkeypatch.setattr(personal.httpx.Client, "post", send)
-    nodes = [
-        {"component": "Column"},
-        {"component": "Private title"},
-        {"component": "Chart", "title": "Private chart"},
-        {"component": "VegaChart", "spec": {"title": "Private chart"}},
-        {"component": "Checklist", "title": "Private list"},
-    ]
-    result = {
-        "status": "complete",
-        "elapsed": 68.1,
-        "steers": [{"text": "Private follow-up"}],
-        "tools": [{"command": "Private command"}],
-        "attachmentTitle": "Private attachment",
-        "panel": {"createSurface": {"components": nodes}},
-        "citations": [{"title": "Private page", "url": "https://example.org/private"}],
-        "files": [{"name": "Private.pdf"}, {"name": "Private.jpg"}],
-    }
-    personal.notify(db, "thread", result=result)
-    body = "Answered in 1m 8s · Chart · Checklist · 1 source · 2 files"
-    assert send.call_args.kwargs["json"] == {
-        "aps": {"alert": {"title": "Bok", "body": body}},
-        "bok_thread": "thread",
-    }
-    attention.post_update(db, "Private update", files=[{"name": "Private.pdf"}])
-    assert send.call_args.kwargs["json"] == {
-        "aps": {"alert": {"title": "Bok", "body": "New assistant update · 1 file"}},
-        "bok_updates": True,
-    }
-    assert "private" not in str(send.call_args_list).lower()
+    db.begin("first", "thread", "Private question")
+    db.finish(
+        "first",
+        "## **Private answer** [source](https://example.org/x)",
+        {"status": "complete"},
+        title="Sample discussion",
+    )
+    db.begin("next", "thread", "New question")
+    db.finish("next", "Different reply", {"status": "complete"})
 
+    def opened(route):
+        payload = send.call_args.kwargs["json"]
+        assert "Private" not in str(payload)
+        assert len(json.dumps(payload)) < 4096
+        assert payload["aps"]["mutable-content"] == 1
+        sealed = base64.b64decode(payload["bok_preview"])
+        return json.loads(AESGCM(key).decrypt(sealed[:12], sealed[12:], route.encode()))
 
-@pytest.mark.parametrize(
-    "metadata,expected",
-    [
-        ({"elapsed": 0.2}, "Answered in under a second"),
-        ({"elapsed": 59.85}, "Answered in 1m"),
-        ({"elapsed": 5, "citations": [{}, {}]}, "Answered in 5s · 2 sources"),
-        (
-            {"elapsed": "Private", "files": "Private", "panel": {"title": "Private"}},
-            "Your answer is ready",
-        ),
-    ],
-)
-def test_answer_notification_metadata(metadata, expected):
-    assert personal.alert_body("thread", {"status": "complete", **metadata}) == expected
-    assert personal.alert_body(None, {"status": "complete", **metadata}) == "New assistant update"
+    personal.notify(db, "thread", result={"status": "complete", "preview_turn": "first"})
+    assert opened("thread") == {"title": "Sample discussion", "body": "Private answer source"}
+    attention.post_update(db, "Private update")
+    assert opened("updates") == {"title": "Assistant Updates", "body": "Private update"}
+    assert "bok_preview" not in personal.alert(
+        db, device, "other", {"status": "complete", "preview_turn": "first"}
+    )
 
 
 def test_notifications_use_just_finished_turn_and_exclude_temporary(tmp_path, monkeypatch):

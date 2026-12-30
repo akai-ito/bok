@@ -203,7 +203,11 @@ async def test_mail_topic_is_current_private_and_original_is_not_a_model_excerpt
     assert "Show replies in full." not in str(logs(db))
     update = db.history(db.recent_chats(1)[0]["id"])[0]["answer"]
     assert update == f"````email\nCurrent subject\n{original}\n````\n\nSeparate explanation."
-    notify.assert_called_once_with(db, result={"status": "complete", "update": True, "files": []})
+    notify.assert_called_once()
+    assert (
+        notify.call_args.kwargs["result"]["preview_turn"]
+        == db.history(db.recent_chats(1)[0]["id"])[0]["id"]
+    )
 
 
 @pytest.mark.parametrize("incomplete", [None, {"meta": {"complete": True, "truncated": True}}])
@@ -231,7 +235,9 @@ async def test_quiet_mail_note_appears_without_push(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("outgoing", [True, False])
-async def test_discovery_only_enqueues_current_incoming_after_success(tmp_path, monkeypatch, outgoing):
+async def test_discovery_only_enqueues_current_incoming_after_success(
+    tmp_path, monkeypatch, outgoing
+):
     import asyncio
 
     db = enabled(tmp_path, messaging_shadow=False)

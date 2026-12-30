@@ -129,6 +129,19 @@ class Assistant:
         self.workspace.mkdir(mode=0o700, exist_ok=True)
         self.files = []
         self.log = []
+        self.public_topics = []
+
+    def attach_discovery(self, item):
+        from .discovery_context import checked_link, topic_category
+
+        # Only the subject in a server-verified Discovery key has been shared
+        # publicly already. Never pass the attachment's body or rationale.
+        if (
+            item["kind"] == "discovery"
+            and topic_category(item)
+            and checked_link(item["meta"].get("link"))
+        ):
+            self.public_topics.append(item["meta"]["topic"])
 
     def instructions(self):
         zone = self.settings["timezone"]

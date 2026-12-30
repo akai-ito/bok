@@ -66,12 +66,109 @@ async def test_cancel_releases_thread_without_polluting_next_prompt(phone):
         pending.cancel()
         with pytest.raises(asyncio.CancelledError):
             await pending
+    # A lost subscriber isn't a request to stop the search.
+    assert db.existing(turn)["result"]["status"] == "pending"
+    assert (await client.delete(f"/v1/turns/{turn}/generation")).status_code == 204
     assert db.existing(turn)["result"]["status"] == "interrupted"
     assert db.totals()[0]["cancelled"] == 1
     response = await client.post("/v1/chat", json=followup)
     assert response.status_code == 200
     assert json.loads(response.text.splitlines()[-1])["type"] == "done"
     assert json.loads(prompts[-1].splitlines()[-1])["prior"] == []
+
+
+async def test_disconnect_then_resume_same_generation(tmp_path):
+    progress, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def run(mode, task, prompt, **options):
+        calls.append(task)
+        yield {"type": "tool", "label": "Web search", "ref": "s", "state": "finished"}
+        yield {"type": "delta", "text": "First "}
+        progress.set()
+        await release.wait()
+        yield {"type": "delta", "text": "second [source](https://example.org)"}
+
+    key = "test" * 10
+    app = make_app(tmp_path, key, runner=run)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer " + key},
+    ) as client:
+        turn = str(uuid4())
+        path = f"/v1/turns/{turn}/stream"
+        pending = asyncio.create_task(
+            client.post("/v1/chat", json={"turn": turn, "question": "Search"})
+        )
+        await asyncio.wait_for(progress.wait(), timeout=3)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert (await client.get(path + "?after=500")).status_code == 409
+        resumed = asyncio.create_task(client.get(path + "?after=3"))
+        await asyncio.sleep(0.02)
+        release.set()
+        lines = [json.loads(line) for line in (await resumed).text.splitlines()]
+        assert [x["type"] for x in lines] == ["delta", "done"]
+        assert lines[0]["text"].lstrip().startswith("second")
+        result = (await client.get(path)).json()
+        assert result["type"] == "snapshot" and result["text"].startswith("First second")
+        assert result["tools"][0]["ref"] == "s" and len(result["citations"]) == 1
+        assert "binding" not in result
+        assert calls == ["Search"]
+        assert (await client.get(f"/v1/turns/{uuid4()}/stream")).status_code == 404
+
+
+@pytest.mark.parametrize("temporary", [True, False])
+async def test_finishes_with_no_connected_client(tmp_path, temporary):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def run(mode, task, prompt, **options):
+        yield {"type": "delta", "text": "In progress."}
+        started.set()
+        await release.wait()
+        yield {"type": "delta", "text": " Finished."}
+        finished.set()
+
+    key = "test" * 10
+    app = make_app(tmp_path, key, runner=run)
+    turn = str(uuid4())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer " + key},
+    ) as client:
+        request = {"question": "Plan", "turn": turn, "temporary": temporary}
+        subscription = asyncio.create_task(client.post("/v1/chat", json=request))
+        await asyncio.wait_for(started.wait(), timeout=3)
+        subscription.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await subscription
+        assert (await client.post("/v1/chat", json=request)).status_code == 409
+    release.set()
+    await asyncio.wait_for(finished.wait(), timeout=3)
+    db = app.state.store
+    if temporary:
+        assert db.existing(turn) is None
+    else:
+        row = db.existing(turn)
+        assert row["result"]["status"] == "complete" and row["answer"] == "In progress. Finished."
+    usage = db.totals()[0]
+    assert usage["calls"] == 1 and usage["errors"] == usage["cancelled"] == 0
+
+
+async def test_temporary_turn_has_no_reconnect_record(phone):
+    client, db, _, _ = phone
+    turn = str(uuid4())
+    result = await client.post(
+        "/v1/chat", json={"turn": turn, "question": "Hello", "temporary": True}
+    )
+    assert result.status_code == 200
+    assert db.existing(turn) is None
+    assert (await client.get(f"/v1/turns/{turn}/stream")).status_code == 404
 
 
 async def test_partial_draft_fails_without_saving_or_leaking_error(phone):

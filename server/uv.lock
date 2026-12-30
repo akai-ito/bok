@@ -558,6 +558,7 @@ name = "parallax-personal"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "defusedxml" },
     { name = "dkimpy" },
     { name = "fastapi" },
@@ -587,6 +588,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=45" },
     { name = "defusedxml", specifier = ">=0.7" },
     { name = "dkimpy", specifier = ">=1.1.8,<2" },
     { name = "fastapi", specifier = ">=0.115" },

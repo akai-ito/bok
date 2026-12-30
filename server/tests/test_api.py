@@ -6,9 +6,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax.answers import Output
 from parallax.api import make_app
-from parallax.engine import ModelError, public_event
+from parallax.engine import public_event
 from parallax.routing import decision
 
 KEY = "x" * 44
@@ -16,11 +15,15 @@ KEY = "x" * 44
 
 async def response(mode, q, p, **options):
     yield {"type": "model", "label": mode}
+    if not options.get("search"):
+        assert "bok-update" not in p
+        yield {"type": "delta", "text": "Friday works."}
+        return
     yield {"type": "tool", "label": "Search", "state": "started", "ref": "example"}
-    yield {"type": "delta", "text": "A clear trend\n@@p"}
+    yield {"type": "delta", "text": "A clear trend\n```bo"}
     yield {
         "type": "delta",
-        "text": 'anel {"title":"Week","kind":"chart","items":[{"label":"Mon","value":3}]}',
+        "text": 'k\nfunction Answer(){return <Col><Title>Week</Title><BarChart label="Sales" labels={["Mon"]} values={[3]}/></Col>}\n```',
     }
     yield {"type": "usage", "input": 32, "output": 10, "cached": 0}
 
@@ -33,7 +36,9 @@ def client(tmp_path):
 
 
 def events(client, **params):
-    r = client.post("/v1/chat", json={"question": "Show me the trend", **params})
+    r = client.post(
+        "/v1/chat", json={"question": "Show me the trend", "native_answers": True, **params}
+    )
     assert r.status_code == 200
     return list(map(json.loads, r.text.splitlines()))
 
@@ -45,8 +50,8 @@ def test_api_key(client):
 
 def test_chat_search(client):
     e = events(client)
-    assert [x["type"] for x in e] == ["start", "model", "tool", "delta", "usage", "panel", "done"]
-    assert e[3]["text"] == "A clear trend\n"
+    assert [x["type"] for x in e] == ["start", "model", "tool", "delta", "canvas", "usage", "done"]
+    assert e[3]["text"].strip() == "A clear trend"
     thread = e[0]["thread"]
     events(client, thread=thread)
     results = client.get("/v1/search", params={"q": "clear"}).json()
@@ -151,16 +156,17 @@ def test_redact():
     assert "sensitive" not in str(event)
 
 
-def test_panels():
-    for i in range(11):
-        o = Output()
-        raw = 'Text@@panel {"kind":"list","title":"Pack","items":[{"label":"Soap"}]}'
-        assert o.feed(raw[:i]) + o.feed(raw[i:]) == "Text"
-        assert next(o.close())["panel"]["kind"] == "list"
-    o = Output()
-    o.feed('A@@panel {"kind":"html","script":"hello"}')
-    with pytest.raises(ModelError, match="interactive answer"):
-        list(o.close())
+def test_completed_drawing_survives_replay(client):
+    from uuid import uuid4
+
+    turn = str(uuid4())
+    sent = events(client, turn=turn)
+    replay = events(client, turn=turn)
+    view = sent[-1]["canvas"]
+    assert view["complete"] and view["id"] == turn
+    assert next(e["canvas"] for e in replay if e["type"] == "canvas") == view
+    assert replay[-1]["canvas"] == view
+    assert all("function Answer" not in event.get("text", "") for event in replay)
 
 
 async def test_routing(monkeypatch):
@@ -364,18 +370,18 @@ def test_home_and_real_attachment_window(client):
     assert client.get("/v1/search?kind=attach&q=Train").json()[0]["kind"] == "event"
     assert client.get("/v1/search").json()[0]["kind"] != "event"
     home = client.get("/v1/home").json()
-    assert home["recent"][0]["title"] == "The train window"
+    assert home["recent"][0]["title"] == "Week"
     assert not home["recent"][0]["body"] and not home["shelf"]["items"]
     e = events(client, attach=["z"])
     assert e[-1]["attachmentTitle"] == "Yes"
 
 
-def test_thread_title_and_matching_panel(client):
+def test_thread_title_and_matching_drawing(client):
     first = events(client, question="A walk near the summit")
     thread = first[0]["thread"]
     events(client, thread=thread, question="Thanks")
     home = client.get("/v1/home").json()
-    assert home["recent"][0]["title"] == "A walk near the summit"
+    assert home["recent"][0]["title"] == "Week"
     assert not home["recent"][0]["body"] and home["recent"][0]["meta"] == {}
     row = client.get("/v1/search", params={"kind": "chat", "q": "summit"}).json()[0]
     assert row["id"] == thread
@@ -442,8 +448,8 @@ def test_restore_fictional_library_while_database_is_open(client, tmp_path):
 @pytest.mark.parametrize(
     "payload",
     [
-        'Context@@panel {"kind":"chart","title":"Invalid","items":[{"label":"Missing value"}]}',
-        '@@panel {"kind":"list","title":"No draft text","items":[{"label":"A"}]}',
+        "Context\n```bok\nfunction Answer(){}\n```",
+        "```jsx\nfunction Answer(){}\n```",
     ],
 )
 def test_invalid_draft_stops_before_save(tmp_path, payload):
@@ -472,7 +478,7 @@ def test_invalid_draft_stops_before_save(tmp_path, payload):
         assert not db.search("", "draft", 10, 0)
 
 
-def test_usage_counts_first_visible_panel_and_routes_by_engine(tmp_path):
+def test_usage_counts_first_visible_canvas_and_routes_by_engine(tmp_path):
     async def runner(mode, query, prompt, **options):
         yield {
             "type": "tool",
@@ -483,7 +489,7 @@ def test_usage_counts_first_visible_panel_and_routes_by_engine(tmp_path):
         }
         yield {
             "type": "delta",
-            "text": '@@panel {"kind":"list","title":"Packing","items":[{"label":"Umbrella"}]}',
+            "text": "```bok\nfunction Answer(){return <Col><Text>Umbrella</Text></Col>}\n```",
         }
 
     app = make_app(tmp_path, KEY, runner=runner)

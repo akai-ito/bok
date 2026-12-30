@@ -101,7 +101,7 @@ def post_update(db, body, files=(), *, push=True):
     result = {"status": "complete", "update": True, "files": files}
     db.finish(turn, body, result)
     if push:
-        personal.notify(db, result=result)
+        personal.notify(db, result=result | {"preview_turn": turn})
 
 
 INSTRUCTIONS = """
