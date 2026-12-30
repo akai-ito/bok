@@ -27,13 +27,17 @@ public struct DiscoveryDetails: Decodable, Sendable {
     public let gaps: [String]?
   }
 
+  public let restaurant: RestaurantDetails?
+  public var hasReader: Bool { book != nil || restaurant?.branches.isEmpty == false }
   public let book: Book?
   public let origins: [String]
   public let references: [Reference]
   public let images: [Reference]
   public let followUps: [String]
 
-  public var photos: [AnswerMedia] {
+  public var photos: [AnswerMedia] { Self.photos(images) }
+
+  public static func photos(_ images: [Reference]) -> [AnswerMedia] {
     var seen = Set<URL>()
     return images.compactMap { image in
       guard let url = URL(string: image.url), AnswerMedia.canEmbed(url),

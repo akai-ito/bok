@@ -72,3 +72,25 @@ import Testing
   #expect(first.role == "Read first" && first.url.hasSuffix("/one"))
   #expect(first.connection.contains("journey") && first.authors == book.authors)
 }
+
+@Test func restaurantSelectionChangesTheEntireMapsQuery() throws {
+  let raw = """
+    {"origins":[],"images":[],"references":[],"followUps":[],
+     "restaurant":{"preferred":"b","cuisine":"Bakery","checked":"2026-04-12","branches":[
+       {"id":"a","area":"Old Town","address":"10 High St, Old Town","url":"https://example.org/a",
+        "service":[],"gaps":[],"photos":[],"dishes":[],"hours":[],"ratings":[]},
+       {"id":"b","area":"Port","address":"8 Quay, Port","url":"https://example.org/b",
+        "service":[],"gaps":[],"photos":[],"dishes":[],"hours":[],"ratings":[]}]}}
+    """
+  let details = try JSONDecoder().decode(DiscoveryDetails.self, from: Data(raw.utf8))
+  let place = try #require(details.restaurant)
+  #expect(details.hasReader && place.branch(nil)?.id == "b")
+  for branch in place.branches {
+    let url = try #require(place.branch(branch.id)?.googleMaps(name: "Pâté + Salt & Rye"))
+    let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+    #expect(url.host == "www.google.com" && url.path == "/maps/search")
+    #expect(items?.first?.value == "1")
+    #expect(items?.last?.value == "Pâté + Salt & Rye, " + branch.address)
+    #expect(!url.absoluteString.contains("+"))
+  }
+}
