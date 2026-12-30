@@ -14,16 +14,16 @@ public struct DiscoveryDetails: Decodable, Sendable {
       public let pages: Int?
     }
 
-    public struct Similar: Decodable, Sendable {
-      public let title, connection, url: String
+    public struct Related: Decodable, Sendable {
+      public let role, title, connection, url: String
       public let authors: [String]
     }
 
     public let authors: [String]
-    public let subtitle, illustrator, translator, prerequisite: String?
+    public let subtitle, illustrator, translator, startingPoint: String?
     public let edition: Edition
     public let sample, buy, checked: String?
-    public let similar: Similar?
+    public let related: [Related]?
     public let gaps: [String]?
   }
 

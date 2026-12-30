@@ -54,5 +54,21 @@ import Testing
   let book = try #require(details.book)
   #expect(book.authors == ["A. Birch", "T. Reed"])
   #expect(book.translator == "P. Lane" && book.illustrator == nil)
-  #expect(book.edition.pages == 120 && book.similar == nil)
+  #expect(book.edition.pages == 120 && book.related == nil)
+}
+
+@Test func relatedReadingKeepsTheReasonAndTheSource() throws {
+  let raw = """
+    {"origins":[],"images":[],"references":[],"followUps":[],
+     "book":{"authors":["A. Birch"],"startingPoint":"Start with the first volume.",
+     "edition":{"imprint":"Paper","url":"https://example.org/two"},
+     "related":[{"title":"The Valley","role":"Read first","authors":["A. Birch"],
+     "url":"https://example.org/one","connection":"The story starts with the journey south."}]}}
+    """
+  let details = try JSONDecoder().decode(DiscoveryDetails.self, from: Data(raw.utf8))
+  let book = try #require(details.book)
+  #expect(book.startingPoint == "Start with the first volume.")
+  let first = try #require(book.related?.first)
+  #expect(first.role == "Read first" && first.url.hasSuffix("/one"))
+  #expect(first.connection.contains("journey") && first.authors == book.authors)
 }

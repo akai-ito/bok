@@ -8,7 +8,7 @@ struct BookReading: View {
   let ask: (String) -> Void
 
   private enum Panel: String, Identifiable {
-    case edition = "This edition", similar = "Similar books", sources = "Sources"
+    case edition = "This edition", related = "Related books", sources = "Sources"
     case why = "Why this?", ask = "Ask Bok"
     var id: String { rawValue }
   }
@@ -58,12 +58,6 @@ struct BookReading: View {
           }
         }
       }
-      if let text = book.prerequisite {
-        VStack(alignment: .leading, spacing: Measure.gap) {
-          Text("Before you start").font(TypeStyle.headline)
-          Text(text).font(TypeStyle.body).lineSpacing(3)
-        }
-      }
       VStack(alignment: .leading, spacing: Measure.inset) {
         Divider()
         Button { panel = .edition } label: {
@@ -109,7 +103,7 @@ struct BookReading: View {
   }
 
   @ViewBuilder private var tools: some View {
-    if book.similar != nil { tool(.similar) }
+    if book.startingPoint != nil || book.related?.isEmpty == false { tool(.related) }
     tool(.sources)
     if item.meta?.why?.isEmpty == false || !details.origins.isEmpty { tool(.why) }
     tool(.ask)
@@ -135,12 +129,32 @@ struct BookReading: View {
       if ![book.buy, book.sample].contains(edition.url) {
         link("View at " + edition.imprint, edition.url)
       }
-    case .similar:
-      if let other = book.similar {
-        Text(other.title).font(TypeStyle.readingRow)
-        credit(other.authors.formatted(.list(type: .and)))
-        Text(other.connection).lineSpacing(3)
-        link("View book", other.url)
+    case .related:
+      if let start = book.startingPoint {
+        VStack(alignment: .leading, spacing: Measure.gap) {
+          Text("Where to start").font(TypeStyle.headline).accessibilityAddTraits(.isHeader)
+          Text(verbatim: start).lineSpacing(3).foregroundStyle(Ink.passage)
+        }
+      }
+      ForEach(book.related ?? [], id: \.url) { other in
+        if let url = URL(string: other.url), AnswerMedia.canEmbed(url) {
+          Divider()
+          VStack(alignment: .leading, spacing: Measure.gap) {
+            Text(verbatim: other.role).font(TypeStyle.filter).foregroundStyle(Ink.Data.water)
+            Link(destination: url) {
+              HStack {
+                VStack(alignment: .leading, spacing: Measure.tight) {
+                  Text(verbatim: other.title).font(TypeStyle.readingRow)
+                  credit(other.authors.formatted(.list(type: .and)))
+                }
+                Spacer()
+                Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(Ink.secondary)
+              }.frame(minHeight: Measure.hit).contentShape(Rectangle())
+            }.buttonStyle(.plain).multilineTextAlignment(.leading)
+              .accessibilityHint(url.host ?? "").accessibilityIdentifier("Related book source")
+            Text(verbatim: other.connection).foregroundStyle(Ink.passage).lineSpacing(3)
+          }
+        }
       }
     case .sources:
       if let checked = book.checked, let date = LibraryGroup.date(checked) {
@@ -194,45 +208,60 @@ private struct BookArt: View {
   let art: AnswerMedia
   let credit: String?
   let ratio: CGFloat
-  @State private var image: UIImage?
-  @State private var showing = false
+  private struct Selection: Identifiable {
+    let image: UIImage
+    let id: URL
+  }
+  @State private var selected: Selection?
+
+  var body: some View {
+    Color.clear.aspectRatio(ratio, contentMode: .fit).overlay {
+      WebPhoto(item: art, compact: true, open: { image in
+        selected = Selection(image: image, id: art.url)
+      }, uncropped: true)
+    }
+    .fullScreenCover(item: $selected) { selection in
+      BookViewer(image: selection.image, caption: art.caption, credit: credit)
+    }
+  }
+}
+
+private struct BookViewer: View {
+  let image: UIImage
+  let caption: String
+  let credit: String?
+  @Environment(\.dismiss) private var dismiss
   @State private var zoom: CGFloat = 1
   @GestureState private var pinch: CGFloat = 1
 
   var body: some View {
-    Color.clear.aspectRatio(ratio, contentMode: .fit).overlay {
-      WebPhoto(item: art, compact: true, open: { image = $0; showing = true }, uncropped: true)
-    }
-    .fullScreenCover(isPresented: $showing, onDismiss: { zoom = 1 }) {
-      NavigationStack {
-        VStack(spacing: Measure.inset) {
-          if let image {
-            GeometryReader { frame in
-              let scale = min(5, max(1, zoom * pinch))
-              ScrollView([.horizontal, .vertical]) {
-                Image(uiImage: image).resizable().scaledToFit()
-                  .frame(width: frame.size.width * scale, height: frame.size.height * scale)
-                  .accessibilityLabel(art.caption).accessibilityIdentifier("Full photo")
-              }.defaultScrollAnchor(.center).scrollIndicators(.hidden)
-                .simultaneousGesture(MagnifyGesture()
-                  .updating($pinch) { value, state, _ in state = value.magnification }
-                  .onEnded { zoom = min(5, max(1, zoom * $0.magnification)) })
-                .onTapGesture(count: 2) { zoom = zoom > 1 ? 1 : 2 }
-            }
-          }
-          if let credit, let url = URL(string: credit), AnswerMedia.canEmbed(url) {
-            Link(art.caption, destination: url).font(TypeStyle.detail).padding(.horizontal)
-              .multilineTextAlignment(.center).frame(minHeight: Measure.hit)
-          }
-        }.toolbar {
-          ToolbarItem(placement: .cancellationAction) {
-            Button("Close viewer", systemImage: "xmark") { showing = false }
-          }
-          ToolbarItem(placement: .primaryAction) {
-            Button(zoom > 1 ? "Fit image" : "Zoom in",
-              systemImage: zoom > 1 ? "minus.magnifyingglass" : "plus.magnifyingglass") {
-              zoom = zoom > 1 ? 1 : 2
-            }
+    NavigationStack {
+      VStack(spacing: Measure.inset) {
+        GeometryReader { frame in
+          let scale = min(5, max(1, zoom * pinch))
+          let fit = min(frame.size.width / image.size.width, frame.size.height / image.size.height)
+          ScrollView([.horizontal, .vertical]) {
+            Image(uiImage: image).resizable()
+              .frame(width: image.size.width * fit * scale, height: image.size.height * fit * scale)
+              .accessibilityLabel(caption).accessibilityIdentifier("Full photo")
+          }.defaultScrollAnchor(.center).scrollIndicators(.hidden)
+            .simultaneousGesture(MagnifyGesture()
+              .updating($pinch) { value, state, _ in state = value.magnification }
+              .onEnded { zoom = min(5, max(1, zoom * $0.magnification)) })
+            .onTapGesture(count: 2) { zoom = zoom > 1 ? 1 : 2 }
+        }
+        if let credit, let url = URL(string: credit), AnswerMedia.canEmbed(url) {
+          Link(caption, destination: url).font(TypeStyle.detail).padding(.horizontal)
+            .multilineTextAlignment(.center).frame(minHeight: Measure.hit)
+        }
+      }.toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Close viewer", systemImage: "xmark") { dismiss() }
+        }
+        ToolbarItem(placement: .primaryAction) {
+          Button(zoom > 1 ? "Fit image" : "Zoom in",
+            systemImage: zoom > 1 ? "minus.magnifyingglass" : "plus.magnifyingglass") {
+            zoom = zoom > 1 ? 1 : 2
           }
         }
       }
