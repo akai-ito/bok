@@ -202,6 +202,53 @@ struct HealthWeekdays: View {
   }
 }
 
+// The date and totals occupy the edges. Lift those labels only when an icon needs
+// their space, so even a late-night session stays directly above its time band.
+private struct TimelineHeader: Layout {
+  let blocks: [HealthDay.TimelineBlock]
+  static let inset: CGFloat = 11
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    arrange(proposal.width ?? 320, subviews, nil)
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    _ = arrange(bounds.width, subviews, bounds.origin)
+  }
+
+  private func arrange(_ width: CGFloat, _ views: Subviews, _ origin: CGPoint?) -> CGSize {
+    let w = width.isFinite ? max(0, width) : 320
+    let track = max(1, w - Self.inset * 2)
+    let left = views[0].sizeThatFits(.unspecified)
+    let right = views[1].sizeThatFits(.unspecified)
+    let line = max(20, left.height, right.height)
+    let rows = HealthDay.timelineRows(blocks, minimumHours: 24 * 30 / track)
+    let centers = blocks.map { Self.inset + track * $0.midpoint / 30 }
+    var top = rows.max() ?? 0
+    for i in centers.indices where centers[i] < left.width + 14 || centers[i] > w - right.width - 14 {
+      top = max(top, rows[i] + 1)
+    }
+    let wrap = left.width + right.width + 6 > w
+    let height = line * CGFloat(top + (wrap ? 2 : 1))
+    if let origin {
+      let y = origin.y + line / 2
+      views[0].place(at: CGPoint(x: origin.x, y: y), anchor: .leading, proposal: .unspecified)
+      views[1].place(
+        at: CGPoint(x: origin.x + w, y: wrap ? y + line : y), anchor: .trailing,
+        proposal: .unspecified)
+      for (i, icon) in views.dropFirst(2).enumerated() {
+        let bottom = origin.y + height - line / 2
+        icon.place(
+          at: CGPoint(x: origin.x + centers[i], y: bottom - CGFloat(rows[i]) * line),
+          anchor: .center, proposal: .unspecified)
+      }
+    }
+    return CGSize(width: w, height: height)
+  }
+}
+
 struct HealthChart: View {
   let window: HealthWindow
   let days: [HealthDay]
@@ -366,29 +413,36 @@ struct HealthChart: View {
       HStack(spacing: 0) {
         ForEach(0..<6, id: \.self) { i in
           if i != 0 { Spacer(minLength: 1) }
-          Text(["18", "00", "06", "12", "18", "24"][i])
+          Text(["18", "00", "06", "12", "18", "24"][i]).frame(width: TimelineHeader.inset * 2)
         }
-      }.font(.caption2.monospacedDigit()).foregroundStyle(Ink.secondary)
+      }.font(.caption2.monospacedDigit()).foregroundStyle(Ink.secondary).padding(.horizontal, 5)
       ForEach(Array(window.days.enumerated()), id: \.element) { i, date in
         if i < days.count {
           let day = days[i]
+          let blocks = day.timelineBlocks
+          let untimed = day.training.filter { $0.start == nil }
           Button {
             selected = date
           } label: {
-            VStack(alignment: .leading, spacing: 4) {
-              HStack(spacing: 5) {
+            VStack(alignment: .leading, spacing: 3) {
+              TimelineHeader(blocks: blocks) {
                 Text(date, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
-                Spacer(minLength: 2)
-                if showSteps, let steps = day.steps {
-                  Label(Int(steps).formatted(), systemImage: "figure.walk").foregroundStyle(
-                    Ink.Data.steps)
+                HStack(spacing: 5) {
+                  if let first = untimed.first {
+                    Image(systemName: first.symbol).foregroundStyle(Ink.Data.movement(first.name))
+                    if untimed.count > 1 { Text(untimed.count.formatted()) }
+                  }
+                  if showSteps, let steps = day.steps {
+                    Label(Int(steps).formatted(), systemImage: "figure.walk")
+                      .foregroundStyle(Ink.Data.steps)
+                  }
+                  if useHealth {
+                    Text(healthDuration(day.slept)).foregroundStyle(Ink.secondary).monospacedDigit()
+                  }
                 }
-                ForEach(day.activities.prefix(4)) { event in
-                  event.icon.foregroundStyle(event.color)
-                }
-                if day.activities.count > 4 { Text("+\(day.activities.count-4)") }
-                if useHealth {
-                  Text(healthDuration(day.slept)).foregroundStyle(Ink.secondary).monospacedDigit()
+                ForEach(blocks) { block in
+                  block.activity.icon.font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(block.activity.color).accessibilityHidden(true)
                 }
               }.font(.caption.weight(.medium)).dynamicTypeSize(...DynamicTypeSize.xxLarge)
               Canvas { ctx, frame in
@@ -396,7 +450,9 @@ struct HealthChart: View {
                   let x = start * frame.width / 30
                   let length = (min(30, end) - start) * frame.width / 30
                   guard length > 0 else { return }
-                  let rect = CGRect(x: x, y: 0, width: max(1.5, length), height: frame.height)
+                  let width = max(1.5, length)
+                  let rect = CGRect(
+                    x: x + (length - width) / 2, y: 0, width: width, height: frame.height)
                   ctx.fill(
                     Path(roundedRect: rect, cornerRadius: min(2, length / 3)), with: .color(color))
                 }
@@ -408,10 +464,11 @@ struct HealthChart: View {
                     x: Double(i) * frame.width / 5, y: 0, width: 1, height: frame.height)
                   ctx.fill(Path(r), with: .color(Ink.primary.opacity(0.16)))
                 }
-                for block in day.timelineBlocks {
+                for block in blocks {
                   band(block.hour, block.endHour, block.activity.color)
                 }
-              }.frame(height: 12).background(Ink.quietControl).clipShape(.rect(cornerRadius: 4))
+              }.padding(.horizontal, TimelineHeader.inset).frame(height: 12)
+                .background(Ink.quietControl).clipShape(.rect(cornerRadius: 4))
             }.padding(.horizontal, 5).frame(minHeight: 46).contentShape(Rectangle())
               .background(
                 selected == date ? Ink.primary.opacity(0.17) : .clear, in: .rect(cornerRadius: 10))

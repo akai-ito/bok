@@ -46,7 +46,7 @@ struct HealthWindowTests {
     #expect(HealthPeriod.groups(days, monthly: false).first?.trained == 0)
   }
 
-  @Test func timelineKeepsMorningAndEveningSeparateAndGroupsNearbyStarts() {
+  @Test func timelineKeepsBothWorkoutsAboveTheirOwnTimeBands() {
     let calendar = Calendar(identifier: .gregorian)
     let date = calendar.startOfDay(for: last)
     var day = HealthDay(date)
@@ -63,9 +63,9 @@ struct HealthWindowTests {
     let blocks = day.timelineBlocks
     #expect(blocks.count == 3)
     #expect(abs(blocks[0].endHour - blocks[0].hour - 1.0 / 3) < 0.0001)
-    let marks = HealthDay.timelineMarks(blocks, minimumHours: 2).workouts
-    #expect(marks.map(\.hour) == [14.5, 27])
-    #expect(marks.map(\.count) == [2, 1])
+    #expect(blocks.map(\.hour) == [14.5, 15, 27])
+    #expect(HealthDay.timelineRows(blocks, minimumHours: 2) == [0, 1, 0])
+    #expect(HealthDay.timelineRows(blocks, minimumHours: 0.5) == [0, 0, 0])
     #expect(day.training.count == 4)
     #expect(day.seconds == 4500)
   }
@@ -85,14 +85,11 @@ struct HealthWindowTests {
     #expect(blocks[1].hour == 14.5)
     #expect(abs(blocks[1].endHour - 14.5 - 1.0 / 6) < 0.0001)
     #expect(blocks.last?.endHour == 30)
-    let marks = HealthDay.timelineMarks(blocks, minimumHours: 2)
-    #expect(marks.stacked)
-    #expect(marks.meditations.map(\.count) == [2, 1])
-    #expect(marks.workouts.map(\.count) == [1])
+    #expect(HealthDay.timelineRows(blocks, minimumHours: 2) == [0, 1, 2, 0])
     #expect(day.seconds == 1800)
     #expect(day.mindfulSeconds == 1500)
     day.moves = []
-    #expect(!HealthDay.timelineMarks(day.timelineBlocks, minimumHours: 2).stacked)
+    #expect(HealthDay.timelineRows(day.timelineBlocks, minimumHours: 2) == [0, 1, 0])
   }
 
   @Test func localDaysSurviveDaylightSaving() {

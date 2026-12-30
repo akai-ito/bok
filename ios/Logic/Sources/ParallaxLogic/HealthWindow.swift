@@ -220,7 +220,6 @@ public struct HealthDay: Sendable, Identifiable {
     public let hour: Double
     public var endHour: Double { min(30, hour + activity.seconds / 3600) }
     public var midpoint: Double { (hour + endHour) / 2 }
-    public fileprivate(set) var count = 1
   }
 
   public var timelineBlocks: [TimelineBlock] {
@@ -229,27 +228,18 @@ public struct HealthDay: Sendable, Identifiable {
     }.sorted { $0.midpoint < $1.midpoint }
   }
 
-  // Only group nearby icons of the same kind. Keep all the time bands at true scale.
-  public static func timelineMarks(_ blocks: [TimelineBlock], minimumHours: Double)
-    -> (workouts: [TimelineBlock], meditations: [TimelineBlock], stacked: Bool)
-  {
-    func grouped(_ meditation: Bool) -> [TimelineBlock] {
-      var groups: [TimelineBlock] = []
-      for mark in blocks where mark.activity.isMeditation == meditation {
-        if let last = groups.last, mark.midpoint - last.midpoint < minimumHours {
-          groups[groups.count - 1].count += 1
-        } else {
-          groups.append(mark)
-        }
+  // Blocks arrive in midpoint order. Place each symbol in the closest free row above
+  // the track, keeping its exact horizontal position even for consecutive workouts.
+  public static func timelineRows(_ blocks: [TimelineBlock], minimumHours: Double) -> [Int] {
+    var last: [Double] = []
+    return blocks.map { block in
+      if let row = last.firstIndex(where: { block.midpoint - $0 >= minimumHours }) {
+        last[row] = block.midpoint
+        return row
       }
-      return groups
+      last.append(block.midpoint)
+      return last.count - 1
     }
-    let workouts = grouped(false)
-    let meditations = grouped(true)
-    let stacked = meditations.contains { session in
-      workouts.contains { abs($0.midpoint - session.midpoint) < minimumHours }
-    }
-    return (workouts, meditations, stacked)
   }
 
   public var training: [Movement] { moves.filter { $0.name != "Walking" } }
