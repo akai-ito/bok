@@ -99,3 +99,31 @@ def test_supplements_match_the_source_and_never_leak_local_paths(tmp_path):
     page = editions.edition(db)
     assert "private.jpg" not in json.dumps(page)
     assert page["items"][0]["meta"]["edition"]["headline"] == "One line"
+
+
+def test_arrival_preserves_comparison_until_read_or_source_changes(tmp_path):
+    import json
+
+    db = Store(tmp_path)
+    one, two = story("Exhibit", "venue"), story("Illustrations")
+    db.put([one, two])
+    root = tmp_path / "discovery-editions"
+    root.mkdir()
+    comparison = {
+        "asOf": two["date"],
+        "question": "How is a study different from a finished drawing?",
+        "parts": [{"id": x["id"], "date": x["date"], "quote": x["body"]} for x in (one, two)],
+    }
+    (root / "features.json").write_text(json.dumps({"comparison": comparison}))
+    old = editions.edition(db)["connection"]
+    assert old
+    db.put([story("Unrelated", "company", priority=0)])
+    assert editions.edition(db)["connection"] == old
+    for state in ("read", "hidden", "later"):
+        discoveries.respond(db, one["id"], state)
+        assert editions.edition(db)["connection"] is None
+    discoveries.respond(db, one["id"], "unread")
+    assert editions.edition(db)["connection"] == old
+    two["body"] = "The page changed."
+    db.put([two])
+    assert not editions.edition(db)["connection"]

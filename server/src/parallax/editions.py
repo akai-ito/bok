@@ -187,7 +187,13 @@ def connection(db, items, notes, features):
     # A commissioned comparison is specific to the original batch. A later issue
     # can draw a second piece from an older week, without loading that whole week.
     feature = notes.get("connection")
-    if items and (manual := features.get("comparison")) and manual["asOf"] == items[0]["date"]:
+    # Ordinary arrivals should not expire a commissioned comparison. Its evidence
+    # is checked again below. A new accepted comparison can take its place.
+    if (
+        not feature
+        and (manual := features.get("comparison"))
+        and any(row["date"] == manual["asOf"] for row in items)
+    ):
         feature = manual
     if not feature:
         return None
