@@ -41,8 +41,11 @@ extension Ink.Data {
 func healthDuration(_ seconds: Double?) -> String {
   guard let seconds else { return "—" }
   if seconds == 0 { return "0h" }
-  let minutes = Int((seconds / 60).rounded())
-  if minutes == 0 && seconds > 0 { return "<1 min" }
+  return healthMinutes(Int((seconds / 60).rounded()))
+}
+
+private func healthMinutes(_ minutes: Int) -> String {
+  if minutes == 0 { return "<1 min" }
   return minutes >= 60 ? "\(minutes/60)h \(minutes%60)m" : "\(minutes) min"
 }
 
@@ -92,13 +95,14 @@ struct SleepStages: View {
   }
 
   var body: some View {
+    let breakdown = SleepBreakdown(sessions)
     VStack(alignment: .leading, spacing: 14) {
       Text("Sleep stages").font(TypeStyle.headline)
-      ForEach(sessions) { session in
+      ForEach(Array(sessions.enumerated()), id: \.element.id) { i, session in
         VStack(alignment: .leading, spacing: 7) {
           if sessions.count > 1 {
             LabeledContent {
-              Text(healthDuration(session.seconds)).foregroundStyle(Ink.primary)
+              Text(healthMinutes(breakdown.sessionMinutes[i])).foregroundStyle(Ink.primary)
             } label: {
               Text(session.timeRange).foregroundStyle(Ink.secondary)
             }.font(TypeStyle.filter).monospacedDigit()
@@ -115,13 +119,9 @@ struct SleepStages: View {
           }
         }
       }
-      let parts = sessions.flatMap(\.parts)
       LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), alignment: .leading)], spacing: 8) {
         ForEach([SleepPart.Stage.deep, .core, .rem, .awake, .unspecified], id: \.self) { stage in
-          let length = parts.filter { $0.stage == stage }.reduce(0) {
-            $0 + $1.end.timeIntervalSince($1.start)
-          }
-          if length > 0 {
+          if let length = breakdown.stageSeconds[stage], length > 0 {
             VStack(alignment: .leading, spacing: 3) {
               HStack(spacing: 4) {
                 Circle().fill(Ink.Data.stage(stage)).frame(width: 7, height: 7)
@@ -185,6 +185,11 @@ extension HealthWindow {
 }
 
 extension HealthDay {
+  var sleepDuration: String {
+    guard let slept else { return "—" }
+    return slept == 0 ? "0h" : healthMinutes(SleepBreakdown(sleepSessions).minutes)
+  }
+
   var sleepSummary: String? {
     let sessions = sleepSessions
     return sessions.count > 1 ? healthCount(sessions.count, "session") : sessions.first?.timeRange
@@ -199,7 +204,7 @@ extension HealthDay {
     return
       ([
         id.formatted(date: .complete, time: .omitted),
-        slept == nil ? "No sleep reading" : healthDuration(slept) + " sleep",
+        slept == nil ? "No sleep reading" : sleepDuration + " sleep",
         sleepSessions.count > 1 ? healthCount(sleepSessions.count, "sleep session") : nil,
       ].compactMap { $0 } + sessions).joined(separator: ", ")
   }
@@ -458,7 +463,7 @@ struct HealthChart: View {
                       .foregroundStyle(Ink.Data.steps)
                   }
                   if useHealth {
-                    Text(healthDuration(day.slept)).foregroundStyle(Ink.secondary).monospacedDigit()
+                    Text(day.sleepDuration).foregroundStyle(Ink.secondary).monospacedDigit()
                   }
                 }
                 ForEach(blocks) { block in

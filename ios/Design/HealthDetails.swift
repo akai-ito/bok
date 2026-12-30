@@ -81,7 +81,7 @@ struct HealthJournal: View {
             HealthLine(
               title: "Sleep",
               note: day.sleepSummary ?? (day.slept == 0 ? "Included in average" : "No reading"),
-              value: healthDuration(day.slept), symbol: "moon.fill", color: Ink.Data.sleep
+              value: day.sleepDuration, symbol: "moon.fill", color: Ink.Data.sleep
             ) { open(.night(day.id)) }
           }
           ForEach(items) { item in
@@ -197,7 +197,7 @@ struct HealthDetails<Extra: View>: View {
             let sessions = day.sleepSessions
             Text(date, style: .date).font(TypeStyle.label)
             HealthPair(
-              left: "Time asleep", value: healthDuration(day.slept),
+              left: "Time asleep", value: day.sleepDuration,
               right: sessions.count > 1 ? "Sessions" : (sessions.isEmpty ? "" : "Sleep window"),
               other: sessions.count > 1 ? String(sessions.count) : (sessions.first?.timeRange ?? ""))
             if day.slept == 0 {
@@ -357,7 +357,7 @@ private struct SleepHistory: View {
               Text(day.id, format: .dateTime.day()).foregroundStyle(Ink.secondary)
             }.frame(maxWidth: .infinity).frame(height: 83).contentShape(Rectangle()).font(.caption)
           }.accessibilityLabel(
-            day.id.formatted(date: .complete, time: .omitted) + ", " + healthDuration(day.slept)
+            day.id.formatted(date: .complete, time: .omitted) + ", " + day.sleepDuration
           ).accessibilityIdentifier("Sleep day " + String(window.calendar.component(.day, from: day.id)))
         }
       }.dynamicTypeSize(...DynamicTypeSize.xxLarge).buttonStyle(.plain)
@@ -367,7 +367,7 @@ private struct SleepHistory: View {
         ForEach(days.reversed()) { day in
           HealthLine(
             title: day.id.formatted(date: .abbreviated, time: .omitted),
-            note: day.sleepSummary ?? "", value: healthDuration(day.slept), symbol: "moon.fill",
+            note: day.sleepSummary ?? "", value: day.sleepDuration, symbol: "moon.fill",
             color: Ink.Data.sleep
           ) { open(.night(day.id)) }
         }

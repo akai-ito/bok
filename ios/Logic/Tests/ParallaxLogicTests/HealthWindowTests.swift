@@ -144,6 +144,28 @@ struct HealthWindowTests {
     #expect(days[2].sleepSessions.isEmpty)
   }
 
+  @Test func displayedSleepAddsUpAcrossStagesAndSessionsButAveragesKeepSeconds() {
+    func at(_ seconds: Double) -> Date { last.addingTimeInterval(seconds) }
+    var day = HealthDay(last)
+    day.sleep = [
+      .init(.core, at(0), at(615)), .init(.awake, at(615), at(816)),
+      .init(.rem, at(816), at(2052)), .init(.core, at(7000), at(7623)),
+    ]
+    let breakdown = SleepBreakdown(day.sleepSessions)
+    #expect(breakdown.stageSeconds == [.core: 1238, .rem: 1236, .awake: 201])
+    #expect(breakdown.minutes == 42)
+    #expect(breakdown.sessionMinutes == [31, 11])
+    #expect([day].mean(\.slept) == 2474)
+
+    day.sleep = [
+      .init(.unspecified, at(0), at(635)), .init(.unspecified, at(5000), at(5635)),
+    ]
+    let generic = SleepBreakdown(day.sleepSessions)
+    #expect(generic.minutes == 21)
+    #expect(generic.sessionMinutes == [11, 10])
+    #expect(SleepBreakdown([]).sessionMinutes.isEmpty)
+  }
+
   @Test func sleepBreaksDoNotCountAsSleepOrCreatePhantomSessions() {
     func at(_ minute: Int) -> Date { last.addingTimeInterval(Double(minute * 60)) }
     let nights = SleepPart.nights([

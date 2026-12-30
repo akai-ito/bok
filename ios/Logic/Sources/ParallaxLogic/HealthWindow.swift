@@ -137,6 +137,37 @@ public struct SleepSession: Identifiable, Sendable {
   }
 }
 
+// Round each stage once per wake date. Keep the exact timestamps and durations
+// for charts and averages, but let the numbers a person can see add up.
+public struct SleepBreakdown: Sendable {
+  public let stageSeconds: [SleepPart.Stage: TimeInterval]
+  public let sessionMinutes: [Int]
+  public var minutes: Int { sessionMinutes.reduce(0, +) }
+
+  public init(_ sessions: [SleepSession]) {
+    var stages: [SleepPart.Stage: [TimeInterval]] = [:]
+    for (i, session) in sessions.enumerated() {
+      for part in session.parts {
+        stages[part.stage, default: Array(repeating: 0, count: sessions.count)][i] +=
+          part.end.timeIntervalSince(part.start)
+      }
+    }
+    stageSeconds = stages.mapValues { $0.reduce(0, +) }
+    var minutes = Array(repeating: 0, count: sessions.count)
+    for (stage, seconds) in stages where stage != .awake {
+      let whole = seconds.map { Int($0 / 60) }
+      for i in minutes.indices { minutes[i] += whole[i] }
+      // Give leftover minutes to the largest fractions of this stage.
+      let leftover = Int((seconds.reduce(0, +) / 60).rounded()) - whole.reduce(0, +)
+      let fractions = seconds.map { $0.truncatingRemainder(dividingBy: 60) }
+      for i in minutes.indices.sorted(by: { fractions[$0] > fractions[$1] }).prefix(leftover) {
+        minutes[i] += 1
+      }
+    }
+    sessionMinutes = minutes
+  }
+}
+
 public struct HeartZone: Identifiable, Equatable, Sendable {
   public let id: Int
   public let seconds: Double
