@@ -7,105 +7,63 @@ import XCTest
     let tab = app.buttons["Health"]
     XCTAssertTrue(tab.waitForExistence(timeout: 8))
     tab.tap()
-    let chart = app.descendants(matching: .any)["Sleep and training"].firstMatch
-    XCTAssertTrue(chart.waitForExistence(timeout: 5))
-    let comparison = app.descendants(matching: .any).matching(
-      NSPredicate(format: "label BEGINSWITH 'Average sleep,' AND label CONTAINS ' versus '")
-    ).firstMatch
-    XCTAssertTrue(comparison.exists)
-    let overview = XCTAttachment(screenshot: app.screenshot())
-    overview.name = "Overview"
-    overview.lifetime = .keepAlways
-    add(overview)
-    let before = chart.value as? String
-    let point = chart.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.3))
-    point.press(forDuration: 0.15, thenDragTo: chart.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.32)))
-    XCTAssertNotEqual(chart.value as? String, before)
-    chart.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.32)).tap()
-    XCTAssertEqual(chart.value as? String, before)
-    point.tap()
-    XCTAssertNotEqual(chart.value as? String, before)
-    point.tap()
-    XCTAssertEqual(chart.value as? String, before)
-    app.buttons["7 days"].firstMatch.tap()
-    XCTAssertFalse(app.staticTexts["Core"].exists)
-    XCTAssertFalse(comparison.exists)
-    let mindfulDays = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Meditation at '"))
-    XCTAssertEqual(mindfulDays.count, 5)
-    let weekly = XCTAttachment(screenshot: app.screenshot())
-    weekly.name = "Week"
-    weekly.lifetime = .keepAlways
-    add(weekly)
-    let meditation = app.buttons["Meditation history"].firstMatch
-    XCTAssertTrue(meditation.waitForExistence(timeout: 4))
-    meditation.tap()
-    XCTAssertTrue(app.navigationBars["Meditation"].waitForExistence(timeout: 4))
-    XCTAssertTrue(app.staticTexts["55 min · 5 days"].waitForExistence(timeout: 3))
-    let sessions = XCTAttachment(screenshot: app.screenshot())
-    sessions.name = "Meditation"
-    sessions.lifetime = .keepAlways
-    add(sessions)
-    app.buttons["Done"].firstMatch.tap()
-    let day = app.buttons.matching(NSPredicate(format: "label CONTAINS ', ' AND label CONTAINS ' sleep,'")).firstMatch
-    XCTAssertTrue(day.waitForExistence(timeout: 3))
-    day.tap()
-    XCTAssertTrue(day.isSelected)
-    XCTAssertTrue(app.staticTexts["Sleep stages"].waitForExistence(timeout: 3))
-    day.tap()
-    XCTAssertFalse(day.isSelected)
-    let mixed = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Running at ' AND label CONTAINS 'Strength at '")).firstMatch
-    XCTAssertTrue(mixed.waitForExistence(timeout: 3))
-    XCTAssertFalse(app.staticTexts["4.7 km"].exists)
-    mixed.tap()
-    XCTAssertTrue(app.staticTexts["4.7 km"].waitForExistence(timeout: 3))
-    XCTAssertTrue(mixed.label.contains("Meditation at "))
-    XCTAssertTrue(app.staticTexts["Meditation"].firstMatch.exists)
-    XCTAssertTrue(mixed.isSelected)
-    let workouts = XCTAttachment(screenshot: app.screenshot())
-    workouts.name = "Workouts"
-    workouts.lifetime = .keepAlways
-    add(workouts)
-    mixed.tap()
-    XCTAssertFalse(mixed.isSelected)
-    for (range, back) in [("90 days", "All weeks"), ("Year", "All months")] {
-      app.buttons[range].firstMatch.tap()
-      let row = app.buttons["Open period"].firstMatch
-      XCTAssertTrue(row.waitForExistence(timeout: 4))
-      XCTAssertTrue(comparison.exists)
+    func screenshot(_ title: String) {
       let image = XCTAttachment(screenshot: app.screenshot())
-      image.name = range
+      image.name = title
       image.lifetime = .keepAlways
       add(image)
-      row.tap()
-      XCTAssertTrue(app.buttons[back].waitForExistence(timeout: 4))
-      XCTAssertFalse(row.exists)
-      app.buttons[back].tap()
-      XCTAssertTrue(row.waitForExistence(timeout: 4))
     }
-    app.buttons["4 weeks"].firstMatch.tap()
-    let steps = app.switches["Show steps on chart"].firstMatch
-    steps.tap()
-    XCTAssertTrue(app.descendants(matching: .any)["Sleep, training and steps"].firstMatch.waitForExistence(timeout: 3))
-    let readings = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'All readings'")).firstMatch
-    for _ in 0..<3 where !readings.isHittable { app.swipeUp() }
-    XCTAssertTrue(readings.waitForExistence(timeout: 3))
-    readings.tap()
-    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' bpm'")).firstMatch.waitForExistence(timeout: 3))
-    readings.tap()
-    XCTAssertTrue(readings.waitForExistence(timeout: 3))
-    let trend = XCTAttachment(screenshot: app.screenshot())
-    trend.name = "Trend"
-    trend.lifetime = .keepAlways
-    add(trend)
-    app.swipeDown()
+    func reveal(_ element: XCUIElement) {
+      for _ in 0..<6 where !element.isHittable { app.swipeUp(velocity: .slow) }
+      XCTAssertTrue(element.isHittable)
+    }
+    let paired = app.buttons.matching(
+      NSPredicate(format: "label CONTAINS 'Running at ' AND label CONTAINS 'Strength at '")
+    ).firstMatch
+    XCTAssertTrue(paired.waitForExistence(timeout: 5))
+    XCTAssertTrue(paired.isSelected)
+    screenshot("Month")
+    app.buttons["Week"].firstMatch.tap()
+    XCTAssertTrue(paired.waitForExistence(timeout: 4))
+    XCTAssertTrue(paired.isSelected)
+    screenshot("Week")
+    app.buttons["Training history"].firstMatch.tap()
+    XCTAssertTrue(app.navigationBars["Training"].waitForExistence(timeout: 4))
+    let strength = app.buttons["History Strength"].firstMatch
+    XCTAssertTrue(strength.waitForExistence(timeout: 4))
+    strength.tap()
+    XCTAssertTrue(app.staticTexts["Heart rate zones"].waitForExistence(timeout: 4))
+    screenshot("Zones")
+    app.navigationBars.buttons["Training"].firstMatch.tap()
+    app.buttons["Done"].firstMatch.tap()
+    XCTAssertTrue(paired.waitForExistence(timeout: 4))
+    XCTAssertTrue(paired.isSelected)
+    app.buttons["Meditation history"].firstMatch.tap()
+    XCTAssertTrue(app.navigationBars["Meditation"].waitForExistence(timeout: 4))
+    app.buttons["Done"].firstMatch.tap()
+    app.buttons["Sleep history"].firstMatch.tap()
+    XCTAssertTrue(app.staticTexts["Time asleep by wake date"].waitForExistence(timeout: 4))
+    screenshot("Sleep")
+    app.buttons["Done"].firstMatch.tap()
+    for name in ["Quarter", "Year"] {
+      app.buttons[name].firstMatch.tap()
+      let button = app.buttons["Open month"].firstMatch
+      XCTAssertTrue(button.waitForExistence(timeout: 4))
+      screenshot(name)
+      button.tap()
+      XCTAssertTrue(app.buttons["Month"].firstMatch.isSelected)
+    }
+    let fail = app.buttons["Simulate timeout"]
+    reveal(fail)
+    fail.tap()
+    for _ in 0..<5 where !app.buttons["Retry"].isHittable { app.swipeDown() }
+    XCTAssertTrue(app.buttons["Retry"].waitForExistence(timeout: 4))
+    XCTAssertTrue(paired.exists)
+    app.buttons["Retry"].tap()
+    XCTAssertTrue(app.buttons["Retry"].waitForNonExistence(timeout: 4))
     app.buttons["Appearance"].tap()
     app.buttons["Large text"].firstMatch.tap()
-    app.buttons["Health"].firstMatch.tap()
-    app.swipeUp()
-    let large = XCTAttachment(screenshot: app.screenshot())
-    large.name = "Large"
-    large.lifetime = .keepAlways
-    add(large)
+    screenshot("Large")
   }
 
   func testNativeAnswers() {

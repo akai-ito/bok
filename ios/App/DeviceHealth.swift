@@ -11,16 +11,22 @@ actor DeviceHealth {
   private let steps = HKQuantityType(.stepCount)
   private let distance = HKQuantityType(.distanceWalkingRunning)
   private let heart = HKQuantityType(.restingHeartRate)
+  private let rate = HKQuantityType(.heartRate)
   private let cardio = HKQuantityType(.vo2Max)
   private var authorization: Task<Void, Error>?
 
   struct Reading: Sendable {
     var days: [HealthDay]
     var linked: Set<String> = []
-    var meditationError: String?
+    var failures: [String] = []
+    var limited: Date?
   }
 
-  func read(_ window: HealthWindow) async throws -> Reading {
+  func requestZones() async throws {
+    try await store.requestAuthorization(toShare: [], read: [workout, rate])
+  }
+
+  private func authorize() async throws {
     guard HKHealthStore.isHealthDataAvailable() else {
       throw Failure("Apple Health is unavailable on this device.")
     }
@@ -35,65 +41,103 @@ actor DeviceHealth {
       throw error
     }
     try Task.checkCancellation()
+  }
+
+  // Keep observations scoped to the visible Health tab. A new read always follows registration.
+  func changes(zones: Bool) async throws -> AsyncThrowingStream<Void, Error> {
+    try await authorize()
+    var types: [HKSampleType] = [sleep, workout, mindful, heart, cardio, steps, distance]
+    if zones { types.append(rate) }
+    let descriptors = types.map { HKQueryDescriptor(sampleType: $0, predicate: nil) }
+    let (stream, events) = AsyncThrowingStream<Void, Error>.makeStream(
+      bufferingPolicy: .bufferingNewest(1))
+    let query = HKObserverQuery(queryDescriptors: descriptors) { _, _, done, error in
+      defer { done() }
+      if let error { events.finish(throwing: error) } else { events.yield(()) }
+    }
+    events.onTermination = { [store] _ in store.stop(query) }
+    store.execute(query)
+    return stream
+  }
+
+  func read(_ window: HealthWindow, zones: Bool) async throws -> Reading {
+    try await authorize()
     let cal = window.calendar
+    let now = Date()
     let range = HKQuery.predicateForSamples(
-      withStart: window.start, end: window.end, options: .strictStartDate)
-    var result = Reading(days: window.days.map(HealthDay.init))
-    let indices = Dictionary(uniqueKeysWithValues: window.days.enumerated().map { ($1, $0) })
+      withStart: window.start, end: min(now, window.end), options: .strictStartDate)
+    var result = Reading(days: window.days.filter { $0 <= now }.map(HealthDay.init))
+    let indices = Dictionary(uniqueKeysWithValues: result.days.enumerated().map { ($1.id, $0) })
     async let sessions = meditationSessions(window)
-    let workouts = try await HKSampleQueryDescriptor(
-      predicates: [.workout(range)], sortDescriptors: [SortDescriptor(\.startDate)]
-    ).result(for: store)
-    for w in workouts {
-      let title: String =
-        switch w.workoutActivityType {
-        case .running: "Running"
-        case .walking: "Walking"
-        case .hiking: "Hiking"
-        case .traditionalStrengthTraining, .functionalStrengthTraining: "Strength"
-        case .yoga: "Yoga"
-        case .swimming: "Swimming"
-        case .cycling: "Cycling"
-        case .rowing: "Rowing"
-        case .highIntensityIntervalTraining: "Intervals"
-        case .crossTraining: "Cross training"
-        case .coreTraining: "Core"
-        case .stairClimbing: "Stairs"
-        case .mixedCardio: "Cardio"
-        case .flexibility: "Flexibility"
-        case .pilates: "Pilates"
-        default: "Other workout"
+    do {
+      let workouts = try await HKSampleQueryDescriptor(
+        predicates: [.workout(range)], sortDescriptors: [SortDescriptor(\.startDate)]
+      ).result(for: store)
+      for w in workouts {
+        let title = activityName(w.workoutActivityType)
+        let link = w.metadata?[HKMetadataKeySyncIdentifier] as? String
+        var names: [String] = []
+        for part in w.workoutActivities {
+          let name = activityName(part.workoutConfiguration.activityType)
+          if !names.contains(name) { names.append(name) }
         }
-      guard let i = indices[cal.startOfDay(for: w.startDate)] else { continue }
-      if let link = w.metadata?[HKMetadataKeySyncIdentifier] as? String {
-        result.linked.insert(link.lowercased())
+        var bands: [HeartZone] = []
+        var bpm: Double?
+        if #available(iOS 27.0, *), zones {
+          bands =
+            w.zoneGroup(for: rate)?.zoneDurations.map {
+              HeartZone(index: $0.zone.index, seconds: $0.duration)
+            } ?? []
+          bpm = w.statistics(for: rate)?.averageQuantity()?.doubleValue(
+            for: .count().unitDivided(by: .minute()))
+        }
+        guard let i = indices[cal.startOfDay(for: w.startDate)] else { continue }
+        if let link {
+          result.linked.insert(link.lowercased())
+        }
+        // Keep detail navigation stable if the set log arrives before its HealthKit workout.
+        let localID = w.sourceRevision.source.bundleIdentifier == HKSource.default().bundleIdentifier
+          ? link.flatMap(UUID.init(uuidString:)) : nil
+        result.days[i].moves.append(
+          .init(
+            id: localID ?? w.uuid, name: title, start: w.startDate, seconds: w.duration,
+            km: w.totalDistance?.doubleValue(for: .meterUnit(with: .kilo)), logID: link,
+            zones: bands, averageBPM: bpm, activities: names.count > 1 ? names : [title]))
       }
-      result.days[i].moves.append(
-        .init(
-          id: w.uuid, name: title, start: w.startDate, seconds: w.duration,
-          km: w.totalDistance?.doubleValue(for: .meterUnit(with: .kilo))))
+    } catch {
+      try Task.checkCancellation()
+      result.failures.append("Workouts")
     }
     try Task.checkCancellation()
-    let sleepRange = HKQuery.predicateForSamples(
-      withStart: cal.date(byAdding: .day, value: -1, to: window.start), end: window.end)
-    let samples = try await HKSampleQueryDescriptor(
-      predicates: [.categorySample(type: sleep, predicate: sleepRange)],
-      sortDescriptors: [SortDescriptor(\.startDate)]
-    ).result(for: store)
-    var parts: [SleepPart] = []
-    for sample in samples {
-      let stage: SleepPart.Stage
-      switch HKCategoryValueSleepAnalysis(rawValue: sample.value) {
-      case .asleepCore: stage = .core
-      case .asleepDeep: stage = .deep
-      case .asleepREM: stage = .rem
-      case .asleepUnspecified: stage = .unspecified
-      case .awake: stage = .awake
-      default: continue
+    do {
+      if #available(iOS 27.0, *) {
+        result.limited = try await store.earliestAuthorizedSampleDate(for: [sleep])[sleep]
       }
-      parts.append(.init(stage, sample.startDate, sample.endDate))
+      let sleepRange = HKQuery.predicateForSamples(
+        withStart: cal.date(byAdding: .day, value: -1, to: window.start), end: min(window.end, now))
+      let samples = try await HKSampleQueryDescriptor(
+        predicates: [.categorySample(type: sleep, predicate: sleepRange)],
+        sortDescriptors: [SortDescriptor(\.startDate)]
+      ).result(for: store)
+      var parts: [SleepPart] = []
+      for sample in samples {
+        let stage: SleepPart.Stage
+        switch HKCategoryValueSleepAnalysis(rawValue: sample.value) {
+        case .asleepCore: stage = .core
+        case .asleepDeep: stage = .deep
+        case .asleepREM: stage = .rem
+        case .asleepUnspecified: stage = .unspecified
+        case .awake: stage = .awake
+        default: continue
+        }
+        parts.append(.init(stage, sample.startDate, sample.endDate))
+      }
+      result.days.resolveNights(
+        SleepPart.nights(parts, calendar: cal), calendar: cal, now: now, earliest: result.limited)
+    } catch {
+      try Task.checkCancellation()
+      result.failures.append("Sleep")
     }
-    result.days.resolveNights(SleepPart.nights(parts, calendar: cal), calendar: cal, now: .now)
     // HealthKit merges competing phone and watch sources for cumulative quantities.
     let daily: [(HKQuantityType, HKUnit, WritableKeyPath<HealthDay, Double?>)] = [
       (steps, .count(), \.steps), (distance, .meterUnit(with: .kilo), \.km),
@@ -101,27 +145,39 @@ actor DeviceHealth {
     ]
     for (type, unit, key) in daily {
       try Task.checkCancellation()
-      let query = HKStatisticsCollectionQueryDescriptor(
-        predicate: .quantitySample(type: type, predicate: range),
-        options: type == heart ? .discreteAverage : .cumulativeSum, anchorDate: window.start,
-        intervalComponents: DateComponents(day: 1))
-      let values = try await query.result(for: store)
-      for (i, date) in window.days.enumerated() {
-        guard let stat = values.statistics(for: date) else { continue }
-        let value = type == heart ? stat.averageQuantity() : stat.sumQuantity()
-        result.days[i][keyPath: key] = value?.doubleValue(for: unit)
+      do {
+        let query = HKStatisticsCollectionQueryDescriptor(
+          predicate: .quantitySample(type: type, predicate: range),
+          options: type == heart ? .discreteAverage : .cumulativeSum, anchorDate: window.start,
+          intervalComponents: DateComponents(day: 1))
+        let values = try await query.result(for: store)
+        for i in result.days.indices {
+          let date = result.days[i].id
+          guard let stat = values.statistics(for: date) else { continue }
+          let value = type == heart ? stat.averageQuantity() : stat.sumQuantity()
+          result.days[i][keyPath: key] = value?.doubleValue(for: unit)
+        }
+      } catch {
+        try Task.checkCancellation()
+        result.failures.append(
+          type == steps ? "Steps" : type == distance ? "Distance" : "Resting heart rate")
       }
     }
-    let measurements = try await HKSampleQueryDescriptor(
-      predicates: [.quantitySample(type: cardio, predicate: range)],
-      sortDescriptors: [SortDescriptor(\.startDate)]
-    ).result(for: store)
-    for sample in measurements {
-      if let i = indices[cal.startOfDay(for: sample.startDate)] {
-        result.days[i].cardio = sample.quantity.doubleValue(
-          for: HKUnit.literUnit(with: .milli).unitDivided(by: HKUnit.gramUnit(with: .kilo))
-            .unitDivided(by: .minute()))
+    do {
+      let measurements = try await HKSampleQueryDescriptor(
+        predicates: [.quantitySample(type: cardio, predicate: range)],
+        sortDescriptors: [SortDescriptor(\.startDate)]
+      ).result(for: store)
+      for sample in measurements {
+        if let i = indices[cal.startOfDay(for: sample.startDate)] {
+          result.days[i].cardio = sample.quantity.doubleValue(
+            for: HKUnit.literUnit(with: .milli).unitDivided(by: HKUnit.gramUnit(with: .kilo))
+              .unitDivided(by: .minute()))
+        }
       }
+    } catch {
+      try Task.checkCancellation()
+      result.failures.append("VO₂ max")
     }
     do {
       let byDate = try await sessions
@@ -130,14 +186,35 @@ actor DeviceHealth {
       }
     } catch {
       try Task.checkCancellation()
-      result.meditationError = error.localizedDescription
+      result.failures.append("Meditation")
     }
     return result
   }
 
+  private func activityName(_ type: HKWorkoutActivityType) -> String {
+    switch type {
+    case .running: "Running"
+    case .walking: "Walking"
+    case .hiking: "Hiking"
+    case .traditionalStrengthTraining, .functionalStrengthTraining: "Strength"
+    case .yoga: "Yoga"
+    case .swimming: "Swimming"
+    case .cycling: "Cycling"
+    case .rowing: "Rowing"
+    case .highIntensityIntervalTraining: "Intervals"
+    case .crossTraining: "Cross training"
+    case .coreTraining: "Core"
+    case .stairClimbing: "Stairs"
+    case .mixedCardio: "Cardio"
+    case .flexibility: "Flexibility"
+    case .pilates: "Pilates"
+    default: "Other workout"
+    }
+  }
+
   private func meditationSessions(_ window: HealthWindow) async throws -> [Date: [DateInterval]] {
     let range = HKQuery.predicateForSamples(
-      withStart: window.start, end: window.end, options: .strictStartDate)
+      withStart: window.start, end: min(window.end, .now), options: .strictStartDate)
     let samples = try await HKSampleQueryDescriptor(
       predicates: [.categorySample(type: mindful, predicate: range)],
       sortDescriptors: [SortDescriptor(\.startDate)]

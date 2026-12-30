@@ -138,10 +138,10 @@ import XCTest
     XCTAssertTrue(app.navigationBars["Upcoming"].waitForExistence(timeout: 4))
     app.buttons["Done"].firstMatch.tap()
     app.buttons["Health"].firstMatch.tap()
-    XCTAssertTrue(app.buttons["4 weeks"].waitForExistence(timeout: 4))
-    XCTAssertTrue(app.buttons["7 days"].firstMatch.isSelected)
-    app.buttons["4 weeks"].firstMatch.tap()
-    XCTAssertTrue(app.buttons["4 weeks"].firstMatch.isSelected)
+    XCTAssertTrue(app.buttons["Month"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.buttons["Week"].firstMatch.isSelected)
+    app.buttons["Month"].firstMatch.tap()
+    XCTAssertTrue(app.buttons["Month"].firstMatch.isSelected)
     app.buttons["Menu"].tap()
     XCTAssertTrue(app.buttons["Search"].waitForExistence(timeout: 3))
   }
@@ -151,12 +151,12 @@ import XCTest
     app.launch()
     XCTAssertTrue(app.buttons["Health"].waitForExistence(timeout: 8))
     app.buttons["Health"].firstMatch.tap()
-    XCTAssertTrue(app.buttons["4 weeks"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.buttons["Month"].waitForExistence(timeout: 4))
     XCTAssertFalse(app.switches["Show steps on chart"].exists)
     XCTAssertFalse(app.buttons["Use Apple Health"].exists)
     app.buttons["Menu"].tap()
     let settings = app.buttons["Settings"].firstMatch
-    if !settings.isHittable { app.swipeUp() }
+    XCTAssertTrue(settings.waitForExistence(timeout: 4))
     settings.tap()
     let link = app.buttons["Health & workouts"].firstMatch
     XCTAssertTrue(link.waitForExistence(timeout: 4))

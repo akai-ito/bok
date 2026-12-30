@@ -8,20 +8,22 @@ struct HealthTrendChart: View {
   let unit: String
   let color: Color
   var compact = false
+  var span: HealthSpan? = nil
   @State private var cursor: Date?
   @State private var expanded = false
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    let trend = HealthTrend(days, field: field)
+    let trend = HealthTrend(days, field: field, span: span)
     if let latest = trend.readings.last, let average = trend.average {
       if compact {
         graph(trend, selected: nil)
           .chartXAxis(.hidden).chartYAxis(.hidden).accessibilityHidden(true)
       } else {
         let focus = cursor.flatMap { date in
-          trend.points.min {
-            abs($0.id.timeIntervalSince(date)) < abs($1.id.timeIntervalSince(date))
+          trend.points.first {
+            Calendar.current.startOfDay(for: date) >= $0.start
+              && Calendar.current.startOfDay(for: date) <= $0.end
           }
         }
         let heart = field == \HealthDay.pulse
@@ -45,7 +47,7 @@ struct HealthTrendChart: View {
             }
             .chartXAxis {
               AxisMarks(values: .automatic(desiredCount: typeSize.isAccessibilitySize ? 2 : 4)) {
-                if days.count > 90 {
+                if span == .year {
                   AxisValueLabel(format: .dateTime.month(.abbreviated))
                 } else {
                   AxisValueLabel(format: .dateTime.day().month(.abbreviated))
@@ -102,21 +104,8 @@ struct HealthTrendChart: View {
     let floor = low - margin
     return Chart {
       ForEach(trend.points) { point in
-        if !compact {
-          AreaMark(
-            x: .value("Date", point.id), yStart: .value("Base", floor),
-            yEnd: .value(unit, point.value)
-          )
-          .interpolationMethod(.monotone)
-          .foregroundStyle(
-            LinearGradient(
-              colors: [color.opacity(0.23), color.opacity(0)], startPoint: .top, endPoint: .bottom)
-          )
-          .accessibilityHidden(true)
-        }
-        LineMark(x: .value("Date", point.id), y: .value(unit, point.value))
-          .interpolationMethod(.monotone).foregroundStyle(color)
-          .lineStyle(StrokeStyle(lineWidth: compact ? 1.6 : 2.4, lineCap: .round, lineJoin: .round))
+        PointMark(x: .value("Date", point.id), y: .value(unit, point.value))
+          .symbolSize(compact ? 5 : 24).foregroundStyle(color)
           .accessibilityLabel(caption(point)).accessibilityValue(number(point.value) + " " + unit)
       }
       if let selected {
@@ -129,7 +118,8 @@ struct HealthTrendChart: View {
       }
     }
     .chartXScale(
-      domain: days.first!.id...days.last!.id, range: .plotDimension(padding: compact ? 3 : 7)
+      domain: days.first!.id...Calendar.current.date(byAdding: .day, value: 1, to: days.last!.id)!,
+      range: .plotDimension(padding: compact ? 3 : 7)
     )
     .chartYScale(domain: floor...(high + margin))
   }

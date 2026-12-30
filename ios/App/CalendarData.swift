@@ -36,7 +36,7 @@ struct SetDay: Sendable {
   var best = 0.0
 }
 
-// Only /calendar needs set measurements and the calendar provider's attendance status.
+// Workout history and calendar rows share the same set measurements.
 private struct CalendarRecord: Decodable, Sendable {
   struct Extra: Decodable, Sendable {
     struct LoggedSet: Decodable, Sendable {
@@ -140,6 +140,24 @@ struct CalendarIndex: Sendable {
 }
 
 extension CalendarIndex {
+  @concurrent static func workouts(_ window: HealthWindow, from connection: Connection) async throws
+    -> CalendarIndex
+  {
+    var request = try connection.request(
+      "workouts",
+      params: [
+        "start": window.start.dayID, "end": window.end.dayID,
+      ])
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    request.timeoutInterval = 12
+    let (data, response) = try await Connection.session.data(for: request)
+    try connection.check(response)
+    let rows = try JSONDecoder().decode([CalendarRecord].self, from: data)
+    var index = CalendarIndex()
+    try index.populate(rows, window: window)
+    return index
+  }
+
   @concurrent static func load(_ window: HealthWindow, from connection: Connection?) async throws
     -> CalendarIndex
   {
