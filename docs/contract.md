@@ -114,6 +114,20 @@ Review history stays on the phone.
 
 ## Discoveries
 
+GET `/v1/home` includes the current reading week in `shelf`. Its `period` is a UTC date.
+The latest seven days form the current edition. Older editions start on Monday and end
+at the next boundary. `periods` contains date IDs and counts by reading state. Request
+an earlier week with GET `/v1/discoveries/editions/{period}`. Each response carries
+`items` plus ordered `sections` referring to those items by ID. A section can contain
+read, later and hidden articles. Only unread articles can determine its opening.
+
+`meta.edition` supplies a presentation style, optional pairing and credited features.
+GET `/v1/discoveries/{id}/photos/{index}` serves a private feature photograph with the
+same authentication as the shelf. The optional `connection` contains a question and
+two excerpts from different sections. An older excerpt can point outside this week's items.
+Resolve its ID using the record endpoint. The private editor runs with background work
+enabled. Browsing neither starts research nor marks articles read.
+
 GET `/v1/discoveries` returns `items` newest first. Filter with `origin=id` or up to 60
 comma-separated `origins`. Browsing changes nothing. POST a public `topic` to the same path
 to research it. The response says whether a new finding was stored in `found`.
