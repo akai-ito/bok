@@ -6,6 +6,26 @@ public struct DiscoveryDetails: Decodable, Sendable {
     public let source: String?
   }
 
+  public struct Book: Decodable, Sendable {
+    public struct Edition: Decodable, Sendable {
+      public let imprint, format, isbn, url: String
+      public let date, price: String?
+      public let pages: Int?
+    }
+
+    public struct Similar: Decodable, Sendable {
+      public let title, connection, url: String
+      public let authors: [String]
+    }
+
+    public let authors: [String]
+    public let subtitle, illustrator, translator, prerequisite: String?
+    public let edition: Edition
+    public let sample, buy, checked: String?
+    public let similar: Similar?
+  }
+
+  public let book: Book?
   public let origins: [String]
   public let references: [Reference]
   public let images: [Reference]

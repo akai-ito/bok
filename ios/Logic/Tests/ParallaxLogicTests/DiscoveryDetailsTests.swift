@@ -42,3 +42,17 @@ import Testing
   let head = #"<meta property="og:image" content="/festival.jpg">"#
   #expect(name.image(in: Data(head.utf8), from: short)?.url.lastPathComponent == "festival.jpg")
 }
+
+@Test func bookKeepsCreditsAndEditionWithoutInventingExtras() throws {
+  let raw = """
+    {"origins":[],"images":[],"references":[],"followUps":[],
+     "book":{"authors":["A. Birch","T. Reed"],"translator":"P. Lane",
+     "edition":{"imprint":"Paper","format":"Cloth","isbn":"9780000000002",
+     "url":"https://example.org/edition","pages":120}}}
+    """
+  let details = try JSONDecoder().decode(DiscoveryDetails.self, from: Data(raw.utf8))
+  let book = try #require(details.book)
+  #expect(book.authors == ["A. Birch", "T. Reed"])
+  #expect(book.translator == "P. Lane" && book.illustrator == nil)
+  #expect(book.edition.pages == 120 && book.similar == nil)
+}
