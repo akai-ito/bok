@@ -414,9 +414,9 @@ private struct SleepEditor: View {
   }
   var body: some View {
     let calendar = Calendar.current
-    let evening = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: date)!
-    let previous = calendar.date(byAdding: .day, value: -1, to: evening)!
-    let latest = min(Date(), evening)
+    let previous = calendar.date(byAdding: .day, value: -1, to: date)!
+    let tomorrow = calendar.date(byAdding: .day, value: 1, to: date)!
+    let latest = max(date, min(Date(), tomorrow.addingTimeInterval(-1)))
     DatePicker(
       "Fell asleep", selection: $start, in: previous...latest)
     DatePicker(
@@ -444,7 +444,7 @@ struct HealthSettings: View {
         Toggle("Use Apple Health", isOn: $enabled)
       } footer: {
         Text(
-          "Show sleep, activity, Mindful Minutes and heart readings from this iPhone. Readings stay on this device. Nights without sleep count as 0h after noon. A period without sleep records stays blank."
+          "Show sleep, activity, Mindful Minutes and heart readings from this iPhone. Readings stay on this device. Sleep counts toward the day you wake up. Days without sleep count as 0h after noon. A period without sleep records stays blank."
         )
       }
       if #available(iOS 27.0, *), enabled {

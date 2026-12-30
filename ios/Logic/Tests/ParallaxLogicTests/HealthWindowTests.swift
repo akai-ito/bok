@@ -124,6 +124,59 @@ struct HealthWindowTests {
     days.resolveNights(records, calendar: cal, now: window.end)
     #expect(days.last?.slept == 7200)
   }
+  @Test func eveningNapBelongsWithTheEarlierSleepAndNotTheNextNight() {
+    func at(_ minute: Int) -> Date { last.addingTimeInterval(Double(minute * 60)) }
+    let nights = SleepPart.nights([
+      .init(.rem, at(1100), at(1160)), .init(.core, at(-90), at(270)),
+      .init(.unspecified, at(990), at(1160)), .init(.awake, at(1090), at(1100)),
+      .init(.core, at(990), at(1090)), .init(.deep, at(1390), at(1440)),
+      .init(.core, at(1440), at(1800)),
+    ], calendar: cal)
+    var days = [HealthDay(last), HealthDay(at(1440)), HealthDay(at(2880))]
+    days.resolveNights(nights, calendar: cal, now: at(3700))
+    #expect(days.map(\.slept) == [520 * 60, 410 * 60, 0])
+    let sessions = days[0].sleepSessions
+    #expect(sessions.map(\.start) == [at(-90), at(990)])
+    #expect(sessions.map(\.end) == [at(270), at(1160)])
+    #expect(sessions.map(\.seconds) == [360 * 60, 160 * 60])
+    #expect(sessions.last?.parts.map(\.stage) == [.core, .awake, .rem])
+    #expect(days[1].sleepSessions.count == 1)
+    #expect(days[2].sleepSessions.isEmpty)
+  }
+
+  @Test func sleepBreaksDoNotCountAsSleepOrCreatePhantomSessions() {
+    func at(_ minute: Int) -> Date { last.addingTimeInterval(Double(minute * 60)) }
+    let nights = SleepPart.nights([
+      .init(.awake, at(-60), at(-20)), .init(.core, at(-20), at(-5)),
+      .init(.awake, at(-5), at(10)), .init(.rem, at(10), at(50)),
+      .init(.deep, at(109), at(120)), .init(.awake, at(120), at(180)),
+      .init(.unspecified, at(180), at(200)), .init(.awake, at(200), at(210)),
+    ], calendar: cal)
+    var day = HealthDay(last)
+    day.sleep = nights[last] ?? []
+    #expect(nights.count == 1)
+    #expect(day.sleepSessions.map(\.seconds) == [66 * 60, 20 * 60])
+    #expect(day.sleepSessions.map(\.end) == [at(120), at(200)])
+    let expected: TimeInterval = 86 * 60
+    #expect(day.slept == expected)
+    #expect(SleepPart.nights([.init(.awake, at(0), at(20))], calendar: cal).isEmpty)
+  }
+
+  @Test func wakeDateAcrossYearAndDaylightSavingBoundaries() {
+    for (month, day, hours) in [(1, 1, 8), (3, 29, 7), (10, 25, 9)] {
+      let wake = cal.date(from: DateComponents(year: 2026, month: month, day: day))!
+      let start = cal.date(byAdding: .hour, value: -1, to: wake)!
+      let end = cal.date(bySettingHour: 7, minute: 0, second: 0, of: wake)!
+      let nights = SleepPart.nights(
+        [.init(.core, start, wake), .init(.deep, wake, end)], calendar: cal)
+      var days = [HealthDay(cal.startOfDay(for: start)), HealthDay(wake)]
+      days.resolveNights(nights, calendar: cal, now: end)
+      #expect(days.map(\.slept) == [0, Double(hours * 3600)])
+      #expect(days[1].sleepSessions.first?.start == start)
+      #expect(days[1].sleepSessions.first?.end == end)
+    }
+  }
+
   @Test func stagesAndOverlappingSources() {
     let start = last.addingTimeInterval(-3600)
     let end = last.addingTimeInterval(7200)

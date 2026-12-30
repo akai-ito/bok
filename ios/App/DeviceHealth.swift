@@ -113,8 +113,11 @@ actor DeviceHealth {
       if #available(iOS 27.0, *) {
         result.limited = try await store.earliestAuthorizedSampleDate(for: [sleep])[sleep]
       }
+      // Include both edges of a night even when it crosses the displayed period.
+      // The next morning tells us whether the final evening belongs to a later date.
       let sleepRange = HKQuery.predicateForSamples(
-        withStart: cal.date(byAdding: .day, value: -1, to: window.start), end: min(window.end, now))
+        withStart: cal.date(byAdding: .day, value: -1, to: window.start),
+        end: min(cal.date(byAdding: .day, value: 1, to: window.end)!, now))
       let samples = try await HKSampleQueryDescriptor(
         predicates: [.categorySample(type: sleep, predicate: sleepRange)],
         sortDescriptors: [SortDescriptor(\.startDate)]

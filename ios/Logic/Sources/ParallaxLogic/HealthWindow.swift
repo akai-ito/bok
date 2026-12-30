@@ -75,10 +75,10 @@ public struct SleepPart: Sendable, Equatable {
     self.end = end
   }
 
-  // Split at local 18:00 so both sides of midnight live on the waking day.
-  // Prefer a staged reading to an overlapping generic interval.
+  // Resolve overlapping sources before assigning any time to a wake date.
+  // A staged reading wins over a generic interval, and awake wins over asleep.
   public static func nights(_ input: [SleepPart], calendar: Calendar) -> [Date: [SleepPart]] {
-    var result: [Date: [SleepPart]] = [:]
+    var resolved: [SleepPart] = []
     var active: [SleepPart] = []
     let parts = input.filter { $0.end > $0.start }.sorted { $0.start < $1.start }
     var index = 0
@@ -92,20 +92,48 @@ public struct SleepPart: Sendable, Equatable {
         let stop = active.map(\.end).min()
       else { continue }
       let next = index < parts.count ? min(stop, parts[index].start) : stop
-      var t = at
-      while t < next {
-        let today = calendar.startOfDay(for: t)
-        let day =
-          calendar.component(.hour, from: t) < 18
-          ? today : calendar.date(byAdding: .day, value: 1, to: today)!
-        let split = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: day)!
-        let end = min(split, next)
-        guard end > t else { break }
-        result[day, default: []].append(SleepPart(stage, t, end))
-        t = end
-      }
+      resolved.append(SleepPart(stage, at, next))
     }
-    return result
+    var nights: [Date: [SleepPart]] = [:]
+    for session in SleepSession.group(resolved) {
+      let wake = calendar.startOfDay(for: session.end)
+      nights[wake, default: []].append(contentsOf: session.parts)
+    }
+    return nights
+  }
+}
+
+public struct SleepSession: Identifiable, Sendable {
+  public var id: Date { start }
+  public let start, end: Date
+  public let parts: [SleepPart]
+  public let seconds: TimeInterval
+
+  // Input is chronological and disjoint. A full hour without sleep starts a
+  // new session. Shorter gaps and awake stages stay inside the window only.
+  fileprivate static func group(_ parts: [SleepPart]) -> [Self] {
+    var sessions: [Self] = []
+    var first: Int?
+    var last = 0
+    var seconds: TimeInterval = 0
+    func finish() {
+      guard let first else { return }
+      sessions.append(Self(
+        start: parts[first].start, end: parts[last].end,
+        parts: Array(parts[first...last]), seconds: seconds))
+    }
+    for i in parts.indices where parts[i].stage != .awake {
+      if first != nil && parts[i].start.timeIntervalSince(parts[last].end) >= 3600 {
+        finish()
+        first = nil
+        seconds = 0
+      }
+      if first == nil { first = i }
+      last = i
+      seconds += parts[i].end.timeIntervalSince(parts[i].start)
+    }
+    finish()
+    return sessions
   }
 }
 
@@ -150,6 +178,7 @@ public struct Movement: Sendable, Identifiable {
 public struct HealthDay: Sendable, Identifiable {
   public let id: Date
   public var sleep: [SleepPart] = []
+  public var sleepSessions: [SleepSession] { SleepSession.group(sleep) }
   public var countMissing = false
   public private(set) var meditations: [DateInterval] = []
   public var mindfulSeconds: TimeInterval { meditations.reduce(0) { $0 + $1.duration } }
@@ -263,9 +292,8 @@ extension Array where Element == HealthDay {
       let date = self[index].id
       self[index].sleep = nights[date] ?? []
       let prior = calendar.date(byAdding: .day, value: -1, to: date)!
-      let onset = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: prior)!
       self[index].countMissing =
-        history && onset >= (earliest ?? .distantPast)
+        history && prior >= (earliest ?? .distantPast)
         && calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date)! <= now
     }
   }
