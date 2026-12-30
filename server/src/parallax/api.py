@@ -584,6 +584,21 @@ def make_app(home, key, *, runner=routing.run):
             raise HTTPException(404)
         return record
 
+    @app.get("/v1/workouts")
+    def workouts(start: date, end: date):
+        if not 0 < (end - start).days <= 366:
+            raise HTTPException(422)
+        # Health only needs local logs. Never wait on a calendar account.
+        with db.db() as conn:
+            return [
+                db.unpack(row)
+                for row in conn.execute(
+                    "SELECT * FROM records WHERE kind='workout' AND date>=? AND date<? "
+                    "ORDER BY date, id",
+                    (start.isoformat(), end.isoformat()),
+                )
+            ]
+
     @app.post("/v1/workouts")
     def log(w: Workout):
         row = {

@@ -37,6 +37,7 @@ See [setup](setup.md#setup-api) for activation and [access](tools.md) for grants
 | POST /v1/notes/draft | Store an unsent draft. A mail origin supplies the recipient |
 | PUT /v1/drafts/{id} | Edit a local draft |
 | DELETE /v1/notes/{id} | Remove a local draft, saved item or training log |
+| GET /v1/workouts?start=&end= | Local workout logs with sets, ordered by day and ID. Inclusive start and exclusive end (ISO dates, 1–366 days). No calendar sync or response caching. |
 | POST /v1/workouts | Store day, name, duration in seconds and sets |
 
 Records have `id`, `kind`, `source`, `title`, `body`, `date` and `meta`. All-day dates are local
