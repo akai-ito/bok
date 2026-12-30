@@ -119,3 +119,27 @@ import Testing
   #expect(!shop.matches("28 Birch Place, Port, Z8 1XX"))
   #expect(!shop.matches("Birch Place, Port, Z8 1XX"))
 }
+
+@Test func travelMatchesPhotosByIdentityAcrossMissingStopsAndUnlocatedViews() throws {
+  let raw = """
+    {"origins":[],"images":[],"references":[],"followUps":[],
+      "travel":{"region":"Coast","checked":"2026-05-01","experiences":[
+        {"title":"Lakeshore","label":"Lake","url":"https://park.example.org","about":"A circuit",
+        "visit":[],"facts":[],"gaps":[],"photos":[{"title":"View","url":"https://park.example.org/view.jpg","source":"https://park.example.org"}],
+        "stops":[{"name":"Gate","aliases":[],"note":"","url":"https://park.example.org"},
+        {"name":"Pool","aliases":[],"note":"","url":"https://park.example.org","point":[12,34],
+        "locationUrl":"https://data.example.org/place",
+        "photo":{"title":"Pool","url":"https://park.example.org/pool.jpg","source":"https://park.example.org"}}],
+        "track":{"points":[[12,34],[12.001,34],[12.003,34]],"url":"https://park.example.org/walk.gpx",
+        "elevations":[10,42,13]}}]}}
+    """
+  let d = try JSONDecoder().decode(DiscoveryDetails.self, from: Data(raw.utf8))
+  let trip = try #require(d.travel?.experiences.first)
+  let images = DiscoveryDetails.photos(trip.gallery)
+  #expect(d.hasReader && images.count == 2)
+  #expect(trip.subject(of: images.first?.url)?.location == [12,34])
+  #expect(trip.subject(of: images.last?.url) == nil)
+  let track = try #require(trip.track)
+  #expect(track.profile.count == 3)
+  #expect(track.profile[1].km < track.profile[2].km / 2)
+}
