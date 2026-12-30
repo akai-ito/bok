@@ -151,10 +151,8 @@ struct LibraryPage: View {
   }
 
   private var discoveries: some View {
-    let index = Dictionary(uniqueKeysWithValues: m.findings.map { ($0.id, $0) })
-    let fresh = (m.issue?.sections?.flatMap(\.ids) ?? m.findings.map(\.id))
-      .compactMap { index[$0] }.filter { ($0.meta?.reading ?? "unread") == "unread" }
-    let topics = fresh.prefix(2).map { $0.meta?.edition?.headline ?? $0.meta?.topic ?? $0.displayTitle }
+    let fresh = m.findings.filter { ($0.meta?.reading ?? "unread") == "unread" }
+    let topics = fresh.prefix(2).map { $0.meta?.topic ?? $0.displayTitle }
     let cover = fresh.first?.meta?.discovery?.photos.first?.url
     return Button {
       m.libraryItem = nil
@@ -162,7 +160,7 @@ struct LibraryPage: View {
     } label: {
       DiscoveryCover(count: fresh.count, topics: topics, image: cover)
     }
-    .accessibilityLabel("Discoveries").accessibilityIdentifier("Library discoveries")
+    .accessibilityLabel("Discoveries")
     .accessibilityValue(topics.joined(separator: ", "))
     .accessibilityHint("Browse research and explore new topics")
   }

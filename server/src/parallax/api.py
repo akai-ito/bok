@@ -22,7 +22,6 @@ from . import (
     conversations,
     dictation,
     discoveries,
-    editions,
     live_voice,
     mail_routes,
     mailbox,
@@ -378,22 +377,9 @@ def make_app(home, key, *, runner=routing.run):
             "recent": chats,
             "update": dict(update) if update else None,
             "drafts": db.search("", "draft", 200, 0),
-            "shelf": editions.edition(db),
+            "shelf": discoveries.shelf(db),
             "studio": bool(routing.STUDIO),
         }
-
-    @app.get("/v1/discoveries/editions/{period}")
-    def reading_week(period: date):
-        return editions.edition(db, period)
-
-    @app.get("/v1/discoveries/{key}/photos/{index}")
-    def discovery_photo(key: str, index: int):
-        data = editions.photograph(db, key, index)
-        if not data:
-            raise HTTPException(404)
-        return Response(
-            data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"}
-        )
 
     @app.get("/v1/discoveries")
     def discoveries_page(

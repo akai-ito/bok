@@ -63,7 +63,7 @@ struct DiscoveryCues: View {
     }
     .sheet(item: $reading) { entry in
       NavigationStack {
-        FindingPage(item: entry, changed: { state in index.changed(entry, state: state) })
+        FindingPage(item: entry) { state in index.changed(entry, state: state) }
           .navigationBarTitleDisplayMode(.inline)
           .toolbar {
             ToolbarItem(placement: .cancellationAction) {

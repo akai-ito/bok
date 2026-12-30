@@ -306,15 +306,6 @@ struct Exchange: CallTurn {
   var openFailure: String?
   private var openingItem: Item?
   var findings: [Item] = []
-  var issue: Shelf?
-  var visit: IssueVisit = UserDefaults.standard.data(forKey: "readingIssue")
-    .flatMap { try? JSONDecoder().decode(IssueVisit.self, from: $0) } ?? IssueVisit() {
-    didSet {
-      if let state = try? JSONEncoder().encode(visit) {
-        UserDefaults.standard.set(state, forKey: "readingIssue")
-      }
-    }
-  }
   var researching = false
   var researchNote = ""
   var lastRefresh = Date.distantPast
@@ -431,8 +422,6 @@ struct Exchange: CallTurn {
     choices.clear()
     editor = DraftBook()
     findings = []
-    issue = nil
-    visit = IssueVisit()
     researching = false
     researchNote = ""
     reading.removeAll()
@@ -666,7 +655,6 @@ struct Exchange: CallTurn {
       recoverChatActivity(connection)
       drafts = home.drafts
       hasStudio = home.studio
-      issue = home.shelf
       findings = home.shelf.items
       lastRefresh = Date()
     } catch {
