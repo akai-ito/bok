@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, HttpUrl, StringConstraints
 from . import discovery_art as art
 from .engine import INSTRUCTIONS
 from .mail import identifier
-from .screen_research import objects, text
+from .screen_research import lines, objects, text
 from .store import stamp
 
 GUIDE = """
@@ -139,7 +139,7 @@ class Branch(BaseModel):
 
 class Restaurant(BaseModel):
     name: Label
-    url: HttpUrl
+    url: HttpUrl | None = None
     cuisine: Label
     about: str = Field(min_length=35, max_length=1200)
     followUps: list[Label] = Field(default_factory=list)
@@ -204,7 +204,24 @@ def delivery(url):
 
 
 def location(value, observed):
-    branch = Branch.model_validate(value)
+    # A malformed dish or incomplete time range should only lose that line.
+    fields = {k: v for k, v in value.items() if v is not None}
+    for field, model in (("dishes", Dish), ("hours", Hours)):
+        valid = []
+        for entry in objects(fields.get(field)):
+            try:
+                valid.append(model.model_validate(entry))
+            except ValueError:
+                continue
+        fields[field] = valid
+    for field in ("service", "gaps"):
+        fields[field] = lines(fields.get(field), 400)
+    for field in ("note", "hoursLabel", "menuLabel"):
+        fields[field] = text(fields.get(field), 400) or None
+    for field in ("hoursUrl", "menu", "menuSource"):
+        if not isinstance(fields.get(field), str):
+            fields.pop(field, None)
+    branch = Branch.model_validate(fields)
     url = str(branch.url)
     if url not in observed or not any(c.isalpha() for c in branch.address):
         return None
@@ -212,7 +229,7 @@ def location(value, observed):
     result["id"] = identifier("branch", street(branch.address))[:20]
     result["service"] = [s for s in ("Eat in", "Collection", "Delivery") if s in branch.service]
     result["photos"] = []
-    result["ratings"] = verified_ratings(value.get("ratings") or [], branch, observed)
+    result["ratings"] = verified_ratings(objects(value.get("ratings")), branch, observed)
     for field in ["menu", "menuSource", "hoursUrl"]:
         if result.get(field) not in observed:
             result.pop(field, None)
@@ -250,12 +267,19 @@ def observed_pages(links):
 
 
 def article(data, links):
-    from .discovery_context import topic_key
+    from .discovery_context import checked_link, topic_key
 
-    item = Restaurant.model_validate(data)
     observed = observed_pages(links)
+    homepage = checked_link(data.get("url"))
+    item = Restaurant.model_validate(
+        {
+            **data,
+            "url": homepage if homepage in observed else None,
+            "followUps": lines(data.get("followUps"), 400),
+        }
+    )
     branches = {}
-    for value in (data.get("branches") or [])[:6]:
+    for value in objects(data.get("branches"))[:6]:
         try:
             branch = location(value, observed)
         except ValueError:
@@ -265,18 +289,7 @@ def article(data, links):
     if not branches:
         raise ValueError("No checked branch.")
     # Only use a page seen in the research activity.
-    homepage = str(item.url)
-    candidates = [
-        homepage,
-        *(b.get("menu") for b in branches.values()),
-        *(b["url"] for b in branches.values()),
-    ]
-    page = next(
-        (url for url in candidates if url in observed and urlsplit(url).hostname == item.url.host),
-        None,
-    )
-    if not page:
-        raise ValueError("No official restaurant page in web activity.")
+    page = str(item.url) if item.url else next(iter(branches.values()))["url"]
     now = stamp()
     details = {
         "name": item.name,
@@ -392,7 +405,12 @@ class ListingGallery(HTMLParser):
             gallery.close()
         except (AssertionError, ValueError):
             return []
-        if {art._words(h) for h in gallery.headings} != {art._words(label)}:
+        # Listings often append an area to the heading or use the name in the
+        # URL instead. Never take pictures from a multi-business directory.
+        names = {art._words(h) for h in gallery.headings if h.strip()}
+        name = art._words(label)
+        identity = names or {art._words(urlsplit(page).path.rstrip("/").split("/")[-1])}
+        if len(identity) != 1 or f" {name} " not in f" {next(iter(identity))} ":
             return []
         return gallery.sources
 
@@ -420,13 +438,13 @@ async def publisher_details(data, links, row, previous):
         queue.append(({"title": title[:140], "url": url, "source": source}, target))
 
     def supplied(values, target):
-        for pic in (values or [])[:5]:
+        for pic in objects(values)[:5]:
             if isinstance(pic, dict) and pic.get("url") in observed:
                 add(pic["url"], pic.get("source"), pic.get("title"), target)
 
     supplied(data.get("photos"), details["images"])
     for branch in info["branches"]:
-        for source in data.get("branches", []):
+        for source in objects(data.get("branches")):
             if source.get("address") == branch["address"]:
                 supplied(source.get("photos"), branch["photos"])
     if art._link(page) and (html := await art.fetch(page, image=False)):
@@ -439,7 +457,7 @@ async def publisher_details(data, links, row, previous):
             menus = MenuLinks(page)
             menus.feed(html.decode("utf-8", "replace"))
             for branch in info["branches"]:
-                for original in data.get("branches", []):
+                for original in objects(data.get("branches")):
                     menu = original.get("menu")
                     if original.get("address") == branch["address"] and menu in menus.links:
                         branch["menu"] = menu

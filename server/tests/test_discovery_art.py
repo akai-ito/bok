@@ -267,3 +267,16 @@ async def test_skips_malformed_and_unrelated_pages_without_following_extra_links
     row["meta"]["discovery"]["references"] = [{"url": guide}]
     assert not await art.publisher_art(row)
     assert calls == [PAGE, guide]
+
+
+async def test_responsive_image_can_use_heading_and_available_sizes(web):
+    routes, calls, _ = web
+    routes[PAGE] = """<h1>Paper Wheels</h1>
+        <img alt="Paper Wheels" width="0" height="0" src="placeholder.png"
+             data-srcset="small.jpg 160w, medium.jpg 920w, original.jpg 2600w">"""
+    url = "https://press.example.org/books/medium.jpg"
+    routes[url] = png((186, 265))
+    row = entry(category="venue", topic="Paper Wheels")
+    picture = await art.publisher_art(row, category="venue")
+    assert picture["url"] == url
+    assert calls == [PAGE, url]

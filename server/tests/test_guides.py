@@ -176,3 +176,16 @@ def test_catalogue_art_requires_exact_object_field_and_marked_main_photo():
         "https://paper.example.org/preview.jpg",
     ]
     assert not discovery_media.catalogue_images(body, PAGE, "Different paper mill")
+
+
+def test_useful_overview_survives_sparse_details():
+    data = {
+        "name": "Paper Hall",
+        "url": PAGE,
+        "about": "The old mill houses a collection of handmade books.",
+    }
+    row = guides.FORMATS["venue"].article(data, OBSERVED)
+    assert row["body"] == data["about"]
+    assert row["meta"]["discovery"]["venue"]["gaps"]
+    with pytest.raises(ValueError):
+        guides.FORMATS["venue"].article(data, [])

@@ -210,8 +210,8 @@ class Guide:
             return result
 
         sections = {key: entries(key) for key in SECTIONS[kind]}
-        if not any(sections.values()):
-            raise ValueError("No verified details")
+        if not any(sections.values()) and not data.get("action"):
+            evidence.gaps.append("Only the overview could be confirmed.")
         if kind == "event" and not sections["sessions"]:
             evidence.gaps.append("No upcoming date confirmed for this event.")
         fields = {

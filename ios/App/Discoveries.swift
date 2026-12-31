@@ -69,7 +69,7 @@ private struct ExploreTopics: View {
           ToolbarItem(placement: .confirmationAction) {
             let trimmed = topic.trimmingCharacters(in: .whitespacesAndNewlines)
             Button("Research") { m.research(trimmed); dismiss() }
-              .disabled(!(5...300).contains(trimmed.unicodeScalars.count) || m.researching)
+              .disabled(!(2...300).contains(trimmed.unicodeScalars.count) || m.researching)
           }
         }
     }

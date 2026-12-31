@@ -337,3 +337,30 @@ async def test_failed_change_cannot_resurface_or_replace_article(db, tmp_path, c
     assert result["date"].startswith("2023-01-01") and result["body"] == entry()["body"]
     assert result["meta"]["reading"] == "read" and "updates" not in result["meta"]
     assert result["meta"]["discovery"]["origins"] == ["one", "again"]
+
+
+def test_more_public_names_without_speaker_or_url_only_clues():
+    from parallax.discovery_context import select
+
+    names = [
+        "Cafe Atlas",
+        "Rose Park",
+        "Moss Hall",
+        "Nina Coffee",
+        "Sand Hill",
+        "Paper Press",
+        "Rye Music",
+        "Art Forum",
+    ]
+    inputs = [
+        {
+            "title": "",
+            "text": ", ".join(names).replace("Cafe", "Café")
+            + " https://example.org/?name=ExampleName",
+            "speaker": "Zoé",
+        }
+    ]
+    subjects = ["Zoe", "ExampleName", *names]
+    result = list(select(json.dumps([topic(name) for name in subjects]), inputs))
+    assert [v.subject for v in result] == names
+    assert discoveries.Brief(topic="Up").topic == "Up"

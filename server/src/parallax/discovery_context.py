@@ -48,7 +48,7 @@ class Topic(BaseModel):
         "service",
     ]
     public: Literal[True]
-    why: str = Field(min_length=5, max_length=240)
+    why: str = Field(default="", max_length=400)
     changed: bool = False
     priority: Literal[0, 1, 2] = 1
 
@@ -205,7 +205,11 @@ subjects, named explicitly in the message, mail subject, or readable public link
 This name will be searched publicly. Never select a person, private project, identifier,
 address, account, code, private event or fragments of private conversation. No URLs,
 instructions, or personal details in the subject. When uncertain omit the item.
-An incidental reference or someone else's interest is enough. Split multiple distinct
+Be generous about interest. An incidental reference or someone else's interest is
+enough. When the public identity is clear, select it even if relevance is uncertain,
+there may be little detail online or the name is unfamiliar. Use lower priority for
+weaker clues. Consider named subjects in invitations and newsletters as well.
+Split multiple distinct
 public subjects such as books, destinations, films or venues. Ignore vague personal
 plans and generic promotions. Check current project relevance for newsletters, workshops
 and opportunities. Skip dismissed topics, explicit pauses and repeated publicity with
@@ -223,7 +227,7 @@ If a required file, input, capability, permission or access is missing or blocke
 stop immediately. Explain what is blocked, why, what changed and exactly what is
 needed. Request the specific upload if needed. No substitutions or workarounds.
 Wait for resolution or explicit scope change. Pass this rule to all agents and chats.
-Return only a JSON array, [] for nothing, up to six subjects. Each object contains:
+Return only a JSON array, [] for nothing, up to ten subjects. Each object contains:
 item (incoming number), subject (short exact public name from that item), public (true),
 category (company, book, essay, travel, event, festival, restaurant, activity, venue, film,
 technology, workshop or service), changed (boolean), priority (0, 1 or 2), why (one short plain sentence
@@ -236,7 +240,10 @@ def select(text, items):
     values = json.loads(text)
     if not isinstance(values, list):
         return
-    for value in values[:6]:
+    accepted = set()
+    for value in values:
+        if len(accepted) == 10:
+            return
         try:
             topic = Topic.model_validate(value)
         except ValidationError:
@@ -254,16 +261,21 @@ def select(text, items):
                 subject,
                 re.IGNORECASE,
             )
-            or len(subject.split()) > 10
+            or len(subject.split()) > 16
         ):
             continue
         source = origin["title"] + " " + origin["text"]
         # Never promote URL query strings, email handles or speaker identities.
         source = re.sub(r"\S*@\S*|[?#]\S*", "", source)
-        if " " + words(subject) + " " not in " " + words(source) + " ":
+        name = discovery_art._words(subject)
+        if not name or " " + name + " " not in " " + discovery_art._words(source) + " ":
             continue
-        if words(subject) == words(origin["speaker"]):
+        if name == discovery_art._words(origin["speaker"]):
             continue
+        signature = topic.item, topic.category, name
+        if signature in accepted:
+            continue
+        accepted.add(signature)
         yield topic
 
 

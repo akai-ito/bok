@@ -135,9 +135,9 @@ def _usable(mime, content):
         w, h = picture.size
         if (
             w * h > 24_000_000
-            or w < 240
-            or h < 180
-            or max(w, h) < 360
+            or w < 150
+            or h < 120
+            or max(w, h) < 220
             or w > 4 * h
             or h > 3 * w
             or getattr(picture, "is_animated", False)
@@ -195,7 +195,7 @@ class _Page(HTMLParser):
             return
         if tag == "body":
             self.in_head = self.in_title = False
-        if self.in_head and tag == "title":
+        if (self.in_head and tag == "title") or tag == "h1":
             self.in_title = True
         if self.in_head and tag == "meta":
             field = (fields.get("property") or fields.get("name", "")).lower()
@@ -213,12 +213,29 @@ class _Page(HTMLParser):
         if self.in_head and tag == "link" and fields.get("rel", "").lower() == "image_src":
             self.images.append((fields.get("href"), "", True))
         if tag == "img" and not any(
-            re.fullmatch(r"\s*(?:[0-9]|1[0-6])(?:px)?\s*", fields.get(axis, ""))
+            re.fullmatch(r"\s*(?:[1-9]|1[0-6])(?:px)?\s*", fields.get(axis, ""))
             for axis in ("width", "height")
         ):
-            self.images.append(
-                (fields.get("data-lazy") or fields.get("src"), fields.get("alt", ""), False)
+            alt = fields.get("alt") or fields.get("aria-label") or fields.get("title", "")
+            # Responsive and lazy-loaded images often have a zero-size placeholder.
+            # Prefer a useful rendition and retain the original as a second option.
+            variants = {}
+            for part in (fields.get("data-srcset") or fields.get("srcset", "")).split(","):
+                pair = part.split()
+                if len(pair) == 2 and re.fullmatch(r"[0-9]{2,4}w", pair[1]):
+                    variants[int(pair[1][:-1])] = pair[0]
+            if variants:
+                self.images.append(
+                    (variants[min(variants, key=lambda w: abs(w - 1000))], alt, False)
+                )
+            src = (
+                fields.get("data-src")
+                or fields.get("data-lazy-src")
+                or fields.get("data-lazy")
+                or fields.get("src")
             )
+            if src:
+                self.images.append((src, alt, False))
 
     def handle_data(self, data):
         if self.in_title:
@@ -227,7 +244,7 @@ class _Page(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "head":
             self.in_head = self.in_title = False
-        if tag == "title":
+        if tag in ("title", "h1"):
             self.in_title = False
 
     def candidates(self, content, page, subject, category):

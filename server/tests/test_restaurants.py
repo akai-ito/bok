@@ -323,3 +323,20 @@ async def test_only_confirmed_contradiction_reopens_research(
     row = await guides.research(Store(tmp_path), "Birch Bakery", fake, "venue")
     assert row["meta"]["category"] == kind
     assert len(turns) == (2 if food else 1)
+
+
+def test_incomplete_extras_do_not_cost_a_checked_branch():
+    branch = BRANCH | {
+        "dishes": [{"name": "Soup"}, None, *BRANCH["dishes"]],
+        "hours": [{"days": "Sunday"}, *BRANCH["hours"]],
+        "ratings": None,
+        "note": [],
+        "gaps": [None],
+    }
+    data = DATA | {"url": "https://unconfirmed.example.org/", "branches": [branch]}
+    row = restaurants.article(data, LINKS)
+    checked = row["meta"]["discovery"]["restaurant"]["branches"][0]
+    assert row["meta"]["link"] == SITE
+    assert checked["dishes"] == BRANCH["dishes"] and checked["hours"] == BRANCH["hours"]
+    with pytest.raises(ValueError):
+        restaurants.article(data, [{"url": data["url"]}])
