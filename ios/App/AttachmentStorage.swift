@@ -17,8 +17,12 @@ private struct AttachmentArchive: Decodable, Identifiable, Sendable {
   let provider: String
   let mode: Mode
   let files, pending, gaps: Int
-  let bytes: Int64
-  let paused: Bool
+  let bytes, totalBytes: Int64
+  enum CodingKeys: String, CodingKey {
+    case provider, mode, files, pending, gaps, bytes, paused, scanning
+    case totalBytes = "total_bytes"
+  }
+  let paused, scanning: Bool
   var id: String { provider }
   var name: String { SetupState.Account.title(for: provider) }
 }
@@ -28,6 +32,7 @@ struct AttachmentStorage: View {
   var provider: String?
   @Environment(Session.self) private var session
   @State private var accounts: [AttachmentArchive]?
+  @State private var usedBytes: Int64 = 0
   @State private var working = false
   @State private var problem: String?
   @State private var confirmation: AttachmentArchive?
@@ -48,7 +53,7 @@ struct AttachmentStorage: View {
         } else {
           Section {
             LabeledContent(
-              "On your server", value: size(accounts.reduce(0) { $0 + $1.bytes }))
+              "On your server", value: size(usedBytes))
             if accounts.contains(where: \.paused) {
               Label("Downloads paused. Your server is low on storage.", systemImage: "externaldrive.badge.exclamationmark")
                 .foregroundStyle(Ink.warning)
@@ -72,8 +77,13 @@ struct AttachmentStorage: View {
                   Text(mode.label).tag(mode)
                 }
               }
+              .accessibilityIdentifier("Attachment download " + account.provider)
               LabeledContent("Files", value: account.files.formatted())
               if accounts.count > 1 { LabeledContent("Storage", value: size(account.bytes)) }
+              if account.scanning {
+                Label("Checking older mail", systemImage: "envelope.badge.clock")
+                  .foregroundStyle(Ink.secondary)
+              }
               if account.pending > 0 {
                 LabeledContent("Pending", value: account.pending.formatted())
               }
@@ -119,6 +129,10 @@ struct AttachmentStorage: View {
       let all: [AttachmentArchive] = try await connection.fetch("files/archive")
       guard session.connection == connection, !Task.isCancelled else { return }
       accounts = all.filter { provider == nil || $0.provider == provider }
+      if let account = accounts?.first {
+        // A file may be shared across accounts. The server counts each copy once.
+        usedBytes = provider == nil ? account.totalBytes : account.bytes
+      }
       problem = nil
     } catch {
       if !Task.isCancelled {
@@ -137,6 +151,7 @@ struct AttachmentStorage: View {
         "files/archive/" + account.provider, method: "PUT",
         json: JSONEncoder().encode(["mode": mode.rawValue]))
       guard session.connection == connection else { return }
+      usedBytes = provider == nil ? saved.totalBytes : saved.bytes
       accounts = accounts?.map { $0.provider == saved.provider ? saved : $0 }
       problem = nil
     } catch {
