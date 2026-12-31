@@ -121,6 +121,9 @@ def batches(home, db, provider, days):
 
 
 async def study(home, db, provider, cfg):
+    """Return whether to wait for a new revision before checking this source again."""
+    from parallax.attention import post_update
+
     days = int(cfg["history"]) if cfg["history"] != "all" else None
     messaging = provider in ("WhatsApp", "Telegram")
     task = Task.MESSAGE_LEARNING if messaging else Task.LEARNING
@@ -150,6 +153,14 @@ async def study(home, db, provider, cfg):
         )
         if setup.load(home) != cfg or provider not in available(home, db):
             return False
+        first, _, detail = answer.strip().partition("\n")
+        if first.strip() == "BLOCKED":
+            # Keep the batch pending. Avoid retrying it every 30 seconds.
+            db.status("Learning · " + provider, total, "Needs input")
+            await asyncio.to_thread(
+                post_update, db, f"Learning from {provider} paused. " + detail.strip(), push=False
+            )
+            return True
         if answer.strip() != "UNCHANGED":
             with memory.locked(home) as root:
                 if (page.read_text() if page.exists() else "") != before:
