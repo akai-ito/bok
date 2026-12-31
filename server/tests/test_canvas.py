@@ -26,7 +26,7 @@ async def test_prefix(chunks):
     assert "h(Value," in views[-1]["script"]
 
 
-def test_messages(tmp_path, fake_model):
+def test_messages(tmp_path, fake_model, onboarded):
     prompts = []
 
     async def runner(mode, task, prompt, **kwargs):

@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from parallax import books, discoveries, setup_auth
+from parallax import books, discoveries
+from parallax.database.settings import save as save_settings
 from parallax.discovery_context import consider, topic_key
 from parallax.mail import identifier
 from parallax.store import Store, stamp
@@ -63,7 +64,7 @@ async def test_automatic_and_requested_books_keep_going_without_pictures(
     monkeypatch.setattr(books, "fetch", unavailable)
     manual = await discoveries.research(Store(tmp_path / "manual"), "Paper Birds")
     db = Store(tmp_path)
-    setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
+    save_settings(tmp_path, {"complete": True, "background": True})
     msg = {
         "id": "one",
         "kind": "message",

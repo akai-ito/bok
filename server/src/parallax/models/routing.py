@@ -10,7 +10,7 @@ from parallax.prompts import render
 
 from . import metrics, studio
 from .errors import ModelTimeout, ModelUnavailable, RejectedResponse
-from .types import Model, Provider, Task
+from .types import Provider, Task
 
 DECIDER = os.getenv("PARALLAX_DECIDER", "pplx-decider-flash:4b")
 MIN_STUDIO_CONFIDENCE = 0.8
@@ -40,7 +40,11 @@ def decision_state(request, recent):
 
 @asynccontextmanager
 async def decision(
-    *, task: Task, state: dict, questions: dict[str, dict[str, str]]
+    *,
+    task: Task,
+    state: dict,
+    questions: dict[str, dict[str, str]],
+    timeout_seconds: int = DECISION_TIMEOUT_SECONDS,
 ) -> AsyncIterator[dict]:
     """One Studio choice request. Keep answer validation inside the measured attempt."""
     payload = {
@@ -57,7 +61,7 @@ async def decision(
         if not studio.STUDIO:
             raise ModelUnavailable("Configure the Studio endpoint first.")
         try:
-            async with httpx.AsyncClient(timeout=DECISION_TIMEOUT_SECONDS) as client:
+            async with httpx.AsyncClient(timeout=timeout_seconds) as client:
                 response = await client.post(studio.STUDIO + "/v1/systemone", json=payload)
                 response.raise_for_status()
         except httpx.TimeoutException as exc:
@@ -79,23 +83,16 @@ async def decision(
 
 
 DEFAULT_MODEL = os.getenv("PARALLAX_MODEL", "gpt-6.1-terra")
-PURPOSES = ("chat", "mail", "discovery")
 
 
-def defaults(db):
-    saved = db.model_preferences()
-    return {task: saved.get(task, DEFAULT_MODEL) for task in PURPOSES}
-
-
-def selected(provider: str, hosted_model: str, *, effort: str | None = None) -> Model:
-    if provider == Provider.STUDIO:
-        return Model.studio(reasoning=effort, lookup_model=hosted_model)
-    return Model(provider=Provider(provider), name=hosted_model, reasoning=effort)
-
-
-async def route(query: str, recent: Sequence[dict]) -> tuple[str, float]:
+async def route(
+    query: str, recent: Sequence[dict], *, timeout_seconds: int = DECISION_TIMEOUT_SECONDS
+) -> tuple[str, float]:
     async with decision(
-        task=Task.ROUTING, state=decision_state(query, recent), questions={"mode": CRITERIA}
+        task=Task.ROUTING,
+        state=decision_state(query, recent),
+        questions={"mode": CRITERIA},
+        timeout_seconds=timeout_seconds,
     ) as answers:
         choice = answers["mode"]["choice"]
         confidence = answers["mode"]["confidence"]

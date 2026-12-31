@@ -26,7 +26,7 @@ guide takes precedence over the profile and recent questions. Saved titles still
 | `title` | Short task | [Sidebar title](chat/title.md) from two excerpts |
 | `chat` | [Assistant](base/assistant.md) | [Plain replies and drafts](chat/plain.md.j2), [uploads](chat/uploads.md.j2), [web presentation](chat/web.md) and [interactive answers](interactive/chat.md.j2) |
 | `voice` | [Voice](base/voice.md) | [Realtime opening](voice/start.md.j2), [call tools](voice/interactive.md) and [drawing a view](interactive/voice.md.j2) |
-| `mail` | [Background](base/background.md) | [Review](background/review.md.j2), [learning](background/learning.md) and [audit](background/audit.md) |
+| `mail` | [Background](base/background.md) | [Review](background/review.md.j2) and [learning](background/learning.md) |
 | `book` | [Research](base/research.md) | [Public book research](discoveries/book.md), [other categories](discoveries/) and [media](discoveries/media/) |
 
 The examples show the text Bok contributes for a particular case. They omit transport
@@ -39,8 +39,7 @@ settings, tool schemas, provider-supplied context and any real account data.
   lookup](search/lookup.md) receives only the public query validated by [the feature](../public_search.py).
 - Discoveries uses [private local selection](discoveries/selection.md.j2) before
   [public research](discoveries/__init__.py). Keep the reader's notes out of the research input.
-- [Routing and editorial decisions](routing/) use Studio's named choices. The
-  [shadow reviewer](background/shadow.md) uses the same protocol. Keep the choice keys
+- [Routing and editorial decisions](routing/) use Studio's named choices. Keep the choice keys
   and validation in Python.
 
 ## What goes where

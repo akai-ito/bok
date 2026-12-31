@@ -84,7 +84,7 @@ def test_connections_private_and_bidirectional(tmp_path):
     )
 
 
-def test_research_focus_is_ephemeral(tmp_path, monkeypatch, fake_model):
+def test_research_focus_is_ephemeral(tmp_path, monkeypatch, fake_model, onboarded):
     prompts = []
 
     async def inspect(*args):

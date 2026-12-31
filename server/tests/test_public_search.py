@@ -9,10 +9,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import agent, api, models, public_search, setup
+from parallax import agent, api, models, public_search
 from parallax import prompts as templates
 from parallax.discovery_context import topic_key
-from parallax.models import Task, metrics, routing
+from parallax.models import Model, Provider, Task, metrics, preferences, routing
 from parallax.models import codex as hosted
 from parallax.models import studio as local
 from parallax.store import Store
@@ -70,8 +70,7 @@ def request(query=QUERY):
     return {"tool_calls": [{"function": {"name": "web_search", "arguments": {"query": query}}}]}
 
 
-def test_attached_discovery_reaches_tool_and_cited_answer_reopens(tmp_path, monkeypatch):
-    setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
+def test_attached_discovery_reaches_tool_and_cited_answer_reopens(tmp_path, monkeypatch, onboarded):
     row = discovery() | {"title": "Book comparison", "source": "Press", "date": "2026-01-01"}
     requests = []
 
@@ -104,10 +103,15 @@ async def test_only_public_query_reaches_an_isolated_web_turn(tmp_path, monkeypa
     owner = agent.Assistant(tmp_path, Store(tmp_path), "turn")
     row = discovery()
     owner.attach_discovery(row)
+    preferences.save(
+        owner.db,
+        Task.PUBLIC_LOOKUP,
+        preferences.Overrides(model="configured", reasoning="low", timeout_seconds=25),
+    )
     prompts = []
 
     async def codex(question, model, **kwargs):
-        assert model == "configured" and kwargs["search"]
+        assert model == "configured" and kwargs["search"] and kwargs["effort"] == "low"
         assert kwargs["base_instructions"] == templates.RESEARCH
         assert kwargs["instructions"] == templates.render("search/lookup.md")
         assert kwargs["assistant"] is None and kwargs["steering"] is None
@@ -144,7 +148,7 @@ async def test_only_public_query_reaches_an_isolated_web_turn(tmp_path, monkeypa
             input=json.dumps(row),
             base_instructions=templates.ASSISTANT,
             instructions="Use short sentences.",
-            model=routing.selected("studio", "configured"),
+            model=Model.studio(),
             web_search=True,
             tools=owner,
             recent=[{"user": "Private note"}],
@@ -188,7 +192,7 @@ async def test_unavailable_outside_interactive_studio(mode, tmp_path, monkeypatc
         )
     )
 
-    async def decision(*args):
+    async def decision(*args, **kwargs):
         return "studio", 1
 
     async def model():
@@ -203,7 +207,9 @@ async def test_unavailable_outside_interactive_studio(mode, tmp_path, monkeypatc
             task=Task.CHAT,
             query=QUESTION,
             input="Input",
-            model=routing.selected("auto" if mode == "auto" else "studio", "configured"),
+            model=Model(provider=Provider.AUTO, name="configured")
+            if mode == "auto"
+            else Model.studio(),
             web_search=mode != "disabled",
             tools=owner,
         )
@@ -309,7 +315,7 @@ async def test_studio_removes_search_after_two_attempts(tmp_path, monkeypatch):
             task=Task.CHAT,
             query=QUESTION,
             input=QUESTION,
-            model=routing.selected("studio", "configured"),
+            model=Model.studio(),
             web_search=True,
             tools=owner,
         )

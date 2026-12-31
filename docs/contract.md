@@ -15,8 +15,9 @@ See [setup](setup.md#setup-api) for activation and [access](tools.md) for grants
 | GET /v1/threads | Active titles by last update, with offset, limit and optional archived=true |
 | PATCH /v1/threads/{id} | Set title (1–120 characters), archived, or both |
 | DELETE /v1/threads/{id} | Delete this conversation. Independent saves and drafts remain |
-| GET /v1/models | Available Codex text models, supported reasoning efforts, standard efforts and saved task defaults |
-| PUT /v1/models/{purpose} | Save a valid model ID for chat, mail or discovery |
+| GET /v1/models | Codex catalogue, server default and tasks with allowed fields, provider choices, defaults, overrides and effective values |
+| PUT /v1/models/{task} | Update the supplied fields only. A JSON null clears a field. Changing provider clears incompatible choices |
+| DELETE /v1/models/{task} | Remove all overrides for this task |
 | GET /v1/receipts | Whether routine receipt acknowledgements are enabled |
 | PUT /v1/receipts?enabled=true | Opt in for future complete requests, or pass false to disable |
 | POST /v1/drafts/{id}/queued | Acknowledge an explicit queue result from the system mail composer |
@@ -129,7 +130,8 @@ Later and hidden items keep their status.
 
 ## Chat
 
-POST `/v1/chat` with a `question` and `mode` of `codex`, `studio` or `auto`. Continue with
+POST `/v1/chat` with a `question`. Omit `mode` to follow the saved choice or specify
+`codex`, `studio` or `auto` for one turn. Continue with
 `thread`. Check available `model` and `effort` overrides against the selected provider.
 Routing failures stop the turn. Context includes up to six completed turns and up to six
 explicit `attach` record IDs. Use `draft_for` with the matching mail ID for an editable

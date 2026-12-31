@@ -48,7 +48,9 @@ def test_save_keeps_source(tmp_path):
 
 async def test_research_requires_tool_and_deduplicates(tmp_path, fake_model):
     db = Store(tmp_path)
-    db.model_preferences("discovery", "research-model")
+    from parallax.models import Task, preferences
+
+    preferences.save(db, Task.DISCOVERY, preferences.Overrides(model="research-model"))
 
     async def fake(mode, topic, payload, **options):
         assert (

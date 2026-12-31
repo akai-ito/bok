@@ -8,9 +8,9 @@ from datetime import date
 
 import pytest
 
-from parallax import prompts, quotes, setup_auth, tools
+from parallax import prompts, quotes, tools
 from parallax.agent import Assistant
-from parallax.models import Model, ModelError, codex
+from parallax.models import ModelError, Task, codex, preferences
 from parallax.steering import Steering
 from parallax.store import Store
 
@@ -106,10 +106,10 @@ async def test_quote_separates_base_instructions_private_input_and_schema(tmp_pa
         "item/completed", item={"type": "agentMessage", "id": "a", "text": json.dumps(response)}
     )
     wire.event("turn/completed", turn={"status": "completed"})
+    db = Store(tmp_path)
+    preferences.save(db, Task.DAILY_QUOTE, preferences.Overrides(model="sample"))
     async with asyncio.timeout(2):
-        result = await quotes.choose(
-            Store(tmp_path), model=Model.codex("sample"), today=date(2026, 5, 4), history=[]
-        )
+        result = await quotes.choose(db, today=date(2026, 5, 4), history=[])
     assert result.text == response["text"] and wire.closed
     assert wire.thread["ephemeral"] and "dynamicTools" not in wire.thread
     assert wire.thread["baseInstructions"] == prompts.TASK
@@ -124,8 +124,7 @@ async def test_quote_separates_base_instructions_private_input_and_schema(tmp_pa
 
 
 @pytest.fixture
-async def turn(tmp_path, monkeypatch):
-    setup_auth.save(tmp_path / "setup.json", {"complete": True})
+async def turn(tmp_path, monkeypatch, onboarded):
     actor = Assistant(tmp_path, Store(tmp_path), "turn")
     wire = Wire()
     monkeypatch.setattr(codex, "app_server", wire.server)

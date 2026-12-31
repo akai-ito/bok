@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from parallax import discoveries, restaurants, setup_auth
+from parallax import discoveries, restaurants
+from parallax.database.settings import save as save_settings
 from parallax.discovery_context import consider
 from parallax.mail import identifier
 from parallax.store import Store, stamp
@@ -76,7 +77,7 @@ def test_delivery_never_supplies_visit_hours_or_prices():
 
 async def test_both_paths_and_refresh_use_local_clue_only(tmp_path, monkeypatch, fake_model):
     db = Store(tmp_path)
-    setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
+    save_settings(tmp_path, {"complete": True, "background": True})
 
     async def runner(mode, query, payload, **opts):
         if mode == "studio":
@@ -228,7 +229,7 @@ async def test_corrected_article_reuses_id_and_repeated_mail_without_web(tmp_pat
     from parallax import discovery_context as ctx
 
     db = Store(tmp_path)
-    setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
+    save_settings(tmp_path, {"complete": True, "background": True})
     food = restaurants.article(DATA | {"aliases": [{"name": "Pain doré", "url": SITE}]}, LINKS)
     key = ctx.topic_key("venue", "Birch Bakery, York")
     original = food | {

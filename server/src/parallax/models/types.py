@@ -6,7 +6,7 @@ from typing import Literal, NotRequired, TypedDict
 
 
 class Task(StrEnum):
-    """Only identifies the work in logs and metrics. Never selects a provider or prompt."""
+    """Identifies a configured task in model settings, logs and metrics."""
 
     CHAT = "chat"
     CHAT_TITLE = "chat_title"
@@ -15,13 +15,13 @@ class Task(StrEnum):
     MAIL_REVIEW = "mail_review"
     MESSAGE_REVIEW = "message_review"
     LEARNING = "learning"
-    AUDIT = "audit"
+    MESSAGE_LEARNING = "message_learning"
+    DISCOVERY_SELECTION = "discovery_selection"
     DISCOVERY = "discovery"
     DISCOVERY_MEDIA = "discovery_media"
     INTERACTIVE_ANSWER = "interactive_answer"
     PUBLIC_LOOKUP = "public_lookup"
     ROUTING = "routing"
-    SHADOW = "shadow"
     EDITORIAL = "editorial"
     LIVE_VOICE = "live_voice"
 
@@ -38,19 +38,17 @@ class Model:
     provider: Provider
     name: str
     reasoning: str | None = None
-    lookup_model: str | None = None
+    routing_timeout_seconds: int = 30
 
     @classmethod
     def codex(cls, name: str, *, reasoning: str | None = None) -> "Model":
         return cls(provider=Provider.CODEX, name=name, reasoning=reasoning)
 
     @classmethod
-    def studio(cls, *, reasoning: str | None = None, lookup_model: str | None = None) -> "Model":
+    def studio(cls, *, reasoning: str | None = None) -> "Model":
         from .studio import LOCAL
 
-        return cls(
-            provider=Provider.STUDIO, name=LOCAL, reasoning=reasoning, lookup_model=lookup_model
-        )
+        return cls(provider=Provider.STUDIO, name=LOCAL, reasoning=reasoning)
 
 
 @dataclass(slots=True)

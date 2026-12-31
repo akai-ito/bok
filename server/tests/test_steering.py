@@ -103,7 +103,7 @@ async def test_studio_inserts_after_tool_and_drops_unexecuted_calls(monkeypatch)
     assert not channel.active and not channel.changed
 
 
-def test_revision_replaces_answer_and_keeps_activity_and_history(tmp_path, fake_model):
+def test_revision_replaces_answer_and_keeps_activity_and_history(tmp_path, fake_model, onboarded):
     item = {"id": str(uuid4()), "text": "A revision"}
     turn = str(uuid4())
 

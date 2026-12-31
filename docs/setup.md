@@ -35,8 +35,11 @@ Accounts added after activation start syncing once configured.
 
 ## Owner settings
 
-- `chat_model` and `mail_model` default to `codex`, `messaging_model` to `studio`.
-  `mail_shadow` defaults off and `messaging_shadow` on. Set `timezone` to an IANA name.
+- Set `timezone` to an IANA name. Optional `preferred_name` and `assistant_name` take
+  up to 80 characters each. Leave them blank to keep Bok's usual wording.
+- [Model settings](contract.md) are independent per task. Mail review uses Codex and
+  message review uses Studio by default. Shell access for a task also requires the
+  matching owner permission.
 - `history` defaults to `all`. Other values are `365`, `90` and `none`. Narrowing it keeps
   existing records and learned pages. `background`, `chat_full` and `background_full` default off.
   See [access and background work](tools.md) before enabling.

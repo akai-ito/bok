@@ -62,12 +62,9 @@ class Wire:
 
 
 @pytest.fixture
-async def wire(tmp_path, monkeypatch):
+async def wire(tmp_path, monkeypatch, onboarded):
     key = "x" * 44
     app = make_app(tmp_path, key)
-    path = tmp_path / "setup.json"
-    path.write_text('{"complete":true}')
-    path.chmod(0o600)
     wire = Wire()
     monkeypatch.setattr(codex, "app_server", wire.server)
     wire.db = app.state.store
@@ -258,7 +255,9 @@ async def test_late_tool_updates_only_the_original_turn(wire, monkeypatch, hangu
             assert wire.sent.empty()
 
 
-def test_chat_and_call_retain_corrections_without_unfinished_answers(tmp_path, fake_model):
+def test_chat_and_call_retain_corrections_without_unfinished_answers(
+    tmp_path, fake_model, onboarded
+):
     db = Store(tmp_path)
     thread = str(uuid4())
     db.begin("initial", thread, "Plan a run")

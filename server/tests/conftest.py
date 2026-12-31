@@ -2,7 +2,15 @@
 
 import pytest
 
+from parallax.database.settings import save as save_settings
 from parallax.models import runner
+
+
+@pytest.fixture
+def onboarded(tmp_path):
+    """Opt in to an activated owner without connecting accounts or starting any services."""
+    save_settings(tmp_path, {"complete": True})
+    return tmp_path
 
 
 @pytest.fixture

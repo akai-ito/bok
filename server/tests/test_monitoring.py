@@ -68,7 +68,9 @@ async def test_supervisor_sees_a_dead_task_without_dumping_its_error(tmp_path, c
         await asyncio.gather(running, return_exceptions=True)
 
 
-def test_request_ids_link_safe_logs_without_logging_the_question(tmp_path, capsys, fake_model):
+def test_request_ids_link_safe_logs_without_logging_the_question(
+    tmp_path, capsys, fake_model, onboarded
+):
     async def runner(*args, **kwargs):
         yield {"type": "delta", "text": "sensitive answer"}
 

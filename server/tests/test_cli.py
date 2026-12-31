@@ -9,7 +9,7 @@ from unittest.mock import ANY, AsyncMock, Mock
 import pytest
 from typer.testing import CliRunner
 
-from parallax import attention, audit, cli, discoveries, pair, sources
+from parallax import attention, cli, discoveries, pair, sources
 
 
 @pytest.fixture(autouse=True)
@@ -26,15 +26,13 @@ def run(*args):
 def test_help_is_specific_and_does_not_create_a_home(home, monkeypatch):
     # Typer forces terminal styling on GitHub Actions, even with NO_COLOR.
     monkeypatch.setenv("TERM", "dumb")
-    commands = ("init", "serve", "pair", "sync", "watch", "research", "attend", "audit")
+    commands = ("init", "serve", "pair", "sync", "watch", "research", "attend")
     overview = run("--help")
     assert overview.exit_code == 0
     for command in commands:
         assert command in overview.output
         assert run(command, "-h").exit_code == 0
-    help_text = run("audit", "--help").output
-    assert "--days" in help_text and "--port" not in help_text
-    assert "Codex" in help_text
+    assert "audit" not in overview.output
     assert "gmail-sent" in run("watch", "--help").output
     assert "gmail-sent" not in run("sync", "--help").output
     assert not home.exists()
@@ -47,8 +45,7 @@ def test_help_is_specific_and_does_not_create_a_home(home, monkeypatch):
         ["serve", "--port", "0"],
         ["serve", "--port", "65536"],
         ["serve", "--port", "abc"],
-        ["audit", "--days", "0"],
-        ["audit", "--days", "31"],
+        ["audit"],
         ["attend", "--port", "9876"],
         ["init", "gmail"],
         ["watch"],
@@ -145,27 +142,17 @@ def test_public_topic(home, monkeypatch):
     assert db.path.parent == home and topic == "Ocean currents"
 
 
-def test_audit_and_attend_have_independent_locks(home, monkeypatch):
-    work = AsyncMock()
-    review = AsyncMock(return_value=None)
+def test_attend_lock_and_private_errors(home, monkeypatch):
+    work = AsyncMock(side_effect=RuntimeError("private detail"))
     monkeypatch.setattr(attention, "work", work)
-    monkeypatch.setattr(audit, "review", review)
     home.mkdir()
     with (home / ".attend.lock").open("a") as lock:
         flock(lock, LOCK_EX | LOCK_NB)
         assert run("attend").exit_code == 1
         work.assert_not_called()
-        assert run("audit").exit_code == 0
-        assert review.await_args.args[2] == 7
-    with (home / ".audit.lock").open("a") as lock:
-        flock(lock, LOCK_EX | LOCK_NB)
-        assert run("audit").exit_code == 1
-        review.assert_awaited_once()
-        assert run("attend").exit_code == 0
-        work.assert_awaited_once()
-    review.side_effect = RuntimeError("private detail")
-    result = run("audit", "--days", "30")
-    assert result.exit_code == 1 and review.await_args.args[2] == 30
+    result = run("attend")
+    assert result.exit_code == 1
+    work.assert_awaited_once()
     assert "RuntimeError" in result.output and "private detail" not in result.output
 
 

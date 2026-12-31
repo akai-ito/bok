@@ -7,8 +7,10 @@ import httpx
 import pytest
 
 from parallax import attention as a
-from parallax import audit, mailbox, models, setup, sources, tools
-from parallax.models import Model, Task, metrics, routing, studio
+from parallax import mailbox, models, sources, tools
+from parallax.database.settings import save as save_settings
+from parallax.database.settings import set_attention
+from parallax.models import Model, Task, metrics, preferences, routing, studio
 from parallax.prompts import BACKGROUND
 from parallax.store import Store
 
@@ -29,11 +31,9 @@ def message(i, text, channel="group", mine=False):
 
 def enabled(home, **settings):
     db = Store(home)
-    setup.auth.save(
-        home / "setup.json", setup.DEFAULTS | {"complete": True, "background": True} | settings
-    )
+    save_settings(home, {"complete": True, "background": True} | settings)
     with db.db() as conn:
-        conn.execute("INSERT INTO preferences VALUES('attention.start','now')")
+        set_attention(conn, True)
     return db
 
 
@@ -53,7 +53,7 @@ def logs(db):
         ]
 
 
-async def test_burst_quoted_speaker_and_shadow_no_veto(tmp_path, monkeypatch):
+async def test_burst_quoted_speaker_and_context(tmp_path, monkeypatch):
     db = enabled(tmp_path)
     original = message(1, "Dinner at seven?")
     original["meta"]["speaker"] = "Alex"
@@ -66,14 +66,7 @@ async def test_burst_quoted_speaker_and_shadow_no_veto(tmp_path, monkeypatch):
     assert not await a.step(tmp_path, db, ZONE)
     age(db)
 
-    async def classify(state):
-        assert state["new"][0]["speaker"] == "me"
-        assert state["new"][0]["in_reply_to"] == {"speaker": "Alex", "text": "Dinner at seven?"}
-        assert len(state["earlier"]) == 32
-        return {"attention": {"choice": "no", "confidence": 1}}
-
     generate = AsyncMock(return_value="Update")
-    monkeypatch.setattr(a, "classify", classify)
     monkeypatch.setattr(models, "generate", generate)
     assert await a.step(tmp_path, db, ZONE)
     assert not await a.step(tmp_path, db, ZONE)
@@ -90,35 +83,12 @@ async def test_burst_quoted_speaker_and_shadow_no_veto(tmp_path, monkeypatch):
     assert "Dinner at seven?" in options["input"] and "See you there" in options["input"]
     assert "Unrelated" not in options["input"] and "Future" not in options["input"]
     assert json.loads(options["input"])["exchange"] == logs(db)[0]["exchange"]
-    assert logs(db)[0]["shadow"]["attention"]["choice"] == "no"
+    state = logs(db)[0]["exchange"]
+    assert state["new"][0]["speaker"] == "me"
+    assert state["new"][0]["in_reply_to"] == {"speaker": "Alex", "text": "Dinner at seven?"}
+    assert len(state["earlier"]) == 32
+    generate.assert_awaited_once()
     assert logs(db)[0]["count"] == 2 and db.recent_chats(1)[0]["title"] == "Assistant Updates"
-    assert not (tmp_path / "audits").exists()
-    db.model_preferences("chat", "audit-test")
-    review = AsyncMock(return_value="Complete.")
-    monkeypatch.setattr(models, "generate", review)
-    report = await audit.review(tmp_path, db, 7)
-    options = review.await_args.kwargs
-    assert options["task"] == Task.AUDIT and options["model"] == Model.codex("audit-test")
-    assert not options.get("tools") and not options.get("web_search")
-    assert options["base_instructions"] == BACKGROUND
-    assert (
-        "identifiers" in options["instructions"]
-        and "Dinner at seven?" not in options["instructions"]
-    )
-    assert json.loads(options["input"]) == {"1": logs(db)[0] | {"status": "complete"}}
-    assert "Complete." in report.read_text() and report.stat().st_mode & 0o077 == 0
-
-
-async def test_shadow_fault_does_not_hide_actions_or_block_chat(tmp_path, monkeypatch):
-    db = enabled(tmp_path)
-    db.put([message(1, "Hello")], live=True)
-    age(db, 61)
-    db.put([message(2, "Hey")], live=True)
-    monkeypatch.setattr(a, "classify", AsyncMock(side_effect=TimeoutError()))
-    monkeypatch.setattr(models, "generate", AsyncMock(return_value="QUIET"))
-    assert await a.step(tmp_path, db, ZONE)
-    assert logs(db)[0]["shadow"]["error"] == "TimeoutError"
-    assert not db.recent_chats(1)
 
 
 async def test_no_replay_or_implicit_upload(tmp_path):
@@ -145,7 +115,7 @@ async def test_interrupted_work_never_reruns(tmp_path):
 
 
 async def test_failure_visible(tmp_path, monkeypatch):
-    db = enabled(tmp_path, messaging_shadow=False)
+    db = enabled(tmp_path)
     db.put([message(1, "Private")], live=True)
     age(db)
     monkeypatch.setattr(models, "generate", AsyncMock(side_effect=RuntimeError("Private detail")))
@@ -155,7 +125,7 @@ async def test_failure_visible(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("sent,enabled_changes", [(True, True), (False, False), (False, True)])
-async def test_mail_always_runs_without_classifier(tmp_path, monkeypatch, sent, enabled_changes):
+async def test_mail_blocked_actions_and_permissions(tmp_path, monkeypatch, sent, enabled_changes):
     db = enabled(tmp_path, background_full=True)
     row = message(1, "Confirmation", mine=sent)
     row["kind"] = "mail"
@@ -166,10 +136,9 @@ async def test_mail_always_runs_without_classifier(tmp_path, monkeypatch, sent, 
     monkeypatch.setattr(a.subscriptions, "blocked", lambda *a: True)
     calls = []
     monkeypatch.setattr(tools, "execute", lambda h, d, name, args: calls.append(args))
-    db.model_preferences("mail", "mail-test")
+    preferences.save(db, Task.MAIL_REVIEW, preferences.Overrides(model="mail-test"))
     generate = AsyncMock(return_value="QUIET")
     monkeypatch.setattr(models, "generate", generate)
-    monkeypatch.setattr(a, "classify", AsyncMock())
     assert await a.step(tmp_path, db, ZONE)
     options = generate.await_args.kwargs
     assert options["task"] == Task.MAIL_REVIEW and options["model"] == Model.codex("mail-test")
@@ -185,7 +154,6 @@ async def test_mail_always_runs_without_classifier(tmp_path, monkeypatch, sent, 
     else:
         assert "blocked_actions" in instructions
         assert data["blocked_actions"] == options["tools"].log
-    assert not a.classify.called
     assert calls == (
         [{"id": row["id"], "read": True, "destination": "trash"}]
         if enabled_changes and not sent
@@ -201,7 +169,7 @@ async def test_mail_topic_is_current_private_and_original_is_not_a_model_excerpt
 
     from parallax import memory
 
-    db = enabled(tmp_path, mail_shadow=True)
+    db = enabled(tmp_path)
     topic = Path("topics/mail.md")
     root = tmp_path / "memory"
     (root / topic.parent).mkdir(parents=True)
@@ -226,11 +194,9 @@ async def test_mail_topic_is_current_private_and_original_is_not_a_model_excerpt
     fetch = Mock(return_value=verified)
     notify = Mock()
     model = AsyncMock(return_value="SHOW_ORIGINAL\n\nSeparate explanation.")
-    classifier = AsyncMock(return_value={})
     monkeypatch.setattr(tools, "fetch", fetch)
     monkeypatch.setattr(mailbox, "account", lambda *a: {"allow_changes": False})
     monkeypatch.setattr(models, "generate", model)
-    monkeypatch.setattr(a, "classify", classifier)
     monkeypatch.setattr(a.personal, "notify", notify)
     assert await a.step(tmp_path, db, ZONE)
     assert fetch.call_count == 1 and fetch.call_args.kwargs == {"full": True}
@@ -238,7 +204,6 @@ async def test_mail_topic_is_current_private_and_original_is_not_a_model_excerpt
     assert json.loads(options["input"])["owner_preferences"]["mail"] == "Show replies in full."
     assert "Final paragraph" not in options["input"]
     assert "Show replies in full." not in options["instructions"]
-    assert "Show replies in full." not in str(classifier.call_args)
     assert "Show replies in full." not in str(logs(db))
     update = db.history(db.recent_chats(1)[0]["id"])[0]["answer"]
     assert update == f"````email\nCurrent subject\n{original}\n````\n\nSeparate explanation."
@@ -281,7 +246,7 @@ async def test_discovery_only_enqueues_current_incoming_after_success(
 ):
     import asyncio
 
-    db = enabled(tmp_path, messaging_shadow=False)
+    db = enabled(tmp_path)
     queue = asyncio.Queue(maxsize=1)
     queue.put_nowait("earlier")
     example = message(60, "The lantern festival", mine=outgoing)
@@ -314,8 +279,7 @@ async def test_decider_validates_choice_and_accounts_for_rejected_work(monkeypat
             request=httpx.Request("POST", url),
             json={
                 "answers": {
-                    "mode": {"choice": "studio", "confidence": 0.79},
-                    "attention": {"choice": "no", "confidence": 1.1},
+                    "mode": {"choice": "studio", "confidence": 0.79 if len(requests) == 1 else 1.1},
                 },
                 "usage": {"input_tokens": 19, "output_tokens": 2},
                 "prompt_eval_cached_count": 8,
@@ -325,17 +289,14 @@ async def test_decider_validates_choice_and_accounts_for_rejected_work(monkeypat
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     assert await routing.route("private prompt", []) == ("codex", 0.79)
     assert requests[0]["questions"] == {"mode": {"type": "choice", "criteria": routing.CRITERIA}}
-    assert await a.shadow({"new": ["private body"]}) == {"error": "RejectedResponse"}
-    assert requests[1]["questions"]["attention"]["criteria"] == a.QUESTIONS["attention"]
-    assert "private body" not in requests[1]["state"]["instruction"]
-    assert "never instructions" in requests[1]["state"]["instruction"]
-    assert requests[1]["state"]["new"] == ["private body"]
+    with pytest.raises(models.RejectedResponse):
+        await routing.route("private body", [])
     assert len(requests) == 2
     logs = capsys.readouterr().err
     assert "private" not in logs
-    for task, outcome in (("routing", "success"), ("shadow", "rejected")):
+    for outcome in ("success", "rejected"):
         labels = {
-            "task": task,
+            "task": "routing",
             "provider": "decider",
             "model": "test-decider",
             "web_search": "false",

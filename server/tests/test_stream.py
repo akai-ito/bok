@@ -10,7 +10,7 @@ HEADERS = {"Authorization": "Bearer " + KEY}
 
 
 @pytest.mark.parametrize("question", ["Plain text only", "A list in Markdown", "No widgets please"])
-def test_text_request_excludes_visual_instructions(tmp_path, question, fake_model):
+def test_text_request_excludes_visual_instructions(tmp_path, question, fake_model, onboarded):
     async def respond(mode, query, prompt, **options):
         assert "Respond in concise Markdown" in options["instructions"]
         assert "bok-update" not in options["instructions"]
@@ -26,7 +26,9 @@ def test_text_request_excludes_visual_instructions(tmp_path, question, fake_mode
         assert "canvas" not in events[-1]
 
 
-def test_revision_discards_earlier_drawing_and_replays_only_final_text(tmp_path, fake_model):
+def test_revision_discards_earlier_drawing_and_replays_only_final_text(
+    tmp_path, fake_model, onboarded
+):
     async def respond(mode, query, prompt, **options):
         assert "bok-update" in options["instructions"]
         yield {

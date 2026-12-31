@@ -9,7 +9,7 @@ from parallax.api import make_app
 
 
 @pytest.fixture
-def owner(tmp_path):
+def owner(tmp_path, onboarded):
     key = "a" * 45
     with TestClient(make_app(tmp_path, key), headers={"Authorization": "Bearer " + key}) as c:
         yield c

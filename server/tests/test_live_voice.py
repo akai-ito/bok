@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from parallax import agent
 from parallax.api import make_app
+from parallax.database.settings import save as save_settings
 from parallax.models import codex
 from parallax.prompts import VOICE, render
 
@@ -18,9 +19,7 @@ def voice(tmp_path, monkeypatch, request):
     interactive = getattr(request, "param", False)
     key = "x" * 44
     app = make_app(tmp_path, key)
-    setup = tmp_path / "setup.json"
-    setup.write_text('{"complete":true,"chat_full":true}')
-    setup.chmod(0o600)
+    save_settings(tmp_path, {"complete": True, "chat_full": True})
     sent = []
     account = {"type": "chatgpt", "planType": "prolite"}
 
@@ -159,9 +158,7 @@ def test_rejects_overrides(voice):
 
 def test_background_access_does_not_grant_voice_shell(voice, tmp_path):
     client, _, sent, _ = voice
-    (tmp_path / "setup.json").write_text(
-        '{"complete":true,"chat_full":false,"background_full":true}'
-    )
+    save_settings(tmp_path, {"complete": True, "background_full": True})
     client.post("/v1/voice/live", json=OFFER)
     assert "shell access is off" in sent[0]["params"]["initialItems"][0]["text"]
 

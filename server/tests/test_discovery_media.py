@@ -42,7 +42,9 @@ def article():
     }
 
 
-def test_find_cover_and_love_are_independent_of_save_and_read(tmp_path, monkeypatch, fake_model):
+def test_find_cover_and_love_are_independent_of_save_and_read(
+    tmp_path, monkeypatch, fake_model, onboarded
+):
     calls = []
 
     async def fake(mode, topic, payload, **options):

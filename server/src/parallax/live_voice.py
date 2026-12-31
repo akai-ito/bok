@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from parallax.models import ModelError, Provider, Task, codex, metrics, routing
+from parallax.models import ModelError, Provider, Task, codex, metrics, preferences
 from parallax.prompts import VOICE, render, sections
 
 from . import agent, canvas, setup
@@ -139,7 +139,8 @@ class LiveInput:
     """One reader owns the Codex stream, including acknowledgments for typed input."""
 
     def __init__(self, offer, db):
-        self.log = Transcript(db, offer.thread, offer.model or routing.defaults(db)["chat"])
+        self.options = preferences.resolve(db, Task.LIVE_VOICE)
+        self.log = Transcript(db, offer.thread, offer.model or self.options.model)
         self.send = None
         self.pending = None
         self.echo = None
@@ -169,9 +170,10 @@ class LiveInput:
         prior = self.view
         before = owner.canvas
         try:
-            async with asyncio.timeout(160):
+            options = preferences.resolve(self.log.db, Task.INTERACTIVE_ANSWER)
+            async with asyncio.timeout(options.timeout_seconds):
                 async for view in canvas.voice_program(
-                    self.log.model, request, owner, prior, args.get("update")
+                    options, request, owner, prior, args.get("update")
                 ):
                     if owner.question and not self.log.db.existing(owner.turn):
                         return ("The turn is no longer available.", None, False)
@@ -338,7 +340,12 @@ def tool_step(event, result=None):
 async def conversation(offer, home, db, call, finishing):
     log = call.log
     model = log.model
-    assistant = agent.Assistant(home, db, log.turn) if setup.load(home)["complete"] else None
+    settings = setup.load(home)
+    assistant = (
+        agent.Assistant(home, db, log.turn, allow_shell=call.options.shell)
+        if settings["complete"]
+        else None
+    )
 
     def bind_tool(event):
         # Pin the audit and files as soon as a tool arrives, even if it must queue.
@@ -374,9 +381,13 @@ async def conversation(offer, home, db, call, finishing):
     shell = bool(assistant and assistant.full)
     server = codex.app_server(workspace=assistant.workspace) if shell else codex.app_server()
     async with AsyncExitStack() as stack:
+        await stack.enter_async_context(asyncio.timeout(call.options.timeout_seconds))
         request = stack.enter_context(
             metrics.request(
-                task=Task.LIVE_VOICE, provider=Provider.CODEX, model=None, web_search=True
+                task=Task.LIVE_VOICE,
+                provider=Provider.CODEX,
+                model=None,
+                web_search=call.options.web_search,
             )
         )
         attempt = stack.enter_context(request.attempt())
@@ -394,7 +405,7 @@ async def conversation(offer, home, db, call, finishing):
             model,
             assistant,
             shell=shell,
-            search=True,
+            search=call.options.web_search,
             instructions=sections(
                 render("shared/requirements.md"),
                 render("voice/interactive.md") if interactive else None,
@@ -427,6 +438,10 @@ async def conversation(offer, home, db, call, finishing):
             ],
             "transport": {"type": "webrtc", "sdp": offer.sdp},
         }
+        if names := setup.names(settings):
+            params["initialItems"].append(
+                {"role": "user", "text": json.dumps(names, ensure_ascii=False)}
+            )
         if offer.thread:
             params["initialItems"].extend(recent_items(db, log.thread))
         await send({"id": 4, "method": "thread/realtime/start", "params": params})

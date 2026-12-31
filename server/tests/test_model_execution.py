@@ -5,7 +5,7 @@ from http import HTTPStatus
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import api, models, setup
+from parallax import api, models
 from parallax.models import Task, codex, metrics, routing, studio
 from parallax.quotes import Passage
 
@@ -96,7 +96,7 @@ async def test_deadline_closes_provider_without_retry(monkeypatch):
 
 @pytest.mark.parametrize("choice", ["codex", "studio"])
 async def test_auto_stream_limits_phone_research_instructions_to_codex(monkeypatch, choice):
-    async def route(query, recent):
+    async def route(query, recent, *, timeout_seconds):
         return choice, 1
 
     async def respond(prompt, model, **options):
@@ -111,7 +111,7 @@ async def test_auto_stream_limits_phone_research_instructions_to_codex(monkeypat
     stream = models.stream(
         task=Task.CHAT,
         input="Question",
-        model=routing.selected("auto", "example"),
+        model=models.Model(provider=models.Provider.AUTO, name="example"),
         web_search=True,
         instructions="Phone.",
         codex_web_instructions=" Research.",
@@ -140,7 +140,9 @@ async def test_stopping_stream_records_cancellation(monkeypatch):
         (None, HTTPStatus.BAD_GATEWAY, 2),
     ],
 )
-def test_quote_failures_are_safe_at_http_boundary(tmp_path, fake_model, error, status, attempts):
+def test_quote_failures_are_safe_at_http_boundary(
+    tmp_path, fake_model, error, status, attempts, onboarded
+):
     calls = 0
 
     async def respond(mode, question, prompt, **options):
@@ -152,7 +154,6 @@ def test_quote_failures_are_safe_at_http_boundary(tmp_path, fake_model, error, s
 
     fake_model(respond)
     app = api.make_app(tmp_path, "x" * 40)
-    setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
     with TestClient(app, headers={"Authorization": "Bearer " + "x" * 40}) as client:
         response = client.get("/v1/quote")
         assert response.status_code == status

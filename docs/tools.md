@@ -38,16 +38,11 @@ Cancellation keeps a free event without alarms. Check alarms separately after re
 - **New activity.** With background work enabled, mail reviews follow reference headers.
   Messaging turns group up to 60 messages after 12 quiet seconds or one minute of activity,
   with up to 32 earlier messages. The worker serializes turns and never replays interrupted
-  writes. Shadow classifications are recorded for comparison only.
+  writes.
 - **Updates.** Useful replies reach Assistant Updates. Quiet turns send no alert.
   [Discoveries](contract.md#discoveries) has its own selection rules.
 
-## Private notebook and audit
+## Private notebook
 
 Keep the notebook in the private data directory. Imports from `import/` require explicit
 selection and leave existing pages intact. [Notebook backup](deploy.md#backups) is optional.
-
-`uv run parallax audit --days 7` in `server/` sends the selected worker records to hosted Codex,
-including conversation excerpts, shadow decisions, tool arguments, outcomes and failures,
-even for Studio turns. It covers 1–30 days, defaults to seven and runs manually.
-Reports stay in `$PARALLAX_HOME/audits/`. Empty periods make no model call.
