@@ -65,9 +65,11 @@ Read the [prompt guide](../server/src/parallax/prompts/README.md), then follow
   rejection can trigger another attempt. Each attempt gets its own timeout. Never retry
   automatically with account tools or after streaming output.
 - Use `models.stream` for live text and tool events. [Chat](../server/src/parallax/chat.py)
-  supplies its own phone and web presentation rules. The adapters in
-  [models](../server/src/parallax/models/) translate provider events. Realtime voice
-  keeps its own connection and shares the metrics recorder.
+  supplies its own phone and web presentation rules. Hosted and Studio turns share
+  [Codex thread setup, tools, steering and streaming](../server/src/parallax/models/codex.py).
+  [Studio](../server/src/parallax/models/studio.py) supplies the isolated local provider,
+  model discovery and reasoning settings. Routing and editorial choices still use the
+  dedicated decision API. Realtime voice keeps its own connection and shares telemetry.
 
 [Metrics](../server/src/parallax/models/metrics.py) count one request per call and one
 attempt per candidate, including rejected answers. A second attempt that succeeds adds

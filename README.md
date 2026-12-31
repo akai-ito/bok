@@ -66,8 +66,9 @@ Bok is built for one person. The [SwiftUI app](ios/) handles calls, interactive 
 Apple Health. The [Python service](server/src/parallax/) keeps conversations in SQLite and a
 personal notebook in Markdown with Git history.
 
-1. [Set up the server](docs/deploy.md) on a private network. Choose hosted Codex or a local
-   model served by Ollama. The selected model can receive context from connected accounts.
+1. [Set up the server](docs/deploy.md) on a private network. Codex runs both hosted models
+   and local models served by Ollama through the same app-server interface. The selected model
+   can receive context from connected accounts.
 2. Open **Set up Bok** on the iPhone and enter the server URL and access key.
 3. Review [what Bok can read and change](docs/tools.md), then [connect the accounts you want](docs/setup.md).
    Chat and background work have separate permissions. Full access includes the server user’s shell.

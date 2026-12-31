@@ -40,14 +40,18 @@ with `tailscale serve status`. Follow [account setup](setup.md) to enable sync.
 
 ## Models
 
-For Codex, install the CLI and run `codex login` as the service user.
-For Studio, expose Ollama privately, for example through an SSH forward bound to loopback.
+Install the Codex CLI for both providers. Run `codex login` as the service user for
+hosted models. For Studio, expose Ollama privately, for example through an SSH forward
+bound to loopback. The local model must support the Responses API, tools and images.
+Bok creates a disposable Codex profile for Studio without the hosted login. The app
+checks both the model and provider before starting a turn.
 
 | Variable | Purpose |
 | --- | --- |
 | `PARALLAX_CODEX` | Absolute path to the signed-in Codex executable. Defaults to `codex` on PATH |
 | `PARALLAX_MODEL` | Initial Codex model ID for each task. Defaults to `gpt-6.1-terra` |
-| `PARALLAX_STUDIO` | Private Ollama base address with access to `/api/show`, `/api/chat` and `/v1/systemone` |
+| `PARALLAX_STUDIO` | Private Ollama root for model discovery (`/api/show`) and decisions (`/v1/systemone`) |
+| `PARALLAX_STUDIO_V1` | Private Responses API base ending in `/v1`. Defaults to `PARALLAX_STUDIO` plus `/v1` |
 | `PARALLAX_LOCAL` | Installed chat model, default `qwen4:35b-a3b-nvfp4` |
 | `PARALLAX_DECIDER` | Installed decision model, default `pplx-decider-flash:4b` |
 
