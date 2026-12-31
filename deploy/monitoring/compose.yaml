@@ -29,8 +29,11 @@ services:
       - --collector.netdev
       - --collector.stat
       - --collector.time
+      - --collector.textfile
+      - --collector.textfile.directory=/textfile
     volumes:
       - /:/host:ro,rslave
+      - ./textfile:/textfile:ro
 
   prometheus:
     <<: *private
@@ -41,8 +44,8 @@ services:
       - --web.listen-address=127.0.0.1:9090
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=15d
-      - --storage.tsdb.retention.size=1GB
+      - --storage.tsdb.retention.time=365d
+      - --storage.tsdb.retention.size=15GB
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./metrics.token:/etc/prometheus/metrics.token:ro

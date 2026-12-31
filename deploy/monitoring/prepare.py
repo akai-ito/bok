@@ -29,6 +29,12 @@ def prepare():
         config.write_text(values)
     for name in ("data/prometheus", "data/grafana", "dashboards"):
         (root / name).mkdir(parents=True, exist_ok=True)
+    # Only the dedicated bind mount is visible to the unprivileged textfile collector.
+    # Traversing the enclosing host directory still requires the service account.
+    root.chmod(0o700)
+    textfile = root / "textfile"
+    textfile.mkdir(exist_ok=True)
+    textfile.chmod(0o755)
     secret = Path.home() / ".local/share/parallax/metrics.token"
     for file in (secret, root / "admin.secret"):
         if not file.exists():

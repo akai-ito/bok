@@ -72,8 +72,13 @@ def stat(title, query, unit="short", limits=None, **kwargs):
     return panel(title, query, unit, kind="stat", size=(6, 4), limits=limits, **kwargs)
 
 
-def share(field):
-    return f"sum by (engine) (increase(bok_paired_{field}_total[1h])) / sum by (engine) (increase(bok_paired_responses_total[1h]))"
+def hourly(name, by="task,provider,model"):
+    """Take differences per process before adding, so resets stay independent."""
+    return f"sum by({by})(increase(bok_model_{name}[1h]))"
+
+
+def mean(name, selector=""):
+    return f"{hourly(name + '_sum' + selector)} / {hourly(name + '_count' + selector)}"
 
 
 def dashboards():
@@ -81,9 +86,9 @@ def dashboards():
     memory = "100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)"
     fresh = "(bok_sync_ready == 1) and (time() - bok_sync_timestamp_seconds < 600)"
     stages = "sum by(stage)(increase(bok_codex_stage_seconds_sum[1h])) / sum by(stage)(increase(bok_codex_stage_seconds_count[1h]))"
-    calls = "sum by(engine) (bok_calls_total)"
-    errors = 'sum by(engine) (bok_calls_total{outcome="error"})'
-    paired = "Successful calls with both timings, averaged over the preceding hour. Empty until new calls complete."
+    by_model = "{{task}} · {{provider}} · {{model}}"
+    timings = "Hourly mean across processes. Empty until samples span a measured operation."
+    totals = "Current process counters restart with the API or worker. CLI totals persist between commands."
     storage = 'node_filesystem_avail_bytes{mountpoint="/home"}'
     pages = {
         "overview": [
@@ -102,47 +107,94 @@ def dashboards():
                 legend="{{source}}",
             ),
             panel(
-                "Model calls · cumulative",
-                calls,
-                legend="{{engine}}",
-                note="Recorded calls across the API and background workers. Includes usage before monitoring was installed.",
+                "Model requests · hourly",
+                hourly("requests_total", "task"),
+                legend="{{task}}",
+                note="Each request counts once, including those that needed another attempt.",
             ),
             panel(
                 "Response time · hourly mean",
                 [
-                    (share("first_seconds"), "{{engine}} · first"),
-                    (share("finish_seconds"), "{{engine}} · complete"),
+                    (mean("first_token_seconds"), by_model + " · first"),
+                    (mean("request_duration_seconds"), by_model + " · complete"),
                 ],
                 "s",
-                note=paired,
+                note=timings + " First output measures attempts. Complete includes retries.",
             ),
             panel("Linux utilisation", [(cpu, "CPU"), (memory, "Memory")], "percent"),
         ],
         "intelligence": [
-            panel(
-                "Recorded calls by outcome",
-                "sum by(engine,outcome)(bok_calls_total)",
-                legend="{{engine}} · {{outcome}}",
+            stat("Model requests in progress", "sum(bok_model_requests_in_progress) or vector(0)"),
+            stat(
+                "Background exporter",
+                'up{job="bok-worker"}',
+                limits=HEALTH,
+                note="Expected when background reviews are enabled.",
             ),
-            panel(
-                "Reported token totals",
-                "sum by(kind)(bok_tokens_total)",
-                legend="{{kind}}",
-                note="Cached tokens can be included in the input count.",
-            ),
-            panel(
-                "First output · hourly mean",
-                share("first_seconds"),
+            stat("CLI export errors", "node_textfile_scrape_error", limits=ZERO),
+            stat(
+                "CLI snapshot age",
+                'time() - node_textfile_mtime_seconds{file=~".*models[.]prom"}',
                 "s",
-                legend="{{engine}}",
-                note=paired,
+                note="Updates on monitored audit and research commands only.",
             ),
             panel(
-                "Completion · hourly mean",
-                share("finish_seconds"),
+                "Requests by result",
+                "sum by(task,provider,model,outcome)(bok_model_requests_total)",
+                legend=by_model + " · {{outcome}}",
+                note=totals,
+            ),
+            panel(
+                "Attempts by result and reason",
+                "sum by(task,provider,model,outcome,reason)(bok_model_attempts_total)",
+                legend=by_model + " · {{outcome}} · {{reason}}",
+                note=totals + " Rejected responses are counted before any retry.",
+            ),
+            panel(
+                "Reported tokens · hourly",
+                hourly("tokens_total", "task,provider,model,kind"),
+                legend=by_model + " · {{kind}}",
+                note="Includes rejected and failed attempts. Cached input is a subset of input.",
+            ),
+            panel(
+                "Estimated cost · hourly",
+                hourly("estimated_cost_usd_total", "task,provider,model,outcome"),
+                "currencyUSD",
+                legend=by_model + " · {{outcome}}",
+                note="Only providers with configured rates and reported usage contribute.",
+            ),
+            panel(
+                "First output per attempt · hourly mean",
+                mean("first_token_seconds"),
                 "s",
-                legend="{{engine}}",
-                note=paired,
+                legend=by_model,
+                note=timings,
+            ),
+            panel(
+                "Complete request · hourly mean",
+                mean("request_duration_seconds"),
+                "s",
+                legend=by_model,
+                note=timings + " Includes retries and validation.",
+            ),
+            panel(
+                "Attempts per successful request · hourly mean",
+                mean("attempts_per_request", '{outcome="success"}'),
+                legend=by_model,
+                note=timings,
+            ),
+            panel(
+                "Attempt duration · hourly mean",
+                mean("attempt_duration_seconds"),
+                "s",
+                legend=by_model,
+                note=timings,
+            ),
+            panel(
+                "Input and output tokens by result · hourly",
+                hourly('tokens_total{kind!="cached"}', "task,provider,model,outcome"),
+                legend=by_model + " · {{outcome}}",
+                note="Input plus output, including work spent on rejected candidates.",
             ),
             panel(
                 "Codex stages · hourly mean",
@@ -151,7 +203,6 @@ def dashboards():
                 legend="{{stage}}",
                 note="API process only. First text measures the wait after turn submission and may include tool use.",
             ),
-            panel("Recorded errors · cumulative", errors, legend="{{engine}}"),
         ],
         "background": [
             stat("Stopped entries", "parallax_stopped_sources", limits=ZERO),
