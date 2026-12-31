@@ -1,6 +1,8 @@
 [Unit]
 Description=Bok contextual assistant
 After=network-online.target
+StartLimitIntervalSec=10min
+StartLimitBurst=4
 
 [Service]
 WorkingDirectory=%h/parallax/server
@@ -10,6 +12,8 @@ ExecStart=%h/parallax/server/.venv/bin/parallax attend
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
+Restart=on-failure
+RestartSec=30s
 
 [Install]
 WantedBy=default.target

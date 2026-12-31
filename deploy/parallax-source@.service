@@ -1,6 +1,8 @@
 [Unit]
 Description=Parallax source (%i)
 After=network-online.target
+StartLimitIntervalSec=10min
+StartLimitBurst=4
 
 [Service]
 WorkingDirectory=%h/parallax/server
@@ -11,6 +13,10 @@ UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
 StandardOutput=null
+StandardError=journal
+Restart=on-failure
+RestartSec=30s
+RestartPreventExitStatus=78
 
 [Install]
 WantedBy=default.target

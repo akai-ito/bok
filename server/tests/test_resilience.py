@@ -334,3 +334,30 @@ async def test_error_recording_interruption_releases_chat(phone, monkeypatch):
             await client.post("/v1/chat", json={"thread": thread, "question": "Hello"})
     res = await client.post("/v1/chat", json={"thread": thread, "question": "Another question"})
     assert res.status_code == 200 and json.loads(res.text.splitlines()[-1])["type"] == "done"
+
+
+def test_calendar_log_redacts_provider_details_and_stops_on_auth(tmp_path, monkeypatch, capsys):
+    def unauthorized(*_):
+        response = httpx.Response(401, request=httpx.Request("GET", "https://example.org/private"))
+        response.raise_for_status()
+
+    monkeypatch.setattr(sources, "refresh_calendar", unauthorized)
+    monkeypatch.setattr(sources.logging, "disable", lambda _: None)
+    with pytest.raises(SystemExit) as stopped:
+        sources.watch(tmp_path, "calendar")
+    assert stopped.value.code == 78
+    assert capsys.readouterr().err.strip() == "Sync stopped · HTTP 401"
+    assert Store(tmp_path).statuses()[0]["status"] == "Stopped · HTTP 401"
+
+
+@pytest.mark.parametrize("source", ["gmail-sent", "calendar"])
+def test_worker_crash_is_retryable_and_redacted(tmp_path, monkeypatch, source):
+    def crash(*_):
+        raise RuntimeError("private details")
+
+    monkeypatch.setattr(sources.mailbox, "watch_folder", crash)
+    monkeypatch.setattr(sources, "refresh_calendar", crash)
+    monkeypatch.setattr(sources.logging, "disable", lambda _: None)
+    with pytest.raises(SystemExit) as stopped:
+        sources.watch(tmp_path, source)
+    assert stopped.value.code == "Sync stopped · RuntimeError"

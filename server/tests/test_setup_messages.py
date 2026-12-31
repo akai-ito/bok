@@ -388,8 +388,9 @@ def test_watcher_retries_transient_failure_with_bound_but_stops_on_auth_error(
     monkeypatch.setattr(sources, "refresh_calendar", retry)
     monkeypatch.setattr(sources, "sleep", wait)
     monkeypatch.setattr(sources.logging, "disable", lambda _: None)
-    with pytest.raises(SystemExit, match="PermissionError"):
+    with pytest.raises(SystemExit) as stopped:
         sources.watch(tmp_path, source)
+    assert stopped.value.code == 78
     assert delays == [1, 2, 4, 8, 16, 32, 60, 60]
     assert db.statuses()[0]["status"] == "Stopped · PermissionError"
 

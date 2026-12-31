@@ -9,6 +9,7 @@ import logging
 import re
 import socket
 import sqlite3
+import sys
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from time import monotonic, sleep
@@ -1119,6 +1120,16 @@ def transient(error):
     )
 
 
+def stop_watcher(error, reason):
+    # A broken login, rejected request or inconsistent folder needs operator attention.
+    # Let systemd retry process failures, including unexpected runtime exceptions.
+    message = "Sync stopped · " + reason
+    if isinstance(error, (RuntimeError, sqlite3.OperationalError, MemoryError)):
+        raise SystemExit(message) from None
+    print(message, file=sys.stderr, flush=True)
+    raise SystemExit(78) from None
+
+
 def watch(home, source):
     """Retry transport interruptions. Invalid credentials and bad data need attention."""
     db = Store(home)
@@ -1129,7 +1140,7 @@ def watch(home, source):
                 home, db, source.removesuffix("-sent"), source.endswith("-sent")
             )
         except Exception as error:  # noqa: BLE001 - redact provider diagnostics
-            raise SystemExit("Sync stopped · " + type(error).__name__) from None
+            stop_watcher(error, type(error).__name__)
     name = {"whatsapp": "WhatsApp", "telegram": "Telegram", "calendar": "Calendar"}.get(source)
     if not name:
         raise ValueError("Unknown source.")
@@ -1149,9 +1160,11 @@ def watch(home, source):
             raise ConnectionError("Watcher disconnected.")
         except Exception as error:  # noqa: BLE001 - redact provider diagnostics
             reason = type(error).__name__
+            if isinstance(error, httpx.HTTPStatusError):
+                reason = f"HTTP {error.response.status_code}"
             if not transient(error):
                 db.stopped(name, reason)
-                raise SystemExit("Sync stopped · " + reason) from None
+                stop_watcher(error, reason)
             if monotonic() - began >= 120:
                 delay = 1
             db.stopped(name, f"{reason} · reconnecting in {delay}s")
