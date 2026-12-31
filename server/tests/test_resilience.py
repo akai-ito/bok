@@ -78,6 +78,24 @@ async def test_cancel_releases_thread_without_polluting_next_prompt(phone):
     assert json.loads(prompts[-1].splitlines()[-1])["prior"] == []
 
 
+async def test_retry_of_a_typed_turn_saved_before_dictation_retirement(phone):
+    client, db, prompts, _ = phone
+    turn = str(uuid4())
+    db.begin(turn, str(uuid4()), "Plan a walk")
+    db.finish(
+        turn,
+        "Head west",
+        {
+            "status": "complete",
+            "binding": "8b2fb72e0537b7f1663b08db8335691964af66d27fa80da89b3fc78d0e2158b4",
+        },
+    )
+    reply = await client.post("/v1/chat", json={"turn": turn, "question": "Plan a walk"})
+    assert reply.status_code == 200
+    assert json.loads(reply.text.splitlines()[1])["text"] == "Head west"
+    assert not prompts
+
+
 async def test_retry_finishes_while_first_request_loads_an_attachment(phone, monkeypatch):
     client, db, prompts, _ = phone
     db.put([letter("one")])

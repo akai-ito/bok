@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from . import agent, canvas, dictation, mail_routes, monitoring, personal, routing, setup, uploads
+from . import agent, canvas, mail_routes, monitoring, personal, routing, setup, uploads
 from .engine import ModelError, citations
 from .steering import Inactive, Steering
 from .uploads import MAX_COUNT, Upload
@@ -31,7 +31,6 @@ class Chat(BaseModel):
     model: str | None = Field(None, min_length=1, max_length=128)
     effort: str | None = Field(None, min_length=1, max_length=32)
     temporary: bool = False
-    dictated: bool = False
     native_answers: bool = False
     edits: canvas.Edits | None = None
     temporary_view: canvas.Temporary | None = None
@@ -43,6 +42,8 @@ class Chat(BaseModel):
     def binding(self, decoded):
         """Keep the retry key compatible with turns saved before optional fields existed."""
         fields = self.model_dump(mode="json", exclude={"turn", "thread", "uploads"})
+        # Every typed turn saved before dictation was retired included this in its retry key.
+        fields["dictated"] = False
         if not self.native_answers:
             fields.pop("native_answers", None)
         if self.temporary_view is None:
@@ -210,8 +211,6 @@ class Turn:
         rules += uploads.instructions(
             self.payload.get("uploads", []), previous, rich=not self.text_only
         )
-        if chat.dictated:
-            rules += dictation.SPEECH_CONTEXT
         prompt = rules + "\n" + json.dumps(self.payload, ensure_ascii=False)
         stream = runner(
             chat.mode,

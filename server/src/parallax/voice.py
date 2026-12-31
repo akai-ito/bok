@@ -1,17 +1,12 @@
-"""Authenticated Studio voice relay. Do not persist audio or return model diagnostics."""
+"""Authenticated Studio read-aloud relay. Do not persist audio or return model diagnostics."""
 
 import base64
-import json
+from http import HTTPStatus
 from typing import Literal
 
 import httpx
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter
-
-
-class Audio(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    pcm: str = Field(min_length=4268, max_length=1_280_000)
 
 
 class Line(BaseModel):
@@ -47,45 +42,40 @@ SPEECH = TypeAdapter(Qwen | Voxtral)
 
 
 def install(app, home):
-    @app.post("/v1/voice/{action}")
-    async def voice(action: Literal["speak", "listen"], request: Request):
+    @app.post("/v1/voice/speak")
+    async def speak(request: Request):
         payload = bytearray()
         async for chunk in request.stream():
             payload.extend(chunk)
-            if len(payload) > (1_400_000 if action == "listen" else 5000):
-                raise HTTPException(413)
+            if len(payload) > 5000:
+                raise HTTPException(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
         try:
-            data = (
-                Audio.model_validate_json(payload)
-                if action == "listen"
-                else SPEECH.validate_json(payload)
-            )
-            if isinstance(data, Audio):
-                n = len(base64.b64decode(data.pcm, validate=True))
-                if n % 2 or not 3200 <= n <= 960000:
-                    raise ValueError
+            data = SPEECH.validate_json(payload)
         except ValueError:
-            raise HTTPException(422, "Invalid voice input.") from None
+            raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, "Invalid voice input.") from None
         try:
             token = (home / "voice.token").read_text().strip()
             if len(token) < 32 or not token.isascii():
                 raise ValueError
         except (OSError, ValueError):
-            raise HTTPException(503, "Voice is not configured.") from None
+            raise HTTPException(
+                HTTPStatus.SERVICE_UNAVAILABLE, "Voice is not configured."
+            ) from None
         try:
             async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
                 response = await client.post(
-                    "http://127.0.0.1:18749/" + action,
+                    "http://127.0.0.1:18749/speak",
                     headers={"Authorization": "Bearer " + token},
                     json=data.model_dump(),
                 )
             response.raise_for_status()
-            field = "wav" if action == "speak" else "text"
-            value = json.loads(response.content)[field]
-            if not isinstance(value, str):
-                raise TypeError
-            if field == "wav" and not base64.b64decode(value, validate=True).startswith(b"RIFF"):
+            wav = response.json()["wav"]
+            if not isinstance(wav, str) or not base64.b64decode(wav, validate=True).startswith(
+                b"RIFF"
+            ):
                 raise ValueError
-            return {field: value}
+            return {"wav": wav}
         except (httpx.HTTPError, KeyError, TypeError, ValueError):
-            raise HTTPException(502, "Studio could not process this turn.") from None
+            raise HTTPException(
+                HTTPStatus.BAD_GATEWAY, "Studio could not read this aloud."
+            ) from None

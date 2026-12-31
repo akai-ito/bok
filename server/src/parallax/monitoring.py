@@ -24,7 +24,7 @@ SOURCES = {
     "iCloud Inbox": "icloud",
     "iCloud Sent": "icloud-sent",
 }
-TASKS = ("learning", "research", "media", "editorial", "practice")
+TASKS = {"learning", "research", "media", "editorial"}
 registry = CollectorRegistry()
 stages = Histogram(
     "bok_codex_stage_seconds",

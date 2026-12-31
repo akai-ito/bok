@@ -1,4 +1,4 @@
-"""Single-owner, loopback-only MLX voice process. Run inside the Studio voice environment."""
+"""Loopback-only read-aloud service. Run inside the Studio voice environment."""
 
 import base64
 import gc
@@ -8,6 +8,7 @@ import os
 import secrets
 import time
 import wave
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -16,9 +17,7 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 import mlx.core as mx
 import numpy as np
-from mlx_audio.stt import load as load_ears
 from mlx_audio.tts.utils import load_model as load_voice
-from mlx_audio.vad import load as load_gate
 
 TONES = {
     "warm": "Speak in English in a warm, gentle, reassuring conversational tone. A quiet smile, like talking with a close friend. Clear and natural.",
@@ -45,9 +44,7 @@ LANGUAGES = {
     "Arabic": "ar",
 }
 NAMES = {
-    "gate": "silero-vad",
     "voxtral": "Voxtral-4B-TTS-2603-mlx-bf16",
-    "listen": "Qwen3-ASR-1.7B-bf16",
     "speak": "Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16",
 }
 
@@ -77,48 +74,24 @@ def speaker(data):
 
 
 class Models:
-    """Keep a single large model. The small speech detector lives only with ASR."""
+    """Keep only one speech synthesis model in memory."""
 
-    current = model = gate = None
+    current = model = None
     used = 0
 
     def clear(self):
         if self.model is not None:
-            self.model = self.current = self.gate = None
+            self.model = self.current = None
             gc.collect()
             mx.clear_cache()
 
     def open(self, purpose):
         if purpose != self.current:
             self.clear()
-            if purpose == "listen":
-                model = load_ears(snapshot(purpose))
-                self.gate = load_gate(snapshot("gate"))
-                self.model = model
-            else:
-                self.model = load_voice(snapshot(purpose))
+            self.model = load_voice(snapshot(purpose))
             self.current = purpose
         self.used = time.monotonic()
         return self.model
-
-    def listen(self, data):
-        raw = base64.b64decode(data["pcm"], validate=True)
-        if not 3200 <= len(raw) <= 960000 or len(raw) % 2:
-            raise ValueError
-        x = np.frombuffer(raw, dtype="<i2").astype("float32") / 32768
-        if np.max(np.abs(x)) < 0.003:
-            return {"text": ""}
-        model = self.open("listen")
-        # A click or a low hum can decode to a convincing word. Test the acoustic
-        # evidence instead of blacklisting short answers. Keep pauses within speech.
-        spans = self.gate.get_speech_timestamps(
-            x, sample_rate=16000, min_speech_duration_ms=80, speech_pad_ms=180
-        )
-        if not spans:
-            return {"text": ""}
-        speech = x[spans[0]["start"] : spans[-1]["end"]]
-        out = model.generate(speech, language="English", max_tokens=280, verbose=False)
-        return {"text": out.text.strip()}
 
     def speak(self, data):
         text = data["text"].strip()
@@ -160,23 +133,18 @@ class Voice(BaseHTTPRequestHandler):
         if not secrets.compare_digest(
             self.headers.get("authorization", "").encode(), self.server.secret
         ):
-            return self.send_error(401)
-        if self.path not in ("/speak", "/listen"):
-            return self.send_error(404)
+            return self.send_error(HTTPStatus.UNAUTHORIZED)
+        if self.path != "/speak":
+            return self.send_error(HTTPStatus.NOT_FOUND)
         try:
             size = int(self.headers.get("content-length", "0"))
-            if not 0 < size <= 1_400_000:
-                return self.send_error(413)
+            if not 0 < size <= 5000:
+                return self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             obj = json.loads(self.rfile.read(size))
-            run = (
-                self.server.models.speak
-                if self.path == "/speak"
-                else self.server.models.listen
-            )
-            body = json.dumps(run(obj)).encode()
+            body = json.dumps(self.server.models.speak(obj)).encode()
         except Exception:  # noqa: BLE001 - keep model traces out of HTTP errors
-            return self.send_error(502)
-        self.send_response(200)
+            return self.send_error(HTTPStatus.BAD_GATEWAY)
+        self.send_response(HTTPStatus.OK)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
