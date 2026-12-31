@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 from . import books, discoveries
@@ -151,6 +152,53 @@ def related_images(parser, page, title, kind, direct, primary):
     return results
 
 
+class Catalogue(HTMLParser):
+    """An object record may put its exact title in a field beside the main image."""
+
+    def __init__(self, subject):
+        super().__init__()
+        self.name = art._words(subject)
+        self.matched = False
+        self.primary = False
+        self.candidates = []
+
+    def handle_data(self, data):
+        if len(self.name) >= 12 and self.name == art._words(data):
+            self.matched = True
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        marker = (fields.get("class") or "") + " " + (fields.get("id") or "")
+        if re.search(r"(?i)\b(?:main|primary|hero)[-_]?(?:image|photo)\b", marker):
+            self.primary = True
+        if (
+            self.primary
+            and tag == "a"
+            and (href := fields.get("href"))
+            and re.search(r"(?i)[.](?:jpg|jpeg|png|webp)$", href)
+        ):
+            self.candidates.append(href)
+        if self.primary and tag == "img":
+            self.candidates.append(fields.get("src"))
+            self.primary = False
+
+    def handle_endtag(self, tag):
+        if tag in ("div", "figure", "section"):
+            self.primary = False
+
+
+def catalogue_images(html, page, title):
+    record = Catalogue(title)
+    try:
+        record.feed(html.decode("utf-8", "replace"))
+        record.close()
+    except (AssertionError, ValueError):
+        return []
+    if not record.matched:
+        return []
+    return [url for raw in record.candidates if (url := art._link(raw, page))]
+
+
 def captioned(parser, page, subject):
     """Some catalogues identify an object in the photo description alone."""
     terms = {w for w in art._words(subject).split() if len(w) >= 3} - {
@@ -189,7 +237,11 @@ async def inspect(row, page, direct, *, editorial=False):
             related_images(parser, page, title, kind, direct, page == row["meta"]["link"])
         )
         if editorial:
-            candidates = [*captioned(parser, page, title), *candidates]
+            candidates = [
+                *captioned(parser, page, title),
+                *catalogue_images(html, page, title),
+                *candidates,
+            ]
         # Publisher filenames often use just an ISBN, with no alt text.
         if isbn:
             for raw, alt, _share in parser.images:
@@ -262,7 +314,7 @@ authoritative feature, individual public photo page, or official location page.
 No unrelated people, logos, stock filler, or photo of a different event, class
 or group presented as this one. Do not claim the picture comes from the article.
 Seek 3–5 candidates on different domains. Open each literal URL. One is often
-unusable on its own. Include individual photo pages or Wikimedia Commons file
+unusable on its own. Explore different visual ideas. Include individual photo pages or Wikimedia Commons file
 pages, with their exact titles, alongside museum sources. For a service focus on
 the specific task or outcome rather than generic equipment. Include the artist
 or photographer in credit when shown. Return only a JSON array of

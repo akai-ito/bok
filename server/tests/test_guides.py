@@ -165,3 +165,14 @@ async def test_illustration_can_match_a_catalogue_photo_instead_of_the_page_titl
     assert not await discovery_media.inspect(row, PAGE, None)
     photo = await discovery_media.inspect(row, PAGE, None, editorial=True)
     assert photo["url"] == PAGE + "/wheel.jpg"
+
+
+def test_catalogue_art_requires_exact_object_field_and_marked_main_photo():
+    body = b"""<title>Object 5</title><img src="/banner.jpg"><div>Red paper mill wheel</div>
+        <div class="main-image"><a href="photo.jpg"><img src="preview.jpg"></a></div>
+        <div><img src="other.jpg"></div>"""
+    assert discovery_media.catalogue_images(body, PAGE, "Red paper mill wheel") == [
+        "https://paper.example.org/photo.jpg",
+        "https://paper.example.org/preview.jpg",
+    ]
+    assert not discovery_media.catalogue_images(body, PAGE, "Different paper mill")
