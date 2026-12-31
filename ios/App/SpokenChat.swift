@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// A call uses the chat's Codex connection. Dictation has its own Studio microphone.
 struct CallLauncher: View {
   var compact: Bool
   @Environment(Session.self) private var m
@@ -84,94 +83,6 @@ extension View {
           .frame(maxWidth: .infinity)
       }
       self
-    }
-  }
-}
-
-struct DictationButton: View {
-  @Environment(Session.self) private var m
-  @Environment(\.scenePhase) private var phase
-  @State private var recording: Origin?
-  @AppStorage("refineDictation") private var review = false
-  @State private var reviewing: Transcript?
-
-  private struct Transcript: Identifiable {
-    let id = UUID()
-    let text: String
-    let refine: Bool
-  }
-
-  private struct Origin: Identifiable {
-    let id = UUID()
-    let account: UUID
-    let thread: String?
-    let temporary: Bool
-    let sent: Int
-  }
-
-  private var available: Bool {
-    m.liveVoice == nil && m.connection != nil && !m.busy && m.input.isEmpty
-      && m.attachment == nil && m.localFiles.isEmpty && m.followUps.isEmpty
-      && !m.opening && m.openFailure == nil && m.turns.last?.disconnected != true
-      && m.area == .home && !m.menu && m.sheet == nil
-  }
-
-  var body: some View {
-    if available {
-      Button {
-        guard available, phase == .active else { return }
-        m.composerFocused = false
-        recording = Origin(
-          account: m.account, thread: m.thread, temporary: m.temporary, sent: m.sentCount)
-      } label: {
-        Image(systemName: "mic").glyph(19).frame(width: Measure.hit, height: Measure.hit)
-      }.accessibilityLabel("Dictate").accessibilityHint("Transcribe on your Mac Studio.")
-        .sheet(item: $recording, onDismiss: { reviewing = nil }) { origin in
-          StudioCapture(
-            onFinish: { text in
-              if review {
-                reviewing = Transcript(text: text, refine: true)
-              } else {
-                accept(text, send: true, from: origin)
-              }
-            },
-            onEdit: { reviewing = Transcript(text: $0, refine: false) },
-            onCancel: { recording = nil }, chat: true, review: review
-          )
-          .padding(Measure.inset)
-          .onChange(of: m.thread) { recording = nil }
-          .onChange(of: m.account) { recording = nil }
-          .onChange(of: m.connection) { recording = nil }
-          .presentationDetents([.medium, .large])
-          .presentationDragIndicator(.visible)
-          .sheet(item: $reviewing) { value in
-            PromptReview(original: value.text, autoReview: value.refine) { text, send in
-              reviewing = nil
-              accept(text, send: send, from: origin)
-            }
-          }
-        }
-    }
-  }
-
-  private func accept(_ text: String, send: Bool, from origin: Origin) {
-    guard recording?.id == origin.id else { return }
-    recording = nil
-    let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !question.isEmpty, available, origin.account == m.account, origin.thread == m.thread,
-      origin.temporary == m.temporary, origin.sent == m.sentCount
-    else { return }
-    m.acceptDictation(question)
-    if send && phase == .active {
-      Task {
-        guard origin.account == m.account, origin.thread == m.thread, origin.temporary == m.temporary,
-          origin.sent == m.sentCount, m.input == question, m.liveVoice == nil, phase == .active,
-          m.area == .home, !m.menu, m.sheet == nil, m.attachment == nil, m.localFiles.isEmpty
-        else { return }
-        await m.send()
-      }
-    } else {
-      m.composerFocused = phase == .active
     }
   }
 }

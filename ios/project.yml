@@ -55,7 +55,7 @@ targets:
         NSLocationWhenInUseUsageDescription: Add your approximate area to a question when you choose Share current area.
         NSLocationDefaultAccuracyReduced: true
         NSCameraUsageDescription: Take a photo to review and attach to your question in Bok.
-        NSMicrophoneUsageDescription: Speak to Bok or practise a sentence. Local voice uses your Mac Studio. Live Codex Voice sends audio to OpenAI when you start a call.
+        NSMicrophoneUsageDescription: Bok uses the microphone for live calls. Audio goes to OpenAI when you start a call.
         NSContactsUsageDescription: Match people you choose to look up with their contact cards on this device.
         NSCalendarsFullAccessUsageDescription: Find the exact occurrence you tapped and display its Calendar details.
         UIBackgroundModes: [audio, voip]

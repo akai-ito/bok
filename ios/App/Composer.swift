@@ -116,7 +116,7 @@ private struct ComposerField: View {
     .onChange(of: m.composerFocused, initial: true) { _, value in
       if !expandedEditor && !inspecting { focus = value }
     }
-    .onChange(of: m.editEpoch, initial: true) { _, _ in
+    .onAppear {
       selection = m.input.isEmpty ? nil : TextSelection(insertionPoint: m.input.endIndex)
     }
     .onChange(of: m.input) { old, new in
@@ -270,8 +270,6 @@ private struct ComposerField: View {
       }.keyboardShortcut(.return, modifiers: .command)
         .accessibilityLabel("Send").accessibilityIdentifier("Send")
         .disabled(m.opening || m.openFailure != nil || !canSend)
-    } else if !expandedEditor && m.liveVoice == nil {
-      DictationButton()
     }
   }
 }

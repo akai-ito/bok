@@ -90,6 +90,7 @@ import XCTest
     XCTAssertTrue(quote.waitForExistence(timeout: 8))
     XCTAssertFalse(app.buttons["More suggestions"].exists)
     XCTAssertFalse(app.buttons["Featured discovery"].exists)
+    XCTAssertFalse(app.buttons["Dictate"].exists)
     quote.tap()
     XCTAssertTrue(quote.exists)
     let field = app.descendants(matching: .any)["Composer"].firstMatch
@@ -257,7 +258,6 @@ import XCTest
 
   func testLibraryShortcuts() {
     let app = XCUIApplication()
-    app.launchArguments = ["-practice", #""liminal\noblique\n""#]
     app.launch()
     XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 8))
     app.buttons["Library"].tap()
@@ -267,7 +267,7 @@ import XCTest
     XCTAssertLessThan(app.buttons["Discoveries"].frame.minY, app.buttons["Saved"].frame.minY)
     XCTAssertTrue(app.buttons["Mail"].exists)
     XCTAssertTrue(app.buttons["Messages"].exists)
-    XCTAssertFalse(app.buttons["Word practice"].exists)
+    XCTAssertFalse(app.buttons["Mot juste"].exists)
     app.buttons["Messages"].firstMatch.tap()
     XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 4))
     app.navigationBars.buttons.element(boundBy: 0).tap()

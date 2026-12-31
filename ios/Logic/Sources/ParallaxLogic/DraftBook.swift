@@ -19,7 +19,6 @@ public struct DraftFile: Identifiable, Codable, Sendable, Equatable {
 /// latter must be the displayed attachment and can never be temporary.
 public struct MessageDraft<Source: Sendable>: Sendable {
   public var text = ""
-  public fileprivate(set) var dictated = false
   public fileprivate(set) var attachment: Source?
   public internal(set) var uploads: [DraftFile] = []
   public fileprivate(set) var isReply = false
@@ -64,14 +63,7 @@ public struct DraftBook<Source: Sendable>: Sendable {
   }
   public var text: String {
     get { current.text }
-    set {
-      current.text = newValue
-      if current.dictated && newValue.allSatisfy(\.isWhitespace) { current.dictated = false }
-    }
-  }
-
-  public mutating func markDictated() {
-    current.dictated = !current.question.isEmpty
+    set { current.text = newValue }
   }
 
   public mutating func attach(_ source: Source?, forReply: Bool = false) {
@@ -146,7 +138,6 @@ public struct DraftBook<Source: Sendable>: Sendable {
     if let thread {
       guard replies[thread]?.text == text else { return }
       replies[thread]?.text = ""
-      replies[thread]?.dictated = false
       if replies[thread]?.isEmpty == true { replies[thread] = nil }
     } else if current.text == text {
       self.text = ""
