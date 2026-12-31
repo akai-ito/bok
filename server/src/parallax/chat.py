@@ -231,10 +231,9 @@ class Turn:
             base_instructions=ASSISTANT,
             query=chat.question,
             web_search=self.options.web_search,
-            codex_web_instructions="" if chat.draft_for else render("chat/web.md"),
+            web_instructions="" if chat.draft_for else render("chat/web.md"),
             tools=actor,
             recent=routing.recent_context(previous) if not chat.draft_for else [],
-            structured=self.native,
             steering=None if chat.draft_for else steering,
             timeout_seconds=self.options.timeout_seconds,
         )

@@ -14,7 +14,7 @@ def test_text_request_excludes_visual_instructions(tmp_path, question, fake_mode
     async def respond(mode, query, prompt, **options):
         assert "Respond in concise Markdown" in options["instructions"]
         assert "bok-update" not in options["instructions"]
-        assert not options["structured"]
+        assert options["schema"] is None
         yield {"type": "delta", "text": "Tea and milk."}
 
     fake_model(respond)

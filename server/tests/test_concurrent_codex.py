@@ -3,14 +3,17 @@
 import asyncio
 import json
 import threading
+import tomllib
 from contextlib import asynccontextmanager
 from datetime import date
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
-from parallax import prompts, quotes, tools
+from parallax import models, prompts, quotes, tools
 from parallax.agent import Assistant
-from parallax.models import ModelError, Task, codex, preferences
+from parallax.models import ModelError, Task, codex, preferences, studio
 from parallax.steering import Steering
 from parallax.store import Store
 
@@ -41,11 +44,17 @@ class Wire:
         )
 
     @asynccontextmanager
-    async def server(self):
+    async def server(self, **kwargs):
+        self.options = kwargs
+
         async def rpc(_key, method, options):
             if method == "thread/start":
                 self.thread = options
-                return {"thread": {"id": "thread"}, "model": options["model"]}
+                return {
+                    "thread": {"id": "thread"},
+                    "model": options["model"],
+                    "modelProvider": getattr(self, "provider", options["modelProvider"]),
+                }
             assert method == "model/list"
             return {
                 "data": [
@@ -356,3 +365,162 @@ async def test_incomplete_agent_message_is_replaced_without_a_steer(turn, restar
         if event["type"] == "delta":
             text += event["text"]
     assert text == (first + second if restart == "separate" else second)
+
+
+def test_local_profile_is_disposable_and_separate_from_hosted(tmp_path, monkeypatch):
+    monkeypatch.setattr(studio, "STUDIO", "http://127.0.0.1:1234")
+    monkeypatch.setenv("PARALLAX_STUDIO_V1", "https://studio.example/v1/")
+    env = {"HOME": "/real", "CODEX_HOME": "/real/.codex"}
+    studio.configure(str(tmp_path), env)
+    assert env["HOME"] == str(tmp_path)
+    home = Path(env["CODEX_HOME"])
+    assert home.parent == tmp_path
+    profile = tomllib.loads((home / "config.toml").read_text())
+    assert profile["model_provider"] == studio.PROVIDER
+    provider = profile["model_providers"][studio.PROVIDER]
+    assert provider["base_url"] == "https://studio.example/v1"
+    assert provider["wire_api"] == "responses"
+    assert not provider["requires_openai_auth"] and not provider["stream_max_retries"]
+    assert "env_key" not in provider
+    assert not profile["analytics"]["enabled"]
+
+
+@pytest.fixture
+def studio_wire(monkeypatch):
+    wire = Wire()
+    monkeypatch.setattr(codex, "app_server", wire.server)
+    monkeypatch.setattr(
+        studio,
+        "studio_model",
+        AsyncMock(
+            return_value={
+                "id": studio.LOCAL,
+                "standard": "high",
+                "efforts": ["off", "low", "high", "xhigh"],
+            }
+        ),
+    )
+    return wire
+
+
+@pytest.mark.parametrize("full", [True, False])
+async def test_same_codex_thread_and_turn_for_either_provider(studio_wire, tmp_path, full):
+    wire = studio_wire
+    actor = Assistant(tmp_path, Store(tmp_path), "exchange")
+    actor.full = full
+    actor.instructions = lambda: "Account instructions"
+    payloads = []
+    for local in [False, True]:
+        name = studio.LOCAL if local else "sample"
+        wire.event("turn/completed", turn={"status": "completed"})
+        events = [
+            e
+            async for e in codex.stream(
+                "Private data",
+                name,
+                local=local,
+                assistant=actor,
+                base_instructions="Base",
+                instructions="Developer",
+                schema=quotes.Passage.model_json_schema(),
+                effort="off" if local else None,
+            )
+        ]
+        assert events[0] == {"type": "model", "label": name}
+        assert wire.options == {"local": local, "workspace": actor.workspace if full else None}
+        assert wire.thread.pop("modelProvider") == ("bok_studio" if local else "openai")
+        assert wire.thread.pop("model") == name
+        assert wire.turn.pop("effort") == ("none" if local else "medium")
+        assert wire.thread["baseInstructions"] == "Base"
+        assert wire.thread["developerInstructions"].startswith("Developer")
+        assert wire.thread["config"]["features.shell_tool"] == full
+        assert not wire.thread["config"]["features.view_image"]
+        assert wire.thread["sandbox"] == ("danger-full-access" if full else "read-only")
+        assert all(t["name"] != "shell" for t in wire.thread["dynamicTools"])
+        assert wire.turn["input"][0]["text"] == "Private data"
+        assert wire.turn["outputSchema"] == quotes.Passage.model_json_schema()
+        payloads.append((wire.thread, wire.turn))
+    assert payloads[0] == payloads[1]
+
+
+async def test_wrong_provider_stops_before_turn_input(studio_wire):
+    wire = studio_wire
+    wire.provider = "openai"
+    with pytest.raises(ModelError, match="provider"):
+        await models.generate(task=Task.CHAT_TITLE, model=models.Model.studio(), input="Private")
+    assert wire.closed and not hasattr(wire, "turn")
+    with pytest.raises(ModelError, match="search provider"):
+        await anext(codex.stream("Private", studio.LOCAL, local=True, search=True))
+    with pytest.raises(ModelError, match="effort"):
+        await anext(codex.stream("Private", studio.LOCAL, local=True, effort="unknown"))
+
+
+async def test_studio_stops_past_last_page(studio_wire, tmp_path, monkeypatch):
+    wire = studio_wire
+    actor = Assistant(tmp_path, Store(tmp_path), "test")
+    calls = []
+
+    def call(name, args):
+        calls.append(args)
+        return '{"items":[],"next_offset":null}', None, True
+
+    monkeypatch.setattr(actor, "call", call)
+
+    async def run():
+        async for event in codex.stream("Read", studio.LOCAL, local=True, assistant=actor):
+            wire.visible.append(event)
+
+    task = asyncio.create_task(run())
+    for offset in [0, 10]:
+        wire.inbox.put_nowait(
+            {
+                "method": "item/tool/call",
+                "id": offset,
+                "params": {
+                    "tool": "search_sources",
+                    "arguments": {"query": "topic", "offset": offset},
+                    "callId": str(offset),
+                },
+            }
+        )
+        assert (await wire.reply())["result"]["success"] == (offset == 0)
+    await wire.finish(task)
+    assert calls == [{"query": "topic", "offset": 0}]
+    assert any(e.get("ref") == "limit" for e in wire.visible)
+
+
+async def test_studio_skips_queued_actions_after_a_steer(studio_wire, tmp_path, monkeypatch):
+    wire = studio_wire
+    actor = Assistant(tmp_path, Store(tmp_path), "turn")
+    calls = []
+    ready, release = threading.Event(), threading.Event()
+
+    def call(name, args):
+        calls.append(name)
+        ready.set()
+        assert release.wait(4)
+        return "{}", None, True
+
+    monkeypatch.setattr(actor, "call", call)
+
+    async def run():
+        async for e in codex.stream(
+            "Read", studio.LOCAL, assistant=actor, local=True, steering=wire.steering
+        ):
+            wire.visible.append(e)
+
+    task = asyncio.create_task(run())
+    try:
+        async with asyncio.timeout(2):
+            while not wire.steering.active:
+                await asyncio.sleep(0)
+            wire.call("first", name="open_item")
+            wire.call("queued", name="write_page")
+            assert await asyncio.to_thread(ready.wait, 1)
+            await wire.steering.send({"id": "steer", "text": "Stop and summarise"})
+    finally:
+        release.set()
+    assert (await wire.reply())["result"]["success"]
+    assert not (await wire.reply())["result"]["success"]
+    await wire.finish(task)
+    assert calls == ["open_item"]

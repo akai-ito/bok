@@ -100,6 +100,10 @@ async def test_auto_stream_limits_phone_research_instructions_to_codex(monkeypat
         return choice, 1
 
     async def respond(prompt, model, **options):
+        assert options["local"] == (choice == "studio")
+        assert options["search"] == (choice == "codex")
+        assert model == (studio.LOCAL if choice == "studio" else "example")
+        assert options["effort"] == ("off" if choice == "studio" else None)
         assert options["instructions"] == ("Phone.\n\nResearch." if choice == "codex" else "Phone.")
         yield {"type": "usage", "input": 10}
         yield {"type": "delta", "text": "Result"}
@@ -107,14 +111,13 @@ async def test_auto_stream_limits_phone_research_instructions_to_codex(monkeypat
     monkeypatch.setattr(studio, "STUDIO", "https://example.invalid")
     monkeypatch.setattr(routing, "route", route)
     monkeypatch.setattr(codex, "stream", respond)
-    monkeypatch.setattr(studio, "stream", respond)
     stream = models.stream(
         task=Task.CHAT,
         input="Question",
         model=models.Model(provider=models.Provider.AUTO, name="example"),
         web_search=True,
         instructions="Phone.",
-        codex_web_instructions=" Research.",
+        web_instructions=" Research.",
     )
     assert [event["type"] async for event in stream] == ["tool", "tool", "delta"]
 

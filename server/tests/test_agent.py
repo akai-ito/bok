@@ -105,9 +105,11 @@ def test_shell_access_scoped_and_revoked(tmp_path):
     worker = agent.Assistant(tmp_path, db, "background", background=True)
     args = {"command": "printf example > report.txt"}
     assert not worker.call("shell", args)[2]
-    assert chat.call("shell", args)[2]
-    assert (chat.workspace / "report.txt").read_text() == "example"
+    assert chat.full and not worker.full
+    assert not chat.call("shell", args)[2]  # Only the Codex session can grant shell access.
+    assert "shell" not in {t["name"] for t in chat.catalog()}
     ready(tmp_path, background_full=True)
+    assert not agent.Assistant(tmp_path, db, "new").full
     assert not chat.call("shell", args)[2]
     assert not worker.call("shell", args)[2]
     assert not worker.call("publish_file", {"path": "../bok.sqlite"})[2]

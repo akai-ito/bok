@@ -1,7 +1,6 @@
 import json
 from uuid import uuid4
 
-import httpx
 from fastapi.testclient import TestClient
 
 from parallax.api import make_app
@@ -105,40 +104,3 @@ def test_context_is_bounded_and_keeps_the_offer():
         len(t["assistant"]) <= 360 and t["assistant"].endswith("Want a chart?") for t in recent
     )
     assert "Unneeded" not in str(recent) and "unrelated" not in str(recent)
-
-
-def test_studio_uses_lower_variation_only_for_structured_replies(monkeypatch):
-    import asyncio
-    from contextlib import asynccontextmanager
-
-    sent = []
-
-    class Response:
-        def raise_for_status(self):
-            pass
-
-        async def aiter_lines(self):
-            yield json.dumps(
-                {
-                    "message": {"content": "Answer"},
-                    "done": True,
-                    "prompt_eval_count": 1,
-                    "eval_count": 1,
-                }
-            )
-
-    @asynccontextmanager
-    async def stream(self, method, url, json):
-        sent.append(json)
-        yield Response()
-
-    async def run():
-        for visual in (True, False):
-            events = [event async for event in studio.stream("Prompt", structured=visual)]
-            assert events[-1]["type"] == "usage"
-
-    monkeypatch.setattr(studio, "STUDIO", "https://studio.example")
-    monkeypatch.setattr(httpx.AsyncClient, "stream", stream)
-    asyncio.run(run())
-    assert sent[0]["options"] == {"temperature": 0.2}
-    assert "options" not in sent[1]

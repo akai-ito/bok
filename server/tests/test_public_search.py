@@ -5,7 +5,6 @@ import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -15,6 +14,7 @@ from parallax.discovery_context import topic_key
 from parallax.models import Model, Provider, Task, metrics, preferences, routing
 from parallax.models import codex as hosted
 from parallax.models import studio as local
+from parallax.models.codex import stream as codex_stream
 from parallax.store import Store
 
 TOPIC = "Paper Wheels"
@@ -39,35 +39,75 @@ def discovery():
 
 
 def studio(monkeypatch, *messages):
+    """Run the real shared harness, scripting only Studio RPC and hosted evidence."""
     requests = []
+    search = hosted.stream
 
-    class Stream:
-        def raise_for_status(self):
-            pass
-
-        async def aiter_lines(self):
-            yield json.dumps(
-                {
-                    "message": messages[len(requests) - 1],
-                    "done": True,
-                    "prompt_eval_count": 2,
-                    "eval_count": 1,
-                }
-            )
+    def dispatch(*args, **kwargs):
+        return (codex_stream if kwargs["local"] else search)(*args, **kwargs)
 
     @asynccontextmanager
-    async def exchange(self, method, url, json):
-        assert url == "https://studio.example.org/api/chat"
-        requests.append(dict(json, messages=json["messages"].copy()))
-        yield Stream()
+    async def server(*, local, workspace):
+        assert local and workspace is None
+        replies = asyncio.Queue()
+
+        async def rpc(number, method, params):
+            assert method == "thread/start"
+            assert params["config"]["web_search"] == "disabled"
+            assert params["modelProvider"] == "bok_studio"
+            requests.append(params)
+            return {
+                "model": params["model"],
+                "modelProvider": "bok_studio",
+                "thread": {"id": "thread"},
+            }
+
+        async def send(packet):
+            if packet.get("method") == "turn/start":
+                requests[0]["turn"] = packet["params"]
+            else:
+                replies.put_nowait(packet["result"])
+
+        async def events():
+            for i, message in enumerate(messages):
+                if "content" in message:
+                    yield {
+                        "method": "item/agentMessage/delta",
+                        "params": {"itemId": "answer", "delta": message["content"]},
+                    }
+                    continue
+                key = f"step{i}"
+                item = {
+                    "type": "dynamicToolCall",
+                    "id": key,
+                    "tool": "web_search",
+                    "arguments": message,
+                }
+                yield {"method": "item/started", "params": {"item": item}}
+                yield {
+                    "method": "item/tool/call",
+                    "id": i,
+                    "params": {"tool": "web_search", "callId": key, "arguments": message},
+                }
+                requests.append(await asyncio.wait_for(replies.get(), 2))
+                yield {"method": "item/completed", "params": {"item": item}}
+            yield {"method": "turn/completed", "params": {"turn": {"status": "completed"}}}
+
+        yield ".", rpc, send, events
 
     monkeypatch.setattr(local, "STUDIO", "https://studio.example.org")
-    monkeypatch.setattr(httpx.AsyncClient, "stream", exchange)
+    monkeypatch.setattr(
+        local,
+        "studio_model",
+        AsyncMock(return_value={"id": local.LOCAL, "efforts": ["off"], "standard": "off"}),
+    )
+    monkeypatch.setattr(hosted, "stream", dispatch)
+    monkeypatch.setattr(hosted, "app_server", server)
     return requests
 
 
 def request(query=QUERY):
-    return {"tool_calls": [{"function": {"name": "web_search", "arguments": {"query": query}}}]}
+    return {"query": query}
 
 
 def test_attached_discovery_reaches_tool_and_cited_answer_reopens(tmp_path, monkeypatch, onboarded):
@@ -154,23 +194,21 @@ async def test_only_public_query_reaches_an_isolated_web_turn(tmp_path, monkeypa
             recent=[{"user": "Private note"}],
         )
     ]
-    system, user = requests[0]["messages"]
-    assert system["role"] == "system"
-    assert system["content"].startswith(templates.ASSISTANT + "\n\nUse short sentences.")
-    assert system["content"].endswith(templates.render("search/studio.md"))
-    assert "Private note" not in system["content"]
-    assert user == {"role": "user", "content": json.dumps(row)}
+    thread = requests[0]
+    assert thread["baseInstructions"] == templates.ASSISTANT
+    developer = thread["developerInstructions"]
+    assert developer.startswith("Use short sentences.")
+    assert developer.endswith(templates.render("search/studio.md"))
+    assert "Private note" not in developer
+    assert thread["turn"]["input"][0]["text"] == json.dumps(row)
     assert prompts == [json.dumps(QUERY)]
     assert token_count("public_lookup") - before == 8
     assert all(event["type"] != "usage" for event in events)
-    tool = next(
-        t["function"] for t in requests[0]["tools"] if t["function"]["name"] == "web_search"
-    )
+    tool = next(t for t in thread["dynamicTools"] if t["name"] == "web_search")
     assert TOPIC in tool["description"] and "Private note" not in tool["description"]
-    assert tool["parameters"]["required"] == ["query"]
-    result = requests[1]["messages"][-1]
-    assert result["tool_name"] == "web_search"
-    assert json.loads(result["content"]) == {"evidence": PUBLIC}
+    assert tool["inputSchema"]["required"] == ["query"]
+    assert requests[1]["success"]
+    assert json.loads(requests[1]["contentItems"][0]["text"]) == {"evidence": PUBLIC}
     assert [e["label"] for e in events if e["type"] == "model"] == [local.LOCAL]
     assert [e["text"] for e in events if e["type"] == "delta"] == ["Studio answer"]
     assert not any(e["type"] in {"title", "revision", "lookup_result"} for e in events)
@@ -195,11 +233,7 @@ async def test_unavailable_outside_interactive_studio(mode, tmp_path, monkeypatc
     async def decision(*args, **kwargs):
         return "studio", 1
 
-    async def model():
-        return {"efforts": ["off"]}
-
     monkeypatch.setattr(routing, "route", decision)
-    monkeypatch.setattr(local, "studio_model", model)
     calls = studio(monkeypatch, {"content": "Local"})
     events = [
         e
@@ -215,10 +249,8 @@ async def test_unavailable_outside_interactive_studio(mode, tmp_path, monkeypatc
         )
     ]
     assert [event["text"] for event in events if event["type"] == "delta"] == ["Local"]
-    assert all(t["function"]["name"] != "web_search" for t in calls[0].get("tools", []))
-    assert all(
-        templates.render("search/studio.md") not in m["content"] for m in calls[0]["messages"]
-    )
+    assert all(t["name"] != "web_search" for t in calls[0].get("dynamicTools", []))
+    assert templates.render("search/studio.md") not in calls[0].get("developerInstructions", "")
 
 
 @pytest.mark.parametrize(
@@ -300,7 +332,7 @@ async def test_incomplete_lookup_is_visible_and_never_becomes_evidence(monkeypat
     assert events[2]["state"] == "finished"
 
 
-async def test_studio_removes_search_after_two_attempts(tmp_path, monkeypatch):
+async def test_studio_blocks_search_after_two_attempts(tmp_path, monkeypatch):
     async def answer(*args, **kwargs):
         yield {"type": "tool", "label": "Web search", "state": "finished", "ref": "op"}
         yield {"type": "delta", "text": PUBLIC}
@@ -308,7 +340,9 @@ async def test_studio_removes_search_after_two_attempts(tmp_path, monkeypatch):
     monkeypatch.setattr(hosted, "stream", answer)
     owner = agent.Assistant(tmp_path, Store(tmp_path), "turn")
     owner.attach_discovery(discovery())
-    calls = studio(monkeypatch, request(), request(TOPIC), {"content": "Done"})
+    calls = studio(
+        monkeypatch, request(), request(TOPIC), request(TOPIC + " author"), {"content": "Done"}
+    )
     events = [
         event
         async for event in models.stream(
@@ -321,9 +355,8 @@ async def test_studio_removes_search_after_two_attempts(tmp_path, monkeypatch):
         )
     ]
     assert events[-1]["text"] == "Done"
-    assert [
-        any(tool["function"]["name"] == "web_search" for tool in call["tools"]) for call in calls
-    ] == [True, True, False]
+    assert [call["success"] for call in calls[1:]] == [True, True, False]
+    assert "limit reached" in calls[3]["contentItems"][0]["text"]
 
 
 async def test_limits_and_cancellation(monkeypatch):

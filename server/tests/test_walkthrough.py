@@ -1,16 +1,13 @@
 import json
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from uuid import uuid4
 from xml.etree import ElementTree
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from parallax import api, learning, sources, steps, tools
 from parallax.database.settings import save as save_settings
-from parallax.models import studio
 
 
 def test_collection_is_not_an_event(tmp_path, monkeypatch):
@@ -68,56 +65,6 @@ def test_useful_step_details():
     )
     assert item == {"detail": "telegram · party", "outcome": "0 returned"}
     assert steps.activity("open_item", {}, '{"error":"Missing"}', False)["failed"]
-
-
-async def test_ends_studio_empty_pagination(monkeypatch):
-    calls = []
-
-    class Actor:
-        def instructions(self):
-            return ""
-
-        def catalog(self, studio):
-            return []
-
-        def call(self, name, args):
-            calls.append(name)
-            return '{"items":[],"next_offset":null}', None, True
-
-    class Stream:
-        def __init__(self, allow):
-            self.allow = allow
-
-        def raise_for_status(self):
-            pass
-
-        async def aiter_lines(self):
-            data = {"content": "Done"}
-            if self.allow:
-                data = {
-                    "tool_calls": [
-                        {
-                            "function": {
-                                "name": "search_sources",
-                                "arguments": {"query": "test", "offset": len(calls)},
-                            }
-                        }
-                    ]
-                }
-            yield json.dumps(
-                {"message": data, "done": True, "prompt_eval_count": 1, "eval_count": 1}
-            )
-
-    @asynccontextmanager
-    async def stream(self, method, url, json):
-        assert len(calls) < 3
-        yield Stream("tools" in json)
-
-    monkeypatch.setattr(httpx.AsyncClient, "stream", stream)
-    monkeypatch.setattr(studio, "STUDIO", "https://studio.example")
-    events = [e async for e in studio.stream("query", assistant=Actor())]
-    assert calls == ["search_sources"]
-    assert events[-1]["text"] == "Done" and any(e.get("ref") == "limit" for e in events)
 
 
 def test_personal_quote_daily_and_manual(tmp_path, fake_model):

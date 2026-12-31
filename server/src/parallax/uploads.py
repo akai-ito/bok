@@ -146,7 +146,7 @@ class Reader:
     def __init__(self, decoded, metadata):
         self.data = {item["path"]: data for item, (_, data) in zip(metadata, decoded, strict=True)}
 
-    def catalog(self, studio=False):
+    def catalog(self):
         return [agent.INSPECT_FILE]
 
     def instructions(self):

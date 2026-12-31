@@ -41,10 +41,6 @@ def _codex(base: str, prompt: Prompt, *extra: str) -> str:
     )
 
 
-def _studio(base: str, prompt: Prompt) -> str:
-    return sections("Studio · system", base, prompt.instructions, "Studio · user", prompt.input)
-
-
 def preview(example: str) -> str:
     """Use the production builders with fixed fictional records."""
     if example in ("quote", "another", "studio-quote"):
@@ -68,9 +64,9 @@ def preview(example: str) -> str:
             max_words=MAX_WORDS,
             author_window=AUTHOR_WINDOW,
         )
-        return _codex(TASK, prompt) if search else _studio(TASK, prompt)
+        return _codex(TASK, prompt)
     if example == "title":
-        return _studio(TASK, chat.title(question="What about Sunday?", answer="Pottery at noon."))
+        return _codex(TASK, chat.title(question="What about Sunday?", answer="Pottery at noon."))
     if example == "chat":
         prompt = chat.conversation(
             payload={

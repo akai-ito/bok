@@ -27,11 +27,10 @@ async def _provider_events(
     web_search: bool,
     tools,
     steering,
-    structured: bool,
     schema: dict | None,
-    codex_web_instructions: str = "",
+    web_instructions: str = "",
 ) -> AsyncIterator[dict]:
-    """Adapters emit private accounting events alongside the public stream."""
+    """Resolve the route and capabilities before entering the shared Codex session."""
     automatic = model.provider == Provider.AUTO
     provider, effort = model.provider, model.reasoning
     if automatic:
@@ -50,52 +49,44 @@ async def _provider_events(
             engine=choice,
             confidence=confidence,
         )
-    if provider == Provider.STUDIO:
-        lookup = None
-        if (
-            web_search
-            and not automatic
-            and hasattr(tools, "public_topics")
-            and not tools.background
-            and not tools.draft
-        ):
-            from parallax.public_search import Lookup
-
-            public = preferences.resolve(tools.db, Task.PUBLIC_LOOKUP)
-            lookup = Lookup(
-                public.model,
-                query,
-                tools.public_topics,
-                reasoning=public.reasoning,
-                timeout_seconds=public.timeout_seconds,
-            )
-        source = studio.stream(
-            input,
-            "off" if automatic else effort,
-            structured=structured,
-            lookup=lookup,
-            assistant=tools,
-            steering=steering,
-            instructions=instructions,
-            base_instructions=base_instructions,
-            schema=schema,
-        )
-    elif provider == Provider.CODEX:
-        if web_search and codex_web_instructions:
-            instructions = sections(instructions, codex_web_instructions)
-        source = codex.stream(
-            input,
-            model.name,
-            search=web_search,
-            effort=effort,
-            assistant=tools,
-            steering=steering,
-            instructions=instructions,
-            base_instructions=base_instructions,
-            schema=schema,
-        )
-    else:
+    if provider not in (Provider.CODEX, Provider.STUDIO):
         raise ValueError("Choose a text model.")
+    local = provider == Provider.STUDIO
+    lookup = None
+    if (
+        local
+        and web_search
+        and not automatic
+        and hasattr(tools, "public_topics")
+        and not tools.background
+        and not tools.draft
+    ):
+        from parallax.public_search import Lookup
+
+        public = preferences.resolve(tools.db, Task.PUBLIC_LOOKUP)
+        lookup = Lookup(
+            public.model,
+            query,
+            tools.public_topics,
+            reasoning=public.reasoning,
+            timeout_seconds=public.timeout_seconds,
+        )
+    search = web_search and not local
+    if (search or lookup) and web_instructions:
+        instructions = sections(instructions, web_instructions)
+    source = codex.stream(
+        input,
+        studio.LOCAL if automatic and local else model.name,
+        local=local,
+        search=search,
+        lookup=lookup,
+        effort="off" if automatic and local else effort,
+        assistant=tools,
+        steering=steering,
+        instructions=instructions,
+        base_instructions=base_instructions,
+        schema=schema,
+    )
     async with aclosing(source):
         async for event in source:
             yield event
@@ -147,13 +138,12 @@ async def stream(
     instructions: str | None = None,
     base_instructions: str | None = None,
     web_search: bool = False,
-    codex_web_instructions: str = "",
+    web_instructions: str = "",
     tools=None,
     timeout_seconds: float = 120,
     query: str = "",
     recent: Sequence[dict] = (),
     steering=None,
-    structured: bool = False,
 ) -> AsyncIterator[Event]:
     """Stream once. A consumer may already have displayed text or executed an action."""
     selected = model or Model.codex(routing.DEFAULT_MODEL)
@@ -170,10 +160,9 @@ async def stream(
             query=query,
             recent=recent,
             web_search=web_search,
-            codex_web_instructions=codex_web_instructions,
+            web_instructions=web_instructions,
             tools=tools,
             steering=steering,
-            structured=structured,
             schema=None,
         )
         try:
@@ -231,7 +220,6 @@ class _GenerationOptions(TypedDict, total=False):
     timeout_seconds: float
     max_attempts: int
     query: str
-    structured: bool
 
 
 @overload
@@ -282,7 +270,6 @@ async def generate(
     max_attempts: int = 1,
     parse: Callable | None = None,
     query: str = "",
-    structured: bool = False,
 ):
     """Return one validated answer. Only rejected, tool-free output can be retried."""
     if max_attempts < 1 or (max_attempts > 1 and tools is not None):
@@ -306,7 +293,6 @@ async def generate(
                         web_search=web_search,
                         tools=tools,
                         steering=None,
-                        structured=structured,
                         schema=schema,
                     )
                     async with asyncio.timeout(timeout_seconds), aclosing(events):
