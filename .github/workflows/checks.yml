@@ -1,5 +1,8 @@
 name: Checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
 jobs:
@@ -22,19 +25,29 @@ jobs:
           uv run --frozen pytest -q
   iphone:
     runs-on: xcode-27
+    defaults:
+      run:
+        working-directory: ios
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen
-      - working-directory: ios
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Test Swift logic
+        run: swift test --package-path Logic
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Build Parallax for Apple silicon
         run: |
-          swift test --package-path Logic
-          xcodegen generate
           xcodebuild -project Parallax.xcodeproj -scheme Parallax \
             -destination 'generic/platform=iOS Simulator' -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath DerivedData -showBuildTimingSummary \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+      - name: Build Design Lab for Apple silicon
+        run: |
           xcodebuild -project Parallax.xcodeproj -scheme DesignLab \
             -destination 'generic/platform=iOS Simulator' -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath DerivedData -showBuildTimingSummary \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.BOK_DEPLOY == 'true'
     needs: [service, iphone]
