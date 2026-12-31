@@ -40,7 +40,7 @@ Cancellation keeps a free event without alarms. Check alarms separately after re
   with up to 32 earlier messages. The worker serializes turns and never replays interrupted
   writes. Shadow classifications are recorded for comparison only.
 - **Updates.** Useful replies reach Assistant Updates. Quiet turns send no alert.
-  [Discoveries](contract.md#discoveries) and [practice](contract.md#practice) have separate selection rules.
+  [Discoveries](contract.md#discoveries) has its own selection rules.
 
 ## Private notebook and audit
 
