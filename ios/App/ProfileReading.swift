@@ -38,6 +38,9 @@ struct ProfileReading: View {
       } else if let tool = details.technology {
         TechnologyReading(item: item, details: details, tool: tool,
           targets: targets, open: { selected = $0 })
+      } else if let guide = details.guide {
+        GuideReading(item: item, details: details, guide: guide)
+          .id(guide.checked)
       }
       let other = targets.filter { $0.link.role != "maker" }
       if !other.isEmpty {
@@ -52,8 +55,8 @@ struct ProfileReading: View {
         }
       }
       DiscoveryNotes(item: item, details: details,
-        checked: details.company?.checked ?? details.technology?.checked ?? "",
-        gaps: details.company?.gaps ?? details.technology?.gaps ?? [], ask: ask)
+        checked: details.company?.checked ?? details.technology?.checked ?? details.guide?.checked ?? "",
+        gaps: details.company?.gaps ?? details.technology?.gaps ?? details.guide?.gaps ?? [], ask: ask)
     }.tint(Ink.Data.water).frame(maxWidth: .infinity, alignment: .leading)
       .sheet(item: $selected) { target in
         NavigationStack {
@@ -80,7 +83,18 @@ struct ProfileDestination: Identifiable {
   let link: ProfileLink
   let item: Item
   var id: String { item.id }
-  var symbol: String { item.meta?.category == "company" ? "building.2" : "cpu" }
+  var symbol: String {
+    switch item.meta?.category {
+    case "company": "building.2"
+    case "technology": "cpu"
+    case "venue": "mappin.and.ellipse"
+    case "event": "calendar"
+    case "activity": "figure.run"
+    case "workshop": "graduationcap"
+    case "service": "list.bullet.rectangle"
+    default: "doc.text"
+    }
+  }
   var caption: String {
     switch link.role {
     case "alternative": "Another option"

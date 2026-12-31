@@ -159,7 +159,7 @@ struct RestaurantReading: View {
       }
       Text(verbatim: branch.address).font(TypeStyle.body).textSelection(.enabled)
         .accessibilityIdentifier("Branch address")
-      RestaurantMap(name: item.title, branch: branch).id(branch.id)
+      PlaceMap(name: item.title, address: branch.address, area: branch.area).id(branch.id)
     }
   }
 
@@ -248,9 +248,10 @@ struct RestaurantReading: View {
   }
 }
 
-private struct RestaurantMap: View {
+struct PlaceMap: View {
   let name: String
-  let branch: RestaurantDetails.Branch
+  let address: String
+  var area = ""
   @State private var point: CLLocationCoordinate2D?
   @State private var searching = true
   @State private var attempt = 0
@@ -258,37 +259,37 @@ private struct RestaurantMap: View {
   var body: some View {
     VStack(alignment: .leading, spacing: Measure.gap) {
       if let point {
-        BokMap(name: name + " · " + branch.area, center: point)
-          .accessibilityIdentifier("Branch map")
+        BokMap(name: area.isEmpty ? name : name + " · " + area, center: point)
+          .accessibilityIdentifier(area.isEmpty ? "Place map" : "Branch map")
       } else if searching {
         WorkingLabel(title: "Finding address").frame(minHeight: Measure.hit)
       } else {
         Button("Retry map", systemImage: "arrow.clockwise") { attempt += 1 }
           .font(TypeStyle.detail).frame(minHeight: Measure.hit)
       }
-      if let url = branch.googleMaps(name: name) {
+      if let url = RestaurantAddress.googleMaps(name: name, address: address) {
         Link(destination: url) {
           HStack {
             Label("Open in Google Maps", systemImage: "map")
             Spacer()
             Image(systemName: "arrow.up.right").font(.footnote)
           }.frame(minHeight: Measure.hit).contentShape(Rectangle())
-        }.accessibilityHint(branch.address).accessibilityIdentifier("Google Maps")
+        }.accessibilityHint(address).accessibilityIdentifier("Google Maps")
       }
     }
     .task(id: attempt) {
       searching = true
       defer { searching = false }
-      let location = RestaurantAddress(branch.address)
+      let location = RestaurantAddress(address)
       let search = MKLocalSearch.Request()
-      search.naturalLanguageQuery = name + ", " + branch.address
+      search.naturalLanguageQuery = name + ", " + address
       search.resultTypes = .pointOfInterest
       let results = try? await MKLocalSearch(request: search).start().mapItems
       guard !Task.isCancelled else { return }
       let matching = (results ?? []).filter {
         guard let title = $0.name, let address = $0.address?.fullAddress,
           location.matches(address) else { return false }
-        return AnswerVenue.sameName(title, name) || AnswerVenue.sameName(title, name + " " + branch.area)
+        return AnswerVenue.sameName(title, name) || AnswerVenue.sameName(title, name + " " + area)
       }
       if let match = matching.first, matching.count == 1 {
         point = match.location.coordinate

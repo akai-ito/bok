@@ -3,7 +3,8 @@ import Foundation
 public struct DiscoveryDetails: Decodable, Sendable {
   public struct Reference: Decodable, Sendable {
     public let title, url: String
-    public let source: String?
+    public let source, credit: String?
+    public let illustration: Bool?
   }
 
   public struct Book: Decodable, Sendable {
@@ -34,8 +35,12 @@ public struct DiscoveryDetails: Decodable, Sendable {
   public let company: CompanyDetails?
   public let technology: TechnologyDetails?
   public let relatedProfiles: [ProfileLink]?
+  public let event, venue, activity, workshop, service, essay: GuideDetails?
+  public var guide: GuideDetails? {
+    event ?? venue ?? activity ?? workshop ?? service ?? essay
+  }
   public var hasReader: Bool {
-    company != nil || technology != nil || festival != nil || film != nil || book != nil || restaurant?.branches.isEmpty == false || travel?.experiences.isEmpty == false
+    guide != nil || company != nil || technology != nil || festival != nil || film != nil || book != nil || restaurant?.branches.isEmpty == false || travel?.experiences.isEmpty == false
   }
   public let book: Book?
   public let origins: [String]
@@ -51,7 +56,8 @@ public struct DiscoveryDetails: Decodable, Sendable {
       guard let url = URL(string: image.url), AnswerMedia.canEmbed(url),
         let credit = image.source.flatMap(URL.init(string:)), AnswerMedia.webLink(credit),
         seen.insert(url).inserted else { return nil }
-      return AnswerMedia(url: url, caption: image.title, kind: .image)
+      let label = image.illustration == true ? "Illustration · " + image.title : image.title
+      return AnswerMedia(url: url, caption: label, kind: .image)
     }
   }
 

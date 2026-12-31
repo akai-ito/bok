@@ -23,15 +23,7 @@ public struct RestaurantDetails: Decodable, Sendable {
     public let photos: [DiscoveryDetails.Reference]
 
     public func googleMaps(name: String) -> URL? {
-      guard !name.isEmpty, !address.isEmpty else { return nil }
-      var parts = URLComponents(string: "https://www.google.com/maps/search/")
-      parts?.queryItems = [
-        URLQueryItem(name: "api", value: "1"),
-        URLQueryItem(name: "query", value: "\(name), \(address)"),
-      ]
-      let encoded = parts?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-      parts?.percentEncodedQuery = encoded
-      return parts?.url
+      RestaurantAddress.googleMaps(name: name, address: address)
     }
   }
 
@@ -47,6 +39,18 @@ public struct RestaurantDetails: Decodable, Sendable {
 /// MapKit may identify the building without a suite or give the first
 /// number of a street range. Keep the full address for display and directions.
 public struct RestaurantAddress {
+  public static func googleMaps(name: String, address: String) -> URL? {
+    guard !name.isEmpty, !address.isEmpty else { return nil }
+    var parts = URLComponents(string: "https://www.google.com/maps/search/")
+    parts?.queryItems = [
+      URLQueryItem(name: "api", value: "1"),
+      URLQueryItem(name: "query", value: "\(name), \(address)"),
+    ]
+    let encoded = parts?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+    parts?.percentEncodedQuery = encoded
+    return parts?.url
+  }
+
   public let building: String
   private let street: String
   private let locality: String

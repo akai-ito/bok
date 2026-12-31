@@ -6,7 +6,7 @@ public struct ProfileLink: Decodable, Sendable, Identifiable {
 
 public struct ProfileEntry: Decodable, Sendable {
   public let title, detail, url: String
-  public let status, date, audio: String?
+  public let status, date, time, audio: String?
   public let art: DiscoveryDetails.Reference?
   public let views: [DiscoveryDetails.Reference]?
 

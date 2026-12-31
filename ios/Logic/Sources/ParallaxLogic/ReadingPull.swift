@@ -5,15 +5,15 @@ public struct ReadingPull: Equatable, Sendable {
 
   public init() {}
 
-  public mutating func begin(distancePastEnd: Double) {
-    tracking = abs(distancePastEnd) <= 5
+  public mutating func begin(atEnd: Bool) {
+    tracking = atEnd
     armed = false
   }
 
-  public mutating func move(distancePastEnd: Double) {
+  public mutating func move(upward distance: Double) {
     guard tracking else { return }
-    if distancePastEnd < -8 { tracking = false }
-    armed = tracking && distancePastEnd >= (armed ? 46 : 62)
+    if distance < -12 { tracking = false }
+    armed = tracking && distance >= (armed ? 48 : 64)
   }
 
   public mutating func release() -> Bool {

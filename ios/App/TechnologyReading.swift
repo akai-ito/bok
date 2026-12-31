@@ -49,14 +49,15 @@ struct TechnologyReading: View {
   }
 }
 
-private struct Walkthrough: View {
+struct Walkthrough: View {
   let steps: [ProfileEntry]
+  var heading = "How it works"
   @State private var active = 0
   @Environment(\.accessibilityReduceMotion) private var reduce
 
   var body: some View {
     VStack(alignment: .leading, spacing: Measure.gap) {
-      Text("How it works").font(TypeStyle.headline).accessibilityAddTraits(.isHeader)
+      Text(heading).font(TypeStyle.headline).accessibilityAddTraits(.isHeader)
       ForEach(steps.indices, id: \.self) { index in
         let step = steps[index]
         let selected = index == active

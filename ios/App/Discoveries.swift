@@ -525,9 +525,44 @@ private struct ReadingSequence: View {
   }
 }
 
-private extension ScrollGeometry {
-  var pastArticleEnd: CGFloat {
-    contentOffset.y - max(-contentInsets.top, contentSize.height + contentInsets.bottom - containerSize.height)
+/// Observe a deliberate upward pull alongside native scrolling. Rubber-band
+/// distance varies with the scroll view and may disappear before the phase ends.
+private struct EndPull: UIGestureRecognizerRepresentable {
+  let began: () -> Void
+  let moved: (CGFloat) -> Void
+  let finished: (Bool) -> Void
+
+  final class Direction: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+      guard let pan = gesture as? UIPanGestureRecognizer else { return false }
+      let velocity = pan.velocity(in: nil)
+      return -velocity.y > 1.5 * abs(velocity.x)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+      shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+  }
+
+  func makeCoordinator(converter: CoordinateSpaceConverter) -> Direction { Direction() }
+
+  func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+    let pan = UIPanGestureRecognizer()
+    pan.maximumNumberOfTouches = 1
+    pan.cancelsTouchesInView = false
+    pan.delegate = context.coordinator
+    return pan
+  }
+
+  func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+    switch pan.state {
+    case .began: began()
+    case .changed: moved(-pan.translation(in: nil).y)
+    case .ended:
+      moved(-pan.translation(in: nil).y)
+      finished(true)
+    case .cancelled, .failed: finished(false)
+    default: break
+    }
   }
 }
 
@@ -567,6 +602,59 @@ private struct DiscoveryLove: View {
   }
 }
 
+private struct RefreshQuestion: View {
+  let item: Item
+  let submit: (String) -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var focus = ""
+
+  private var example: String {
+    switch item.meta?.category {
+    case "book": "Is there an illustrated edition?"
+    case "restaurant": "What are the vegetarian options?"
+    case "travel": "Where are the best views on the walk?"
+    case "film": "Where can I watch it in the UK?"
+    case "festival": "Which screenings have a director Q&A?"
+    case "technology": "What works offline?"
+    case "company": "What has the team launched recently?"
+    case "workshop": "What do I need to bring?"
+    case "service": "How far can I get on the free plan?"
+    case "activity": "What pace do beginners run at?"
+    case "venue": "What’s on at the weekend?"
+    case "event": "Where exactly is the start?"
+    case "essay": "What evidence challenges this argument?"
+    default: "What has changed recently?"
+    }
+  }
+
+  var body: some View {
+    NavigationStack {
+      let question = focus.trimmingCharacters(in: .whitespacesAndNewlines)
+      ScrollView {
+        VStack(alignment: .leading, spacing: Measure.content) {
+          Text(verbatim: item.title).font(.system(.title3, design: .serif, weight: .medium))
+          Text("What should Bok look for?").font(TypeStyle.label)
+          TextField(example, text: $focus, axis: .vertical)
+            .lineLimit(2...6).padding(Measure.content).tile()
+            .accessibilityLabel("Optional research question")
+          if question.unicodeScalars.count > 400 {
+            Text("Keep the question to 400 characters.").font(TypeStyle.detail).foregroundStyle(Ink.Figure.gold)
+          }
+          Text("Leave blank for a general refresh. Bok uses web search to update this article. Keep personal details out of your question.")
+            .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(Measure.gutter)
+      }.navigationTitle("Research again").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+          ToolbarItem(placement: .confirmationAction) {
+            Button("Research") { dismiss(); submit(question) }
+              .disabled(question.unicodeScalars.count > 400)
+          }
+        }
+    }
+  }
+}
+
 struct FindingPage: View {
   @Environment(Session.self) var m
   @Environment(\.dismiss) var dismiss
@@ -575,6 +663,8 @@ struct FindingPage: View {
   var hasNext = false
   var advance: (() -> Void)? = nil
   @State private var pull = ReadingPull()
+  @State private var atEnd = false
+  @State private var refocusing = false
   @State private var visible = false
   @State private var checking = false
   @State private var outcome = ""
@@ -611,23 +701,20 @@ struct FindingPage: View {
           if !note.isEmpty { Text(note).font(TypeStyle.caption) }
           if canFinish {
             finishButton(actions)
+              .onScrollVisibilityChange(threshold: 0.9) { atEnd = $0 }
           } else if !hasReader { actions.finish }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(Measure.gutter)
       }
       .scrollBounceBehavior(.always, axes: .vertical)
       .onAppear { visible = true }
       .onDisappear { visible = false; pull = ReadingPull() }
-      .onScrollGeometryChange(for: Int.self) { Int($0.pastArticleEnd) } action: { _, distance in
-        if canFinish { pull.move(distancePastEnd: Double(distance)) }
-      }
-      .onScrollPhaseChange { old, phase, context in
-        guard canFinish, !actions.updating else { pull = ReadingPull(); return }
-        if phase == .tracking || (phase == .interacting && old != .tracking) {
-          pull.begin(distancePastEnd: context.geometry.pastArticleEnd)
-        } else if old == .interacting && (phase == .decelerating || phase == .idle) {
-          if pull.release(), visible { actions.change(.read) }
-        }
-      }
+      .gesture(EndPull {
+        pull.begin(atEnd: atEnd && canFinish && visible && !actions.updating)
+      } moved: { distance in
+        pull.move(upward: distance)
+      } finished: { completed in
+        if pull.release(), completed, visible, canFinish, !actions.updating { actions.change(.read) }
+      })
       .sensoryFeedback(Feedback.selection, trigger: pull.armed) { _, ready in ready }
       .overlay(alignment: .top) {
         if checking {
@@ -650,7 +737,7 @@ struct FindingPage: View {
                 if latest.meta?.discovery?.photos.isEmpty != false {
                   Button("Find missing artwork", systemImage: "photo.badge.magnifyingglass") { research("artwork") }
                 }
-                Button("Research again", systemImage: "arrow.clockwise") { research("article") }
+                Button("Research again", systemImage: "arrow.clockwise") { refocusing = true }
               }.disabled(m.researching)
             }
           }.disabled(actions.updating).accessibilityIdentifier("Reading options")
@@ -664,6 +751,10 @@ struct FindingPage: View {
           }.disabled(kept || saving)
         }
       }
+      .sheet(isPresented: $refocusing) {
+        RefreshQuestion(item: latest) { focus in research("article", focus: focus) }
+          .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+      }
       .sheet(isPresented: $reminder) {
         ItemReminder(discovery: item.id, expanded: true)
           .padding(Measure.gutter).presentationDetents([.medium, .large])
@@ -676,18 +767,20 @@ struct FindingPage: View {
   private func finishButton(_ actions: ReadingActions) -> some View {
     let title = hasNext ? "Read & next" : "Mark as read"
     return Button { actions.change(.read) } label: {
-      HStack(spacing: Measure.gap) {
-        Image(systemName: pull.armed ? "checkmark.circle.fill" : "chevron.up")
-        Text(pull.armed ? "Release to mark as read" : title)
+      VStack(spacing: Measure.tight) {
+        Label(title, systemImage: pull.armed ? "checkmark.circle.fill" : "chevron.up")
+          .font(TypeStyle.filter)
+        Text(pull.armed ? "Release to mark as read" : "Tap or pull up")
+          .font(TypeStyle.caption).accessibilityHidden(true)
       }
-      .font(TypeStyle.filter).frame(maxWidth: .infinity, minHeight: Measure.hit)
+      .frame(maxWidth: .infinity, minHeight: Measure.hit)
       .contentShape(Rectangle())
     }.buttonStyle(.plain).foregroundStyle(pull.armed ? Ink.Data.water : Ink.secondary)
       .disabled(actions.updating).accessibilityIdentifier(title)
       .accessibilityHint(hasNext ? "Marks this article as read and opens the next one." : "Returns to the feed.")
   }
 
-  private func research(_ scope: String) {
+  private func research(_ scope: String, focus: String = "") {
     guard let c = m.connection, !m.researching else { return }
     checking = true
     m.researching = true
@@ -701,7 +794,7 @@ struct FindingPage: View {
       do {
         struct Result: Decodable, Sendable { let found: Bool }
         let result: Result = try await c.fetch("discoveries/" + item.id + "/research",
-          params: ["scope": scope], method: "POST", json: Data("{}".utf8))
+          params: ["scope": scope], method: "POST", json: try JSONEncoder().encode(["focus": focus]))
         guard m.account == account else { return }
         await m.refresh()
         guard m.account == account else { return }
@@ -909,7 +1002,7 @@ struct DiscoveryReading: View {
   }
 
   @ViewBuilder private var original: some View {
-    if let research, research.company != nil || research.technology != nil {
+    if let research, research.guide != nil || research.company != nil || research.technology != nil {
       ProfileReading(item: item, details: research, ask: ask)
     } else if let research, let book = research.book {
       BookReading(item: item, details: research, book: book, ask: ask)
