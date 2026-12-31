@@ -58,9 +58,7 @@ async def stream(
     if assistant:
         instructions += assistant.instructions()
     if lookup:
-        from parallax import public_search
-
-        instructions += public_search.GUIDE
+        instructions += lookup.instructions
     messages = [{"role": "system", "content": instructions}] if instructions else []
     messages.append({"role": "user", "content": prompt})
     payload = {"model": LOCAL, "messages": messages, "stream": True}
@@ -196,7 +194,7 @@ async def stream(
                                 )
                             else:
                                 yield step
-                    if lookup.attempts >= public_search.MAX_LOOKUPS:
+                    if lookup.exhausted:
                         payload["tools"] = [
                             t for t in payload["tools"] if t["function"]["name"] != "web_search"
                         ]

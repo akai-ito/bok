@@ -145,6 +145,7 @@ async def test_only_public_query_reaches_an_isolated_web_turn(tmp_path, monkeypa
             recent=[{"user": "Private note"}],
         )
     ]
+    assert requests[0]["messages"][0]["content"].endswith(public_search.GUIDE)
     assert prompts == [public_search.RESEARCH + json.dumps(QUERY)]
     assert token_count("public_lookup") - before == 8
     assert all(event["type"] != "usage" for event in events)
@@ -199,6 +200,7 @@ async def test_unavailable_outside_interactive_studio(mode, tmp_path, monkeypatc
     ]
     assert [event["text"] for event in events if event["type"] == "delta"] == ["Local"]
     assert all(t["function"]["name"] != "web_search" for t in calls[0].get("tools", []))
+    assert all(public_search.GUIDE not in m["content"] for m in calls[0]["messages"])
 
 
 @pytest.mark.parametrize(
@@ -278,6 +280,32 @@ async def test_incomplete_lookup_is_visible_and_never_becomes_evidence(monkeypat
     assert "error" in json.loads(events[-1]["content"])
     assert "Private diagnostic" not in str(events)
     assert events[2]["state"] == "finished"
+
+
+async def test_studio_removes_search_after_two_attempts(tmp_path, monkeypatch):
+    async def answer(*args, **kwargs):
+        yield {"type": "tool", "label": "Web search", "state": "finished", "ref": "op"}
+        yield {"type": "delta", "text": PUBLIC}
+
+    monkeypatch.setattr(hosted, "stream", answer)
+    owner = agent.Assistant(tmp_path, Store(tmp_path), "turn")
+    owner.attach_discovery(discovery())
+    calls = studio(monkeypatch, request(), request(TOPIC), {"content": "Done"})
+    events = [
+        event
+        async for event in models.stream(
+            task=Task.CHAT,
+            query=QUESTION,
+            prompt=QUESTION,
+            model=routing.selected("studio", "configured"),
+            web_search=True,
+            tools=owner,
+        )
+    ]
+    assert events[-1]["text"] == "Done"
+    assert [
+        any(tool["function"]["name"] == "web_search" for tool in call["tools"]) for call in calls
+    ] == [True, True, False]
 
 
 async def test_limits_and_cancellation(monkeypatch):

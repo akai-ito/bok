@@ -79,12 +79,20 @@ def public_query(args, question, topics):
 
 
 class Lookup:
+    """Public search instructions and per-turn limits for an eligible Studio chat."""
+
+    instructions = GUIDE
+
     def __init__(self, model, question, topics):
         self.model = model
         self.question = question
         self.topics = topics
         self.seen = set()
         self.attempts = 0
+
+    @property
+    def exhausted(self) -> bool:
+        return self.attempts >= MAX_LOOKUPS
 
     def tool(self):
         from .agent import function
