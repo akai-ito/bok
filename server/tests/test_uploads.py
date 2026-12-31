@@ -51,7 +51,7 @@ def test_submit_snapshot_follow_up_replay_and_delete(tmp_path, fake_model):
     prompts = []
 
     async def model(mode, query, prompt, assistant, **opts):
-        context = json.loads(prompt.splitlines()[-1])
+        context = json.loads(prompt)
         prompts.append(context)
         if len(prompts) == 1:
             for item in context["uploads"]:
@@ -106,11 +106,12 @@ def test_models_can_inspect_images_pdf_and_text(tmp_path, temporary, fake_model)
     ]
 
     async def model(mode, query, prompt, assistant, **opts):
-        docs = json.loads(prompt.splitlines()[-1])["uploads"]
+        data = json.loads(prompt)
+        docs = data["uploads"]
         assert len(docs) == 6
-        assert "inspect_file" in prompt
-        assert "bok-upload:1, bok-upload:2" in prompt
-        assert "bok-upload:3" not in prompt
+        assert "inspect_file" in opts["instructions"]
+        assert "picture.JPEG" not in opts["instructions"]
+        assert data["photo_links"] == {"current": ["bok-upload:1", "bok-upload:2"]}
         if temporary:
             assert not assistant.full
             assert [t["name"] for t in assistant.catalog(studio=True)] == ["inspect_file"]
@@ -147,22 +148,23 @@ def test_markers_exclude_documents_and_disambiguate_a_reformatted_answer(tmp_pat
     prompts = []
 
     async def model(mode, query, prompt, **opts):
-        prompts.append(prompt.rsplit("\n", 1)[0])
+        prompts.append(json.loads(prompt))
+        assert "bok-upload:" not in opts["instructions"]
+        assert ("thumbnail" in opts["instructions"]) == ("photo_links" in prompts[-1])
         yield {"type": "delta", "text": "Done"}
 
     fake_model(model)
     with client(tmp_path) as c:
         files = [upload("first.txt", b"note"), upload("second.png", photo("PNG"))]
         start, *_, done = ask(c, files)
-        assert "bok-upload:2" in prompts[0] and "bok-upload:1" not in prompts[0]
-        note, image = done["uploads"]
-        ask(c, [], thread=start["thread"])
-        assert "bok-upload:" + image["id"] in prompts[1]
-        assert "bok-upload:" + note["id"] not in prompts[1]
-        assert "bok-upload:2" not in prompts[1].replace(image["id"], "")
-        ask(c, [files[0]])
-        assert "bok-upload:" not in prompts[2]
-        assert "bok-upload:" not in uploads.instructions(done["uploads"], [], rich=False)
+        assert prompts[0]["photo_links"] == {"current": ["bok-upload:2"]}
+        image = done["uploads"][1]
+        assert ask(c, [], thread=start["thread"])[-1]["type"] == "done"
+        assert prompts[1]["photo_links"] == {"prior": ["bok-upload:" + image["id"]]}
+        assert ask(c, [files[0]])[-1]["type"] == "done"
+        assert "photo_links" not in prompts[2]
+        assert ask(c, files, question="Plain text only")[-1]["type"] == "done"
+        assert "photo_links" not in prompts[3]
 
 
 @pytest.mark.parametrize(
@@ -304,6 +306,7 @@ async def test_codex_receives_rendered_upload(monkeypatch):
         async def rpc(number, method, params):
             assert method == "thread/start"
             assert [t["name"] for t in params["dynamicTools"]] == ["inspect_file"]
+            assert "Only the current uploads" in params["developerInstructions"]
             return {"model": "sample", "thread": {"id": "thread"}}
 
         async def send(packet):

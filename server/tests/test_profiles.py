@@ -23,7 +23,7 @@ async def test_profiles_from_requests_and_context(tmp_path, monkeypatch, kind, d
     db = Store(tmp_path)
     setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
 
-    async def runner(mode, query, prompt, **opts):
+    async def runner(mode, query, payload, **opts):
         if mode == "studio":
             yield {
                 "type": "delta",
@@ -40,8 +40,9 @@ async def test_profiles_from_requests_and_context(tmp_path, monkeypatch, kind, d
                 ),
             }
             return
-        assert "Private reason" not in prompt
-        assert "about" in prompt and kind in prompt
+        assert "Private reason" not in payload
+        assert "about" in opts["instructions"] and kind in opts["instructions"]
+        assert data["name"] in payload and data["name"] not in opts["instructions"]
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({kind: data})}
 

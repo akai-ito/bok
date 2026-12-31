@@ -7,127 +7,8 @@ from datetime import UTC, date, datetime
 
 from parallax import discovery_art as art
 from parallax import screen_research
-from parallax.models import codex
+from parallax.prompts import discoveries as prompts
 from parallax.screen_research import Evidence, objects, text
-
-FORMAT = """
-Research as of the supplied date. Write in plain British English. Keep the requested
-subject, edition, branch or session fixed. Prior links are leads to recheck. Do not
-reuse expired listings as upcoming ones. Never assume the reader is booked. Prefer
-the organiser or creator and find specific useful pages beyond the homepage. Seek
-excellent photos of the experience, the interior, works or route. Open the exact
-illustrated pages. Do not supply invented media, opening times, prices or map pins.
-Use about 8–14 efficient searches with batched opens. Return an object under the
-one named category with these fields:
-name (public title, concise; keep dates out of the name), publisher, url (the precise
-official page), label (a useful identifying line, e.g. neighbourhood or distance,
-under 75 chars), about (one natural paragraph of 35–65 words with one memorable
-concrete detail), followUps (two short questions for a curious reader), gaps (array
-of meaningful unverified details only; no research diary, instructions or technical
-failures). Every other field below is optional. Omit anything you cannot establish.
-All lists below are arrays of sourced entries, each {title, detail, url} with a short
-specific title (max 70), one or two useful sentences in detail (max 320), and the
-literal HTTPS source supporting it. Avoid repeating a point across sections.
-place is ONE such entry with the exact venue or meeting point in title, and only its
-full street address including city and postcode in detail, for directions. Avoid
-invented street numbers. If there's no reliable meeting point omit place.
-action is ONE entry: a short verb phrase and a concise practical note linking to the
-exact next step. Never suggest availability without confirmation. No checkout or
-tracking links. For dates use sessions, an array of entries with an EXTRA date field
-(local YYYY-MM-DD) and time (local HH:MM 24-hour only if known); title describes that
-session and detail explains any difference, price or entry cutoff. Use only upcoming
-confirmed occurrences. Never infer dates by extrapolating a recurring pattern.
-Add photos (0–4 entries) for distinct relevant illustrated pages. Title is the exact
-name of the thing pictured as on the page. Detail describes the image briefly. Use
-the page URL, never a file URL. Prefer individual pages with an identifiable picture.
-Use connections for named related subjects explicitly established by the source:
-0–4 entries with exact public name only as title, a short statement of the relationship,
-and URL proving it. Especially look for the precise host venue or park, parent site,
-event, product, service, author’s book, organising company or work featured. Include
-a parent park even if an activity starts at a nearby shop. Only cite true links.
-"""
-
-GUIDES = {
-    "event": """
-Return only {"event":{...}}. Tell me what happens on this particular day, why it is
-worth going and how to get there. Confirm local date and clock time, distance or
-duration, exact venue and admission. Give sessions (for a race choose only the named
-distance; for a screening choose the requested showing), place (start or entrance),
-action (official entry or tickets for this edition), and these lists:
-schedule (2–5 stages in order, use an exact clock time as title if published, including
-arrival, start and finish); route (2–4 distinctive points in order, or programme for
-a performance; include the organiser's course map or programme link); entry (price
-including fees, deadlines and actual status, transport or practical restrictions).
-Look for a detail that changes the experience: a hill, a cut-off, an introduction,
-a restored scene. Never transfer details from another distance or year. Distinguish
-general entry, charity and resale. Flag an inaccurate redirect rather than linking it.
-""",
-    "activity": """
-Return only {"activity":{...}}. Help someone imagine turning up alone for their first
-time. Is this an ongoing group, a drop-in or an occasional series? Describe the
-experience, effort and social feel only when documented. Find place (exact meeting
-spot) and action (official group calendar, sign-up or joining instructions).
-Give these lists: rhythm (regular day/time, how often, pace groups and distance or
-duration, each as a short title e.g. 'Mondays at 18:30' plus clarifying detail),
-firstTime (2–4 steps from arrival to what people do afterwards, who to look for,
-where to leave bags if confirmed), practical (cost, kit, access, registration).
-If there is a dated upcoming session give sessions too. For sporadic groups show
-where the next date is published. Do not mistake an old meet for a regular fixture.
-""",
-    "venue": """
-Return only {"venue":{...}}. Let someone picture being there. Use its ordinary name.
-If direct evidence shows the place itself is primarily a café, restaurant, bar or
-bakery, add foodBusiness: true inside venue and cite its name and exact location
-in place. Never set this for an attraction, museum or theatre that has a café.
-Make the setting vivid with an exact sight, object, sound, seat or view. Give place,
-action (official visit or ticket page), and lists:
-highlights (3–5 particular things to seek out with individual illustrated pages; say
-where to stand, look or listen, what rewards a closer look), programme (up to three
-named exhibitions, performances or special visits currently on or in the near future,
-with end dates where relevant and direct listing links), visit (opening pattern and
-exceptions, admission, entrances, booking, access or transit). If dates for an event
-are uncertain omit it. Avoid anonymous tourist copy. Look for interior and exterior
-images plus different exhibits. Never imply a collection work is on display unless
-the venue confirms it. For parks include public uses and significant routes.
-""",
-    "workshop": """
-Return only {"workshop":{...}}. Explain what someone does or makes, instructor or
-organiser, level and duration. For scholarly workshops make the research question
-tangible, separate attending from submitting and identify any conference requirements.
-Give place if known, sessions for upcoming real dates, action (specific sign-up or call),
-and lists: syllabus (2–5 concrete things taught in order, or key research questions
-and programme), requirements (eligibility, prior skills, equipment, what is provided
-or needed), entry (full fees, registration, cancellation or deadlines including time
-zone). Separate submission dates from the date it runs. Never turn course requirements
-into personal safety advice. Include illustrated pages of the tools or activities.
-""",
-    "service": """
-Return only {"service":{...}}. Start with one worthwhile thing a person can get done
-using this service. Describe the service itself, separate from its provider.
-Give action (open the illustrated guide or the useful feature directly), and lists:
-steps (3–5 actual actions, in order, following one real example right through to an
-outcome; include feature deep links or maps, use the named use case), plans (2–4
-price or access options; put price with units in title and what it buys in detail,
-separate free from paid and any additional fees, UK terms when available), limits
-(specific constraints, privacy defaults to check or costs a beginner could miss),
-examples (up to three more distinct things to try, each with its own direct link,
-e.g. a route map, feature or relevant tool). Avoid generic reviews. Check current
-provider support pages. Look for actual product screenshots and diagrams.
-""",
-    "essay": """
-Return only {"essay":{...}}. Use its real title, byline (author or authors as printed)
-and published (date as printed). Set label to publication name. In about explain the
-central claim with nuance and attribution. Read the original and separate what the
-author argues from what the evidence establishes. No quotations or extracts. Give
-action (original article) and lists: argument (2–3 distinct moves in the reasoning
-in order; short descriptive titles and clear prose), evidence (1–2 revealing concrete
-examples, trace a claim to an original study or primary text where possible), tension
-(one precise unresolved question, objection or limit backed by evidence, no invented
-debate), further (1–3 specific adjacent readings that deepen or question the central
-idea, explain what reading each would add and link directly to the work). No invented
-author or read-time estimate. Use only imagery genuinely published with this piece.
-""",
-}
 
 SECTIONS = {
     "event": ("sessions", "schedule", "route", "entry"),
@@ -139,7 +20,7 @@ SECTIONS = {
 }
 
 
-def prompt(kind, subject, previous=None):
+def public_subject(kind: str, subject: str, previous=None) -> dict:
     request = {"subject": subject, "date": datetime.now(UTC).date().isoformat()}
     if previous:
         meta = previous["meta"]
@@ -152,7 +33,7 @@ def prompt(kind, subject, previous=None):
             for url in [meta["link"], *(r["url"] for r in prior.get("references", [])[:4])]
             if (page := screen_research.public_page(url))
         ]
-    return codex.INSTRUCTIONS + screen_research.RULES + FORMAT + GUIDES[kind] + json.dumps(request)
+    return request
 
 
 def session_fields(raw, today):
@@ -232,7 +113,7 @@ class Guide:
         return row
 
 
-FORMATS = {kind: Guide(kind) for kind in GUIDES}
+FORMATS = {kind: Guide(kind) for kind in SECTIONS}
 
 
 async def illustrate(row, previous=None):
@@ -286,7 +167,10 @@ async def research(db, topic, kind, *, previous=None, focus: str = ""):
             raise TypeError("Expected a guide")
         return obj[kind], links
 
-    result = await generate(db, topic, prompt(kind, topic, previous), parse, focus=focus)
+    prompt = prompts.guide(
+        FORMATS[kind].CATEGORY, public_subject(kind, topic, previous), focus=focus
+    )
+    result = await generate(db, topic, prompt, parse)
     if not result:
         return None
     row = await complete(db, kind, *result, previous)
@@ -316,7 +200,7 @@ def connect(items):
         details = meta.get("discovery") or {}
         kind = meta.get("category")
         if (
-            (kind not in GUIDES and kind != "restaurant")
+            (kind not in FORMATS and kind != "restaurant")
             or not details.get(kind)
             or meta.get("blocked")
             or meta.get("restricted")

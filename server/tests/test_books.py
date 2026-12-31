@@ -34,7 +34,7 @@ def test_edition_and_links_are_checked():
 async def test_automatic_and_requested_books_keep_going_without_pictures(
     tmp_path, monkeypatch, fake_model
 ):
-    async def fake(mode, query, prompt, **opts):
+    async def fake(mode, query, payload, **opts):
         if mode == "studio":
             yield {
                 "type": "delta",
@@ -51,7 +51,7 @@ async def test_automatic_and_requested_books_keep_going_without_pictures(
                 ),
             }
             return
-        assert "back-cover" in prompt and "private exchange" not in prompt
+        assert "back-cover" in opts["instructions"] and "private exchange" not in payload
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({"book": DATA})}
 
@@ -137,9 +137,13 @@ async def test_refresh_researches_again_without_sending_origins(tmp_path, monkey
     db.put([prior])
     calls = []
 
-    async def runner(mode, query, prompt, **options):
-        assert query == DATA["title"] and PAGE in prompt and "startingPoint" in prompt
-        assert "Private message" not in prompt and "private-id" not in prompt
+    async def runner(mode, query, payload, **options):
+        assert (
+            query == DATA["title"]
+            and json.loads(payload)["edition"] == PAGE
+            and "startingPoint" in options["instructions"]
+        )
+        assert "Private message" not in payload and "private-id" not in payload
         calls.append(query)
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         data = dict(DATA, startingPoint=f"New judgement {len(calls)}")

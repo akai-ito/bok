@@ -4,6 +4,7 @@ import pytest
 
 from parallax.discoveries import candidate, research, respond, shelf
 from parallax.models import Reason, RejectedResponse
+from parallax.prompts import RESEARCH, render
 from parallax.store import Store
 
 
@@ -49,14 +50,25 @@ async def test_research_requires_tool_and_deduplicates(tmp_path, fake_model):
     db = Store(tmp_path)
     db.model_preferences("discovery", "research-model")
 
-    async def fake(mode, topic, prompt, **options):
+    async def fake(mode, topic, payload, **options):
         assert (
             mode == "codex"
             and options["model"] == "research-model"
             and options["search"]
-            and "Stop immediately" not in prompt
-            and "Use web search" in prompt
+            and options["base_instructions"] == RESEARCH
         )
+        instructions = options["instructions"]
+        assert RESEARCH not in instructions and "phone screen" not in instructions
+        assert instructions.count(render("shared/requirements.md")) == 1
+        assert "Use web search" in instructions
+        data = json.loads(payload)
+        assert data["public_topic"] == topic
+        assert set(data) == {"public_topic", "avoid_these_previous_finds"}
+        assert "Paper illusion 7" not in instructions
+        if topic == "repeat":
+            assert data["avoid_these_previous_finds"] == [
+                {"title": "Paper illusion 7", "url": "https://example.org/exhibits/7"}
+            ]
         if topic != "no tool":
             yield {
                 "type": "tool",

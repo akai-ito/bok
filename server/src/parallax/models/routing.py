@@ -6,6 +6,8 @@ from contextlib import asynccontextmanager
 
 import httpx
 
+from parallax.prompts import render
+
 from . import metrics, studio
 from .errors import ModelTimeout, ModelUnavailable, RejectedResponse
 from .types import Model, Provider, Task
@@ -14,8 +16,8 @@ DECIDER = os.getenv("PARALLAX_DECIDER", "pplx-decider-flash:4b")
 MIN_STUDIO_CONFIDENCE = 0.8
 DECISION_TIMEOUT_SECONDS = 30
 CRITERIA = {
-    "studio": "Simple rewriting, formatting, extraction or summarization entirely from supplied text",
-    "codex": "Conversation, reasoning, charts, advice, analysis, internet searches or current facts",
+    "studio": render("routing/studio.md"),
+    "codex": render("routing/codex.md"),
 }
 
 

@@ -35,8 +35,10 @@ def test_reject_misleading_clips(suffix):
 
 
 async def test_public_research_and_provider_match(tmp_path, monkeypatch, fake_model):
-    async def runner(mode, topic, prompt, **kwargs):
-        assert "Private context" not in prompt
+    async def runner(mode, topic, payload, **kwargs):
+        assert "Private context" not in payload
+        assert json.loads(payload)["works"][0]["title"] == topic
+        assert "focused media search" in kwargs["instructions"]
         assert topic == MOVIE["name"] and mode == "codex"
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {

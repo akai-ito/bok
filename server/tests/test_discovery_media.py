@@ -45,9 +45,10 @@ def article():
 def test_find_cover_and_love_are_independent_of_save_and_read(tmp_path, monkeypatch, fake_model):
     calls = []
 
-    async def fake(mode, topic, prompt, **options):
-        assert mode == "codex" and options["search"] and ISBN in prompt
-        assert all(x not in prompt for x in ("private query", "private origin", "private reason"))
+    async def fake(mode, topic, payload, **options):
+        assert mode == "codex" and options["search"] and json.loads(payload)["isbn"] == ISBN
+        assert "missing artwork" in options["instructions"] and ISBN not in options["instructions"]
+        assert all(x not in payload for x in ("private query", "private origin", "private reason"))
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": [{"url": SHOP}]}
         yield {
             "type": "delta",
@@ -158,8 +159,8 @@ async def test_essay_refresh_preserves_context_and_date(tmp_path, monkeypatch, f
     del row["meta"]["discovery"]["book"]
     db.put([row])
 
-    async def fake(mode, topic, prompt, **options):
-        assert "private reason" not in prompt and "private query" not in prompt
+    async def fake(mode, topic, payload, **options):
+        assert "private reason" not in payload and "private query" not in payload
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": [{"url": PAGE}]}
         yield {
             "type": "delta",

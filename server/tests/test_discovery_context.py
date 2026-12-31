@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from parallax import api, attention, discoveries, setup_auth
 from parallax.discovery_context import consider, evidence
+from parallax.prompts import RESEARCH, TASK
 from parallax.store import Store, stamp
 
 BASE = "https://museum.example.org/"
@@ -68,22 +69,27 @@ class Research:
         self.studio = []
         self.links = [{"url": BASE + s} for s in ("wheel", "guide", "image.jpg")]
 
-    async def __call__(self, mode, query, prompt, **opts):
+    async def __call__(self, mode, query, payload, **opts):
         assert not opts.get("assistant")
         if mode == "studio":
             assert opts["structured"] and not opts["search"]
-            self.studio.append(prompt)
+            assert opts["base_instructions"] == TASK
+            assert "Privately choose public subjects" in opts["instructions"]
+            assert "Private notebook" not in opts["instructions"]
+            self.studio.append(payload)
             yield {"type": "delta", "text": json.dumps(self.picks)}
             return
         assert mode == "codex" and opts["search"]
         assert "private" not in query.lower()
-        assert "Private conversation" not in prompt and "Private room" not in prompt
-        assert "Private visitor" not in prompt and "private local" not in prompt
-        assert "Private notebook" not in prompt
+        assert opts["base_instructions"] == RESEARCH
+        for part in (payload, opts["instructions"]):
+            assert "Private conversation" not in part and "Private room" not in part
+            assert "Private visitor" not in part and "private local" not in part
+            assert "Private notebook" not in part
         self.web.append(query)
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": self.links}
         source = entry(query)
-        if "optional public citations" in prompt:
+        if "optional public citations" in opts["instructions"]:
             yield {"type": "delta", "text": "[]"}
             return
         yield {
@@ -277,13 +283,14 @@ class Changes(Research):
             "references": entry()["references"],
         }
 
-    async def __call__(self, mode, query, prompt, **opts):
+    async def __call__(self, mode, query, payload, **opts):
         if mode == "studio":
-            async for result in super().__call__(mode, query, prompt, **opts):
+            async for result in super().__call__(mode, query, payload, **opts):
                 yield result
             return
-        assert opts["search"] and "AFTER" in prompt
-        assert "Private" not in prompt and "private local reason" not in prompt
+        assert opts["search"] and "AFTER" in opts["instructions"]
+        assert json.loads(payload)["after"] == "2023-01-01"
+        assert "Private" not in payload and "private local reason" not in payload
         self.web.append(query)
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": self.links}
         yield {"type": "delta", "text": json.dumps(self.news) if self.news else "NONE"}

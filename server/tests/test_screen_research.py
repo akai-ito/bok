@@ -70,7 +70,7 @@ async def test_both_paths_and_saved_backfill(tmp_path, monkeypatch, module, data
     setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
     c = module.CATEGORY
 
-    async def runner(mode, query, prompt, **opts):
+    async def runner(mode, query, payload, **opts):
         if mode == "studio":
             yield {
                 "type": "delta",
@@ -87,7 +87,12 @@ async def test_both_paths_and_saved_backfill(tmp_path, monkeypatch, module, data
                 ),
             }
             return
-        assert "Private reason" not in prompt
+        assert "Private reason" not in payload
+        public = json.loads(payload)
+        assert ("same programme selections" in opts["instructions"]) == (
+            "programmeToRecheck" in public
+        )
+        assert ("Refresh the exact original film" in opts["instructions"]) == ("format" in public)
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({c: data})}
 

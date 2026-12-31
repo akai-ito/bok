@@ -73,7 +73,7 @@ async def test_automatic_requested_and_backfill_keep_choices(tmp_path, monkeypat
     db = Store(tmp_path)
     setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
 
-    async def runner(mode, query, prompt, **opts):
+    async def runner(mode, query, payload, **opts):
         if mode == "studio":
             yield {
                 "type": "delta",
@@ -90,7 +90,7 @@ async def test_automatic_requested_and_backfill_keep_choices(tmp_path, monkeypat
                 ),
             }
             return
-        assert "Private reason" not in prompt and "destination" in prompt
+        assert "Private reason" not in payload and "destination" in opts["instructions"]
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({"travel": DATA})}
 

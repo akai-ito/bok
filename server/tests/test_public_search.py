@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from parallax import agent, api, models, public_search, setup
+from parallax import prompts as templates
 from parallax.discovery_context import topic_key
 from parallax.models import Task, metrics, routing
 from parallax.models import codex as hosted
@@ -91,7 +92,7 @@ def test_attached_discovery_reaches_tool_and_cited_answer_reopens(tmp_path, monk
             "/v1/chat", json={"mode": "studio", "question": QUESTION, "attach": [row["id"]]}
         )
         events = [json.loads(line) for line in stream.text.splitlines()]
-        assert requests == [public_search.RESEARCH + json.dumps(QUERY)]
+        assert requests == [json.dumps(QUERY)]
         assert events[-1]["type"] == "done"
         saved = client.get("/v1/threads/" + events[0]["thread"]).json()[0]["result"]
         assert saved["model"] == local.LOCAL
@@ -107,6 +108,8 @@ async def test_only_public_query_reaches_an_isolated_web_turn(tmp_path, monkeypa
 
     async def codex(question, model, **kwargs):
         assert model == "configured" and kwargs["search"]
+        assert kwargs["base_instructions"] == templates.RESEARCH
+        assert kwargs["instructions"] == templates.render("search/lookup.md")
         assert kwargs["assistant"] is None and kwargs["steering"] is None
         prompts.append(question)
         yield {"type": "model", "label": model}
@@ -138,15 +141,22 @@ async def test_only_public_query_reaches_an_isolated_web_turn(tmp_path, monkeypa
         async for event in models.stream(
             task=Task.CHAT,
             query=QUESTION,
-            prompt=json.dumps(row),
+            input=json.dumps(row),
+            base_instructions=templates.ASSISTANT,
+            instructions="Use short sentences.",
             model=routing.selected("studio", "configured"),
             web_search=True,
             tools=owner,
             recent=[{"user": "Private note"}],
         )
     ]
-    assert requests[0]["messages"][0]["content"].endswith(public_search.GUIDE)
-    assert prompts == [public_search.RESEARCH + json.dumps(QUERY)]
+    system, user = requests[0]["messages"]
+    assert system["role"] == "system"
+    assert system["content"].startswith(templates.ASSISTANT + "\n\nUse short sentences.")
+    assert system["content"].endswith(templates.render("search/studio.md"))
+    assert "Private note" not in system["content"]
+    assert user == {"role": "user", "content": json.dumps(row)}
+    assert prompts == [json.dumps(QUERY)]
     assert token_count("public_lookup") - before == 8
     assert all(event["type"] != "usage" for event in events)
     tool = next(
@@ -192,7 +202,7 @@ async def test_unavailable_outside_interactive_studio(mode, tmp_path, monkeypatc
         async for e in models.stream(
             task=Task.CHAT,
             query=QUESTION,
-            prompt="Input",
+            input="Input",
             model=routing.selected("auto" if mode == "auto" else "studio", "configured"),
             web_search=mode != "disabled",
             tools=owner,
@@ -200,7 +210,9 @@ async def test_unavailable_outside_interactive_studio(mode, tmp_path, monkeypatc
     ]
     assert [event["text"] for event in events if event["type"] == "delta"] == ["Local"]
     assert all(t["function"]["name"] != "web_search" for t in calls[0].get("tools", []))
-    assert all(public_search.GUIDE not in m["content"] for m in calls[0]["messages"])
+    assert all(
+        templates.render("search/studio.md") not in m["content"] for m in calls[0]["messages"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -296,7 +308,7 @@ async def test_studio_removes_search_after_two_attempts(tmp_path, monkeypatch):
         async for event in models.stream(
             task=Task.CHAT,
             query=QUESTION,
-            prompt=QUESTION,
+            input=QUESTION,
             model=routing.selected("studio", "configured"),
             web_search=True,
             tools=owner,

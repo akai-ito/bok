@@ -3,7 +3,6 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import canvas
 from parallax.api import make_app
 
 KEY = "k" * 44
@@ -13,7 +12,8 @@ HEADERS = {"Authorization": "Bearer " + KEY}
 @pytest.mark.parametrize("question", ["Plain text only", "A list in Markdown", "No widgets please"])
 def test_text_request_excludes_visual_instructions(tmp_path, question, fake_model):
     async def respond(mode, query, prompt, **options):
-        assert canvas.PLAIN in prompt and "bok-update" not in prompt
+        assert "Respond in concise Markdown" in options["instructions"]
+        assert "bok-update" not in options["instructions"]
         assert not options["structured"]
         yield {"type": "delta", "text": "Tea and milk."}
 
@@ -28,7 +28,7 @@ def test_text_request_excludes_visual_instructions(tmp_path, question, fake_mode
 
 def test_revision_discards_earlier_drawing_and_replays_only_final_text(tmp_path, fake_model):
     async def respond(mode, query, prompt, **options):
-        assert canvas.RULES in prompt
+        assert "bok-update" in options["instructions"]
         yield {
             "type": "delta",
             "text": "Earlier\n```bok\nfunction Answer(){return <Col><Text>Tea</Text></Col>}\n```",
