@@ -118,6 +118,11 @@ GET `/v1/discoveries` returns `items` newest first. Filter with `origin=id` or u
 comma-separated `origins`. Browsing changes nothing. POST a public `topic` to the same path
 to research it. The response says whether a new finding was stored in `found`.
 
+The unfiltered shelf also returns `opening`, a short list of rows of unread IDs.
+A two-item row has a sourced connection. The phone shows these once above the
+remaining chronological items and keeps the order while the reader browses.
+Origin-specific responses omit this cross-article context.
+
 POST `/v1/discoveries/{id}/{action}` with `read`, `unread`, `later` or `hidden` to set
 `meta.reading`. Use `saved` to keep a copy with updates, `dismissed` to remove a finding
 from the shelf while retaining its identity for deduplication.

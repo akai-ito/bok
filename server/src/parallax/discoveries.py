@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import time
+from datetime import date
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
@@ -11,6 +12,7 @@ from . import (
     festivals,
     films,
     guides,
+    magazine,
     profile_media,
     profile_research,
     restaurants,
@@ -310,6 +312,7 @@ def shelf(db, origins=None):
     if origins is None:
         profile_research.connect(result["items"])
         guides.connect(result["items"])
+        result["opening"] = magazine.opening(result["items"], date.today())
     return result
 
 
