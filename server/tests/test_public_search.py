@@ -279,6 +279,7 @@ async def test_rejected_queries_never_leave_studio_or_appear_in_activity(monkeyp
     )
     steps = [step async for step in lookup.events(args, "t")]
     assert not calls
+    assert "no evidence" in steps[-1]["content"]
     assert steps[0]["failed"] and "detail" not in steps[0]
     assert not steps[-1]["ok"]
 
@@ -382,3 +383,40 @@ async def test_limits_and_cancellation(monkeypatch):
     await anext(abort)
     await abort.aclose()
     assert closed == [True, True]
+
+
+async def test_cancelling_studio_closes_nested_lookup(tmp_path, monkeypatch):
+    opened = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def delayed(*args, **kwargs):
+        try:
+            opened.set()
+            await asyncio.Event().wait()
+            yield {"type": "delta", "text": "Too late"}
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(hosted, "stream", delayed)
+    actor = agent.Assistant(tmp_path, Store(tmp_path), "turn")
+    actor.attach_discovery(discovery())
+    studio(monkeypatch, request())
+
+    async def run():
+        async for _ in models.stream(
+            task=Task.CHAT,
+            query=QUESTION,
+            input=QUESTION,
+            model=Model.studio(),
+            web_search=True,
+            tools=actor,
+        ):
+            pass
+
+    async with asyncio.timeout(2):
+        job = asyncio.create_task(run())
+        await opened.wait()
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        assert closed.is_set()
