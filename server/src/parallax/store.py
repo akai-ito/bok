@@ -4,6 +4,8 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
+from .migrations import migrate
+
 
 def stamp():
     return datetime.now(UTC).isoformat()
@@ -47,44 +49,7 @@ class Store:
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path = home / "assistant.sqlite"
         with self.db() as db:
-            db.executescript("""
-                PRAGMA journal_mode=WAL;
-                CREATE TABLE IF NOT EXISTS records(
-                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
-                    body TEXT NOT NULL, date TEXT NOT NULL, source TEXT NOT NULL, meta TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS recent ON records(kind,date DESC);
-                CREATE TABLE IF NOT EXISTS turns(
-                    id TEXT PRIMARY KEY, thread TEXT NOT NULL, question TEXT NOT NULL,
-                    answer TEXT NOT NULL, date TEXT NOT NULL, result TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS history ON turns(thread,date);
-                CREATE TABLE IF NOT EXISTS chats(
-                    id TEXT PRIMARY KEY, title TEXT, archived INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE TABLE IF NOT EXISTS usage(
-                    day TEXT, engine TEXT, outcome TEXT, calls INTEGER, seconds REAL, first REAL, emitted INTEGER,
-                    inputs INTEGER, outputs INTEGER, cached INTEGER, estimated REAL, priced INTEGER,
-                    PRIMARY KEY(day,engine,outcome)
-                );
-                CREATE TABLE IF NOT EXISTS booked(
-                    uid TEXT PRIMARY KEY,origin TEXT NOT NULL,start TEXT NOT NULL,etag TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS tool_runs(turn TEXT NOT NULL,entry TEXT NOT NULL);
-                CREATE INDEX IF NOT EXISTS runs_by_turn ON tool_runs(turn);
-                CREATE TABLE IF NOT EXISTS attention(
-                    id TEXT PRIMARY KEY,record TEXT NOT NULL,created TEXT NOT NULL,
-                    status TEXT NOT NULL,summary TEXT,finished TEXT
-                );
-                CREATE INDEX IF NOT EXISTS attention_queue ON attention(status,created);
-                CREATE INDEX IF NOT EXISTS message_context ON records(
-                    source,json_extract(meta,'$.chat'),date) WHERE kind='message';
-                CREATE TABLE IF NOT EXISTS handled(id TEXT PRIMARY KEY, date TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS sync(
-                    source TEXT PRIMARY KEY, last TEXT, count INTEGER, status TEXT
-                );
-            """)
+            migrate(db)
 
     @contextmanager
     def db(self):
@@ -494,6 +459,7 @@ class Store:
             )
 
     def meter(self, engine, outcome, duration, first, usage):
+        day = stamp()[:10]
         with self.db() as db:
             db.execute(
                 """INSERT INTO usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
@@ -502,7 +468,7 @@ class Store:
                     emitted=emitted+excluded.emitted,inputs=inputs+excluded.inputs,outputs=outputs+excluded.outputs,
                     cached=cached+excluded.cached,estimated=estimated+excluded.estimated,priced=priced+excluded.priced""",
                 (
-                    stamp()[:10],
+                    day,
                     engine,
                     outcome,
                     1,
@@ -517,19 +483,35 @@ class Store:
                 ),
             )
 
+            if first is not None:
+                db.execute(
+                    """INSERT INTO response_times VALUES(?,?,?,1,?,?)
+                    ON CONFLICT(day,engine,outcome) DO UPDATE SET
+                        calls=calls+1,first=first+excluded.first,seconds=seconds+excluded.seconds""",
+                    (day, engine, outcome, first, duration),
+                )
+
     def totals(self, days=7):
         with self.db() as db:
             return [
                 dict(row)
                 for row in db.execute(
                     """
+                WITH paired AS (
+                    SELECT engine AS name, sum(calls) AS timed_calls,
+                           round(sum(first)/sum(calls),3) AS start_time,
+                           round(sum(seconds)/sum(calls),3) AS finish_time
+                    FROM response_times WHERE day >= date('now',?1) GROUP BY engine
+                )
                 SELECT engine,sum(calls) AS calls,sum(CASE WHEN outcome='error' THEN calls ELSE 0 END) AS errors,
                 sum(CASE WHEN outcome='cancelled' THEN calls ELSE 0 END) AS cancelled,
-                round(sum(seconds)/sum(calls),3) AS seconds,
-                round(sum(first)/nullif(sum(emitted),0),3) AS first,
+                round(sum(seconds)/sum(calls),3) AS all_seconds,
+                coalesce(timed_calls,0) AS timed_calls, start_time AS first,
+                coalesce(finish_time,round(sum(seconds)/sum(calls),3)) AS seconds,
                 sum(inputs) AS inputs,sum(outputs) AS outputs,sum(cached) AS cached,
                 CASE WHEN sum(priced)=sum(calls) THEN sum(estimated) ELSE NULL END AS cost
-                FROM usage WHERE day >= date('now',?) GROUP BY engine ORDER BY engine""",
+                FROM usage LEFT JOIN paired ON engine=name
+                WHERE day >= date('now',?1) GROUP BY engine ORDER BY engine""",
                     (f"-{days - 1} days",),
                 )
             ]
