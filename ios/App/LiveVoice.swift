@@ -9,7 +9,6 @@ import SwiftUI
   let startedNewThread: Bool
   private weak var session: Session?
   private let server: Connection
-  private let model: String?
   private let account: UUID
   private var transcript: CallTranscript
   var turn: UUID? { transcript.turn }
@@ -63,7 +62,6 @@ import SwiftUI
   init(in session: Session, server: Connection) {
     self.session = session
     self.server = server
-    model = session.pickedModel
     account = session.account
     startedNewThread = session.thread == nil
     transcript = CallTranscript(thread: session.reserveCallThread())
@@ -280,7 +278,6 @@ import SwiftUI
         let history = m.withCallHistory(thread) { $0 }
         body["edits"] = m.edits.payload(thread, history: history)
       }
-      body["model"] = model
       let request = try server.request(
         "voice/live", "POST", JSONSerialization.data(withJSONObject: body))
       let (bytes, response) = try await Connection.session.bytes(for: request)

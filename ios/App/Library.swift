@@ -903,71 +903,6 @@ struct ItemPage: View {
   }
 }
 
-private struct ModelDefaults: View {
-  @Environment(Session.self) private var m
-  @State private var saving = false
-  @State private var issue: String?
-  private let tasks = [
-    ("chat", "Chat"), ("mail", "Mail drafts"), ("discovery", "Discovery"),
-  ]
-
-  var body: some View {
-    Form {
-      Section {
-        if let catalogue = m.catalogue {
-          ForEach(tasks, id: \.0) { key, title in
-            Picker(
-              title,
-              selection: Binding(
-                get: { catalogue.defaults[key] ?? "" },
-                set: { id in
-                  guard !saving, id != catalogue.defaults[key] else { return }
-                  saving = true
-                  Task { await save(key, id) }
-                })
-            ) {
-              if catalogue.lookup(catalogue.defaults[key]) == nil {
-                Text("Unavailable").tag(catalogue.defaults[key] ?? "")
-              }
-              ForEach(catalogue.models) { model in Text(model.name).tag(model.id) }
-            }.disabled(saving)
-          }
-        } else if m.catalogueProblem == nil {
-          WorkingLabel(title: "Loading models")
-        }
-        if let message = issue ?? m.catalogueProblem { Text(message).foregroundStyle(Ink.warning) }
-        Button("Refresh models") {
-          issue = nil
-          Task { await m.loadModels() }
-        }.disabled(saving)
-      } header: {
-        Text("Codex")
-      } footer: {
-        Text(
-          "Codex can search the web in chat. Mail drafts use the email itself. Each chat remembers its model and reasoning level. New chats start with your last opening choice until you change this default."
-        )
-      }
-    }.scrollContentBackground(.hidden).background(Ink.canvas).navigationTitle("Model defaults")
-  }
-
-  private func save(_ key: String, _ id: String) async {
-    defer { saving = false }
-    guard let c = m.connection else {
-      issue = "Server disconnected."
-      return
-    }
-    issue = nil
-    do {
-      let body = try JSONEncoder().encode(["model": id])
-      let result: ModelCatalogue = try await c.fetch("models/" + key, method: "PUT", json: body)
-      guard m.connection?.address == c.address, m.connection?.token == c.token else { return }
-      m.catalogue = result
-      if key == "chat" { m.setChatDefault() }
-      m.catalogueProblem = nil
-    } catch { issue = error.localizedDescription }
-  }
-}
-
 struct SettingsView: View {
   @Environment(Session.self) private var m
   @State private var address = ""
@@ -988,6 +923,7 @@ struct SettingsView: View {
           NavigationLink("Accounts & automation") { SetupPreferences(connection: connection) }
           NavigationLink("Attachment storage") { AttachmentStorage(connection: connection) }
           NavigationLink("Assistant, memory & contacts") { PersonalSettings() }
+          NavigationLink("Model defaults") { ModelDefaults() }
         }
       }
       Section("Appearance") { AppIconLink() }
@@ -1040,9 +976,6 @@ struct SettingsView: View {
         }
       }
       if let status {
-        Section("Models") {
-          NavigationLink("Model defaults") { ModelDefaults() }
-        }
         Section("Email drafts") { ReceiptsToggle() }
         Section("Sources") {
           if status.sources.isEmpty {

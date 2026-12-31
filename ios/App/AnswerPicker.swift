@@ -15,7 +15,7 @@ struct AnswerPicker: View {
     NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: Measure.content) {
-          if m.hasStudio {
+          if m.hasStudio && m.draftFor == nil {
             Toggle(
               isOn: Binding(
                 get: { m.mode == .auto },
@@ -29,7 +29,7 @@ struct AnswerPicker: View {
             }.tint(Ink.success).frame(minHeight: Measure.hit)
             if m.mode == .auto {
               Text(
-                "The Studio chooses between local answers and Codex for each question. Codex can search the web when needed."
+                "The Studio chooses between local answers and Codex for each question."
               ).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
             }
           }
@@ -79,30 +79,22 @@ struct AnswerPicker: View {
                 labels: choice.efforts.map(effortLabel),
                 selection: Binding(
                   get: {
-                    choice.efforts.firstIndex(of: m.pickedEffort ?? choice.standard) ?? 0
+                    choice.efforts.firstIndex(of: m.pickedEffort ?? m.defaultEffort(for: choice)) ?? 0
                   },
                   set: { i in
                     guard choice.efforts.indices.contains(i) else { return }
                     let level = choice.efforts[i]
-                    m.pickedEffort = level == choice.standard ? nil : level
+                    m.pickedEffort = level == m.defaultEffort(for: choice) ? nil : level
                   }))
             }
-            Text(
-              m.mode == .studio
-                ? (m.temporary || m.draftFor != nil
-                  ? "This turn stays on the Studio without web search."
-                  : "Studio can send search terms from your question or an attached Discovery to Codex for web lookup.")
-                : m.draftFor != nil
-                  ? "Drafts use the selected email without web search."
-                  : "Codex searches the web when useful."
-            ).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-            if m.pickedEffort != nil || m.pickedModel != nil {
-              Button("Reset model and effort") {
-                m.pickedModel = nil
-                m.pickedEffort = nil
-              }
-              .font(TypeStyle.filter).frame(minHeight: Measure.hit)
+            Text(searchDescription).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+          }
+          if m.hasModelOverride {
+            Button("Use task defaults") {
+              m.useTaskDefault()
+              expanded = false
             }
+            .font(TypeStyle.filter).frame(minHeight: Measure.hit)
           }
         }.buttonStyle(.plain).padding(Measure.gutter)
           .animation(Rhythm.change(reduce), value: m.mode)
@@ -122,6 +114,17 @@ struct AnswerPicker: View {
       if m.mode == .codex && m.catalogue == nil { await m.loadModels() }
     }
   }
+  private var searchDescription: String {
+    if m.draftFor != nil { return "Drafts use the selected email without web search." }
+    if m.modelTask?.effective.webSearch == false { return "Web search is off for chat." }
+    if m.mode == .studio {
+      return m.temporary
+        ? "This turn stays on the Studio without web search."
+        : "Studio can send search terms from your question or an attached Discovery to Codex for web lookup."
+    }
+    return "Codex searches the web when useful."
+  }
+
   private func provider(_ mode: AnswerMode, _ symbol: String) -> some View {
     Button {
       m.mode = mode

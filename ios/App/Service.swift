@@ -162,6 +162,8 @@ struct Connection: Codable, Sendable, Equatable {
     case 413 where r.url?.lastPathComponent == "reply":
       throw Failure("Choose up to 10 MiB of files. The full reply must fit in 30 MiB.")
     case 413: throw Failure("Choose smaller files. The limit is \(DraftFile.maxMiB) MiB per message.")
+    case 422 where r.url?.pathComponents.contains("models") == true:
+      throw Failure("This model setting is unavailable. Refresh the task and try again.")
     case 422: throw Failure("Check the selected files, source and length of your message.")
     case 502 where r.url?.lastPathComponent == "studio": throw Failure("Studio is unavailable.")
     case 502 where r.url?.pathComponents.contains("models") == true:

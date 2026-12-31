@@ -23,13 +23,13 @@ public struct ChatChoices {
   private let prefix = "bok.chatChoice."
   public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-  public subscript(thread: String?) -> ChatChoice? {
+  public subscript(thread: String) -> ChatChoice? {
     get {
-      guard let data = defaults.data(forKey: prefix + (thread ?? "new")) else { return nil }
+      guard let data = defaults.data(forKey: prefix + thread) else { return nil }
       return try? JSONDecoder().decode(ChatChoice.self, from: data)
     }
     nonmutating set {
-      let key = prefix + (thread ?? "new")
+      let key = prefix + thread
       if let newValue { defaults.set(try? JSONEncoder().encode(newValue), forKey: key) }
       else { defaults.removeObject(forKey: key) }
     }
