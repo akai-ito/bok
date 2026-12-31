@@ -1,6 +1,7 @@
 import json
 from datetime import UTC, datetime
 from email.message import EmailMessage
+from ssl import SSLEOFError
 
 import pytest
 from fastapi.testclient import TestClient
@@ -714,6 +715,22 @@ def test_idle_protocol_disconnect_reselects_but_bad_login_stops(tmp_path, accoun
     monkeypatch.setattr(box, "login", login)
     with pytest.raises(LoginError):
         mail.watch_folder(tmp_path, Store(tmp_path), "gmail", False)
+
+
+def test_watch_reconnects_after_tls_eof(tmp_path, monkeypatch):
+    from imapclient.exceptions import LoginError
+
+    attempts = iter((SSLEOFError("connection closed"), LoginError("rejected")))
+    waits = []
+
+    def monitor(*args):
+        raise next(attempts)
+
+    monkeypatch.setattr(mail, "monitor", monitor)
+    monkeypatch.setattr(mail.time, "sleep", waits.append)
+    with pytest.raises(LoginError):
+        mail.watch_folder(tmp_path, Store(tmp_path), "outlook", False)
+    assert waits == [1]
 
 
 def test_long_body_exact_text_and_paged_context(tmp_path, account):

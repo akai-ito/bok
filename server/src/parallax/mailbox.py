@@ -260,7 +260,13 @@ def watch_folder(home, db, provider, sent):
     while True:
         try:
             monitor(home, db, provider, sent)
-        except (ConnectionError, TimeoutError, IMAPClientAbortError, MissingMessage) as exc:
+        except (
+            ConnectionError,
+            TimeoutError,
+            ssl.SSLEOFError,
+            IMAPClientAbortError,
+            MissingMessage,
+        ) as exc:
             db.stopped(name, type(exc).__name__ + " · reconnecting")
             time.sleep(delay)
             delay = min(60, delay * 2)
