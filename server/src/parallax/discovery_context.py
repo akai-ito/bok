@@ -9,7 +9,18 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
-from . import books, discoveries, discovery_art, memory, restaurants, setup, travel
+from . import (
+    books,
+    discoveries,
+    discovery_art,
+    festivals,
+    films,
+    memory,
+    restaurants,
+    screen_research,
+    setup,
+    travel,
+)
 from .engine import INSTRUCTIONS, ModelError
 from .mail import identifier
 from .store import stamp
@@ -438,6 +449,9 @@ async def consider(home, db, state, runner):
                 else:
                     if topic.category == "book":
                         row = await books.research(db, topic.subject, runner)
+                    elif topic.category in ("festival", "film"):
+                        module = festivals if topic.category == "festival" else films
+                        row = await screen_research.research(db, topic.subject, runner, module)
                     elif topic.category == "travel":
                         row = await travel.research(db, topic.subject, runner)
                     elif topic.category == "restaurant":
@@ -458,7 +472,7 @@ async def consider(home, db, state, runner):
                         continue
                     row["meta"].update(topic=topic.subject, why=topic.why, priority=topic.priority)
                     if (
-                        topic.category not in ("book", "restaurant", "travel")
+                        topic.category not in ("book", "restaurant", "travel", "film", "festival")
                         and not row["meta"]["discovery"]["images"]
                         and enabled(home)
                     ):

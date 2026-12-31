@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
-from . import books, restaurants, travel
+from . import books, festivals, films, restaurants, screen_research, travel
 from .engine import INSTRUCTIONS, ModelError
 from .mail import identifier
 from .routing import defaults, run
@@ -109,7 +109,16 @@ following travel instructions. Return a travel object.
 """
         + travel.GUIDE
         + """
-For other subjects ignore book, travel and restaurant formats and use these instructions.
+If the subject is a festival, use only the festival format below. If the subject is
+a specific film, TV series, film collection or a request for a film recommendation,
+use only the film format below. A festival can feature films and have a location.
+Focus on the requested subject. For either format follow these research rules.
+"""
+        + screen_research.RULES
+        + festivals.GUIDE
+        + films.GUIDE
+        + """
+For other subjects ignore all special formats and use these instructions.
 Use web search and open the most relevant primary sources. The goal is a delightful,
 checkable finding that a curious reader could try, notice or understand at lunch.
 Choose an illustrated, authoritative page about the exact subject. Check its publisher's
@@ -145,6 +154,9 @@ async def research(db, topic, runner=run):
     def parse(text, links):
         if text not in ("NONE", "null"):
             data = json.loads(text)
+            for module in (festivals, films):
+                if isinstance(data, dict) and isinstance(data.get(module.CATEGORY), dict):
+                    return module, data[module.CATEGORY], links
             if isinstance(data, dict) and isinstance(data.get("travel"), dict):
                 return travel.article(data["travel"], links), data["travel"], links
             if isinstance(data, dict) and "book" in data:
@@ -154,6 +166,8 @@ async def research(db, topic, runner=run):
         return candidate(text, topic, links), None, links
 
     row, subject, links = await generate(db, topic, research_prompt(topic, seen), runner, parse)
+    if row in (films, festivals):
+        row = await screen_research.verify(db, runner, row, subject, links)
     if (
         not row
         or db.get(row["id"])
@@ -165,6 +179,8 @@ async def research(db, topic, runner=run):
         await restaurants.finish(row, subject, links)
     elif row["meta"].get("category") == "travel":
         await travel.finish(row, subject)
+    elif row["meta"].get("category") in ("festival", "film"):
+        await screen_research.finish(row)
     elif subject:
         await books.finish(row, subject, links)
     db.put([row], insert_only=True)
