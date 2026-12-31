@@ -83,9 +83,13 @@ Check `/v1/status` and the last successful sync separately.
 
 ## Checked releases
 
-Develop on the Mac and push to GitHub. On a push to `main`, [Checks](../.github/workflows/checks.yml)
-runs Python and Swift tests and builds both iOS targets. With the repository variable
-`BOK_DEPLOY=true`, a final job connects over Tailscale and sends only the SHA, run ID and
+Develop on the Mac and push to GitHub. [Checks](../.github/workflows/checks.yml) runs
+on pull requests and pushes to `main`. The service tests always run. The
+[iPhone check](engineering.md#github-checks) verifies either a successful Swift test
+and app build or that the iPhone inputs match a successful main run.
+
+Only a push to `main` with both checks green and `BOK_DEPLOY=true` can request a
+release. The final job connects over Tailscale and sends only the SHA, run ID and
 attempt. Phone installation remains a separate, signed build on the Mac.
 
 The [receiver](../deploy/release/release.py) runs on demand through a private systemd socket.

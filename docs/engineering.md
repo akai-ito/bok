@@ -9,10 +9,27 @@ Run these checks from the repository root.
   uv run --frozen ruff check src tests &&
   uv run --frozen ruff format --check src tests &&
   uv run --frozen pytest -q)
+python3 -m unittest discover -s .github/ci
 python3 -m unittest discover -s deploy/release
 python3 -m unittest discover -s deploy/monitoring
 swift test --package-path ios/Logic
 ```
+
+## GitHub checks
+
+The [workflow](../.github/workflows/checks.yml) starts the service tests and
+[change detection](../.github/ci/iphone.py) together. The comparison uses the whole
+candidate tree and the last successful push to `main`. A failed iPhone change still
+needs a build even if the next commit only fixes Python.
+
+- Changes confined to server code, tests, Python dependencies, deployment files and
+  documentation can skip the Mac jobs. Changes to `server/visual-lab` count as iPhone
+  changes because it generates Swift components and sample data.
+- New paths, CI changes and missing comparison data trigger both Mac jobs. One tests
+  Swift logic while the other builds the app and Design Lab for arm64 simulators.
+- The final `iphone` job accepts both successes or an explicit decision to skip both.
+  Check the summary of `changes` for the comparison commit. The Linux receiver still
+  requires successful `service` and `iphone` results for the exact push.
 
 ## iPhone
 
