@@ -7,10 +7,10 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
-from . import discovery_art as art
-from . import travel_assets as assets
-from .engine import INSTRUCTIONS
-from .store import stamp
+from parallax import discovery_art as art
+from parallax import travel_assets as assets
+from parallax.models import codex
+from parallax.store import stamp
 
 GUIDE = """
 The required inputs are a public destination and web research capability. Optional
@@ -79,7 +79,7 @@ in web research. Review the evidence before returning JSON. Use compact prose.
 
 
 def prompt(topic, pages):
-    return INSTRUCTIONS + GUIDE + json.dumps({"destination": topic, "publicPages": pages})
+    return codex.INSTRUCTIONS + GUIDE + json.dumps({"destination": topic, "publicPages": pages})
 
 
 def pages(previous):
@@ -104,7 +104,7 @@ def labels(values, limit=100):
 
 
 def article(data, links):
-    from .discovery_context import checked_link, topic_key
+    from parallax.discovery_context import checked_link, topic_key
 
     observed = {checked_link(link.get("url")) for link in links if isinstance(link, dict)}
 
@@ -328,8 +328,8 @@ async def finish(row, data, previous=None):
     return row
 
 
-async def research(db, topic, runner, *, previous=None):
-    from .discoveries import generate
+async def research(db, topic, *, previous=None, focus: str = ""):
+    from parallax.discoveries import generate
 
     def parse(raw, links):
         if raw in ("NONE", "null"):
@@ -340,14 +340,14 @@ async def research(db, topic, runner, *, previous=None):
         return article(data, links), data
 
     result = await generate(
-        db, topic, prompt(topic, pages(previous) if previous else []), runner, parse
+        db, topic, prompt(topic, pages(previous) if previous else []), parse, focus=focus
     )
     return await finish(*result, previous=previous) if result else None
 
 
-async def refresh(db, previous, runner):
-    from . import discoveries
-    from .discovery_context import topic_category
+async def refresh(db, previous, *, focus: str = ""):
+    from parallax import discoveries
+    from parallax.discovery_context import topic_category
 
     meta = previous["meta"]
     if (
@@ -358,5 +358,5 @@ async def refresh(db, previous, runner):
         or (meta.get("category") or topic_category(previous)) != "travel"
     ):
         return False
-    row = await research(db, meta["topic"], runner, previous=previous)
+    row = await research(db, meta["topic"], previous=previous, focus=focus)
     return bool(row and discoveries.backfill(db, previous, row, "travel"))

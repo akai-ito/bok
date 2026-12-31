@@ -22,7 +22,7 @@ def data(kind, title="Paper club"):
 
 
 @pytest.mark.parametrize("kind", guides.GUIDES)
-async def test_requested_guide_uses_its_own_prompt(tmp_path, monkeypatch, kind):
+async def test_requested_guide_uses_its_own_prompt(tmp_path, monkeypatch, kind, fake_model):
     async def inspect(*args):
         return None
 
@@ -38,8 +38,9 @@ async def test_requested_guide_uses_its_own_prompt(tmp_path, monkeypatch, kind):
             "text": json.dumps({"research": kind} if len(prompts) == 1 else {kind: data(kind)}),
         }
 
+    fake_model(fake)
     db = Store(tmp_path)
-    row = await discoveries.research(db, "A paper club", fake)
+    row = await discoveries.research(db, "A paper club")
     assert row["meta"]["category"] == kind and guides.GUIDES[kind] in prompts[1]
     assert all(t not in prompts[1] for k, t in guides.GUIDES.items() if k != kind)
     assert row["meta"]["discovery"][kind]["sections"][guides.SECTIONS[kind][1]] == [POINT]
@@ -79,7 +80,7 @@ def test_connections_private_and_bidirectional(tmp_path):
     )
 
 
-def test_research_focus_is_ephemeral(tmp_path, monkeypatch):
+def test_research_focus_is_ephemeral(tmp_path, monkeypatch, fake_model):
     prompts = []
 
     async def inspect(*args):
@@ -93,8 +94,9 @@ def test_research_focus_is_ephemeral(tmp_path, monkeypatch):
         raw = dict(data("activity"), place=dict(POINT, url=PAGE + "/unknown"))
         yield {"type": "delta", "text": json.dumps({"activity": raw} if len(prompts) == 1 else [])}
 
+    fake_model(fake)
     token = "x" * 40
-    app = make_app(tmp_path, token, runner=fake)
+    app = make_app(tmp_path, token)
     db = app.state.store
     row = guides.FORMATS["activity"].article(data("activity"), OBSERVED)
     row["meta"].update(why="Private reason", topic="Private query", loved=True, reading="read")
@@ -114,7 +116,9 @@ def test_research_focus_is_ephemeral(tmp_path, monkeypatch):
     )
 
 
-async def test_editorial_art_is_labelled_and_only_from_observed_public_pages(monkeypatch, tmp_path):
+async def test_editorial_art_is_labelled_and_only_from_observed_public_pages(
+    monkeypatch, tmp_path, fake_model
+):
     db = Store(tmp_path)
     row = guides.FORMATS["essay"].article(data("essay"), OBSERVED)
     row["meta"].update(why="Private reason", topic="Private query")
@@ -138,17 +142,19 @@ async def test_editorial_art_is_labelled_and_only_from_observed_public_pages(mon
             ),
         }
 
+    fake_model(fake)
+
     async def inspect(target, page, direct, *, editorial):
         assert editorial
         visited.append((target["title"], page))
         return {"url": PAGE + "/image.jpg", "source": page}
 
     monkeypatch.setattr(discovery_media, "inspect", inspect)
-    picture = await discovery_media.illustration(db, row, fake)
+    picture = await discovery_media.illustration(db, row)
     assert picture["illustration"] and picture["credit"] == "Artist"
     assert visited == [("Paper mill", PAGE)]
     row["meta"]["category"] = "book"
-    assert await discovery_media.illustration(db, row, fake) is None
+    assert await discovery_media.illustration(db, row) is None
 
 
 async def test_illustration_can_match_a_catalogue_photo_instead_of_the_page_title(monkeypatch):

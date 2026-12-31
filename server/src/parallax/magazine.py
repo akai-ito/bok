@@ -5,9 +5,7 @@ import json
 import logging
 from datetime import date
 
-import httpx
-
-from . import routing
+from parallax.models import Task, routing, studio
 
 
 def _art_count(details, category):
@@ -155,36 +153,19 @@ async def assess(home, db, batch):
     }
     questions = {
         key: {
-            "type": "choice",
-            "criteria": {
-                "timely": f"{key} directly fits a current plan, project, request or specific interest.",
-                "general": f"{key} is incidental, old, or has no specific personal connection today.",
-            },
+            "timely": f"{key} directly fits a current plan, project, request or specific interest.",
+            "general": f"{key} is incidental, old, or has no specific personal connection today.",
         }
         for key in state["stories"]
     }
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.post(
-            routing.STUDIO + "/v1/systemone",
-            json={
-                "model": routing.DECIDER,
-                "state": state,
-                "questions": questions,
-            },
-        )
-        response.raise_for_status()
-        result = response.json()
-    usage = result["usage"]
-    routing.record(
-        routing.DECIDER, {"input": usage["input_tokens"], "output": usage["output_tokens"]}
-    )
-    boosts = {}
-    for i, row in enumerate(batch):
-        probability = float(result["answers"][f"s{i}"]["probabilities"]["timely"])
-        if not 0 <= probability <= 1:
-            raise ValueError("Invalid editorial probability")
-        boosts[row["id"]] = round(9 * probability)
-    return boosts
+    async with routing.decision(task=Task.EDITORIAL, state=state, questions=questions) as answers:
+        boosts = {}
+        for i, row in enumerate(batch):
+            probability = float(answers[f"s{i}"]["probabilities"]["timely"])
+            if not 0 <= probability <= 1:
+                raise ValueError("Invalid editorial probability")
+            boosts[row["id"]] = round(9 * probability)
+        return boosts
 
 
 async def curate(home, db):
@@ -223,7 +204,7 @@ async def worker(home, db):
     while True:
         await asyncio.sleep(30)
         try:
-            if routing.STUDIO and enabled(home):
+            if studio.STUDIO and enabled(home):
                 await curate(home, db)
         except Exception as error:  # noqa: BLE001 - optional scoring is isolated from research
             logging.getLogger(__name__).warning(

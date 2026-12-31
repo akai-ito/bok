@@ -191,14 +191,34 @@ work. The token authorizes only GET /metrics. The collector never receives the o
 Grafana opens on the Linux host's private HTTPS name at port 8443. Both devices must sign in
 to Tailscale with the same owner account. The overview links to Intelligence, Background and Linux.
 
-Prometheus scrapes every 15 seconds and retains up to 15 days with a 1 GB size target. Per-process
-histograms start again after a restart. SQLite totals span API and worker processes. Hourly timing
-panels need new completed requests after collection starts. Empty panels mean no samples.
-Task health checks every 30 seconds detect exits or missing supervisor reports. They cannot prove
-that an individual task is making progress.
+Prometheus scrapes every 15 seconds. It retains up to 365 days with a 15 GiB size
+limit. The first limit reached removes older blocks. Check actual usage after adding
+model series and leave space for compaction. A missed scrape can lose the last
+increments before a restart. These measurements are for operations and estimates.
 
-Monitor changes are operator-installed. Copy only tracked files again, rerun the setup commands
-through Compose, and restart Prometheus for changes to its scrape config. To stop monitoring,
+- The API exports its model counters and service health at the authenticated endpoint.
+  The attention unit sets `BOK_WORKER_METRICS_PORT=18748` for its own loopback model
+  exporter. Leave that port off Tailscale Serve. The worker target is down when the
+  attention service is disabled.
+- Model metrics cover requests served by the API and the background worker.
+  Standalone `audit` and `research` commands do not export metrics.
+- Intelligence shows final request results separately from attempts. Rejected
+  candidates still contribute to token and cost estimates. Cached input already
+  contributes to total input. Cost is absent without a valid price and usage data.
+  A model name outside the bounded provider catalogue appears as `other`.
+- Raw counters restart with each long-running process. Hourly panels compute
+  increases per target before summing. A first sample is a baseline, so sparse calls
+  may only show up on raw counters. SQLite usage rows from older releases are not
+  imported. Task health checks every 30 seconds detect exits or missing supervisor
+  reports. They cannot prove that an individual task is making progress.
+
+Monitor changes are operator-installed. After deploying the matching Bok release,
+copy the tracked monitoring files again and repeat the setup through Compose.
+Recreate Prometheus when changing scrape targets or retention
+(`docker compose up -d --force-recreate prometheus`).
+Verify the `bok`, `bok-worker` and `linux` targets on Linux and check both the
+Intelligence and Background dashboards. For rollback redeploy the previous files
+and repeat the same steps, preserving data and credentials. To stop monitoring,
 remove only the 8443 route with `tailscale serve --https=8443 off` and run `docker compose down`
 inside the monitoring directory. Data and credentials remain on disk. Leave the phone route alone.
 

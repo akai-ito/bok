@@ -9,7 +9,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import engine, jsx
+from parallax import models
+from parallax.models import Model, ModelError, Task, codex
+
+from . import jsx
 
 PLAIN = """Respond in concise Markdown without interactive blocks.
 For a draft, rewrite or short answer, give only the requested text.
@@ -150,7 +153,7 @@ class Stream:
     async def publish(self, final):
         body = self.body or ""
         if len(body) > LIMIT:
-            raise engine.ModelError("The interactive answer is too large.")
+            raise ModelError("The interactive answer is too large.")
         if not final:
             if time.monotonic() - self.last_at < 0.18 or len(body) == self.last_size:
                 return
@@ -172,9 +175,7 @@ class Stream:
             code, script = await jsx.compile_answer(body, preview=not final)
         except (OSError, ValueError, TimeoutError):
             if final:
-                raise engine.ModelError(
-                    "Bok couldn’t finish drawing this answer. Try again."
-                ) from None
+                raise ModelError("Bok couldn’t finish drawing this answer. Try again.") from None
             return
         if not final and self.previous_script == script:
             return
@@ -316,7 +317,14 @@ async def voice_program(model, request, owner, prior, update):
     stream.body = ""
     if prior and update:
         stream.id = prior["id"]
-    async with aclosing(engine.codex(prompt, model)) as source:
+    async with aclosing(
+        models.stream(
+            task=Task.INTERACTIVE_ANSWER,
+            prompt=prompt,
+            model=Model.codex(model),
+            system_prompt=codex.INSTRUCTIONS,
+        )
+    ) as source:
         async for part in source:
             if part["type"] == "revision":
                 stream.body = ""

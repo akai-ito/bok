@@ -185,7 +185,7 @@ def test_quote_does_not_transfer_an_interest_to_another_speaker(tmp_path, servic
     assert last["speaker"] == "me" and last["in_reply_to"]["speaker"] == "Morgan"
 
 
-def test_attachment_separates_quotes_and_rejects_another_chats_reply_id(tmp_path):
+def test_attachment_separates_quotes_and_rejects_another_chats_reply_id(tmp_path, fake_model):
     setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
     docs = []
 
@@ -193,7 +193,8 @@ def test_attachment_separates_quotes_and_rejects_another_chats_reply_id(tmp_path
         docs.extend(json.loads(prompt.splitlines()[-1])["sources"])
         yield {"type": "delta", "text": "Test."}
 
-    app = api.make_app(tmp_path, "x" * 40, runner=respond)
+    fake_model(respond)
+    app = api.make_app(tmp_path, "x" * 40)
     other = message("another@g.us", "external", "Other")
     other["body"] = "Unrelated information"
     other["meta"]["speaker"] = "Jordan"

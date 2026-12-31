@@ -3,7 +3,7 @@ import json
 import pytest
 
 from parallax.discoveries import candidate, research, respond, shelf
-from parallax.engine import ModelError
+from parallax.models import Reason, RejectedResponse
 from parallax.store import Store
 
 
@@ -45,25 +45,38 @@ def test_save_keeps_source(tmp_path):
     assert shelf(db)["items"][0]["meta"]["state"] == "saved"
 
 
-async def test_research_requires_tool_and_deduplicates(tmp_path):
+async def test_research_requires_tool_and_deduplicates(tmp_path, fake_model):
     db = Store(tmp_path)
+    db.model_preferences("discovery", "research-model")
 
     async def fake(mode, topic, prompt, **options):
         assert (
             mode == "codex"
+            and options["model"] == "research-model"
             and options["search"]
             and "Stop immediately" not in prompt
             and "Use web search" in prompt
         )
         if topic != "no tool":
-            yield {"type": "tool", "label": "Web search", "state": "finished"}
-        yield {"type": "delta", "text": finding(7)}
+            yield {
+                "type": "tool",
+                "label": "Web search",
+                "state": "finished",
+                "failed": topic == "failed search",
+            }
+        yield {"type": "delta", "text": "{" if topic == "broken JSON" else finding(7)}
 
-    with pytest.raises(ModelError):
-        await research(db, "no tool", fake)
+    fake_model(fake)
+    for topic in ("no tool", "failed search"):
+        with pytest.raises(RejectedResponse, match="did not complete a web search") as error:
+            await research(db, topic)
+        assert error.value.reason == Reason.INVALID_OUTPUT
+    with pytest.raises(RejectedResponse, match="could not be verified") as error:
+        await research(db, "broken JSON")
+    assert error.value.reason == Reason.INVALID_JSON
     assert not shelf(db)["items"]
-    assert await research(db, "paper", fake)
-    assert not await research(db, "repeat", fake)
+    assert await research(db, "paper")
+    assert not await research(db, "repeat")
 
 
 def test_reject_local_or_script():
@@ -73,7 +86,7 @@ def test_reject_local_or_script():
 
 
 def test_progress_is_separate_from_final():
-    from parallax.engine import VisibleMessages
+    from parallax.models.codex import VisibleMessages
 
     o = VisibleMessages()
     update = {"item": {"type": "agentMessage", "phase": "commentary", "id": "t1"}}

@@ -464,66 +464,6 @@ class Store:
                 (source, "Stopped · " + reason),
             )
 
-    def meter(self, engine, outcome, duration, first, usage):
-        day = stamp()[:10]
-        with self.db() as db:
-            db.execute(
-                """INSERT INTO usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(day,engine,outcome) DO UPDATE SET
-                    calls=calls+1,seconds=seconds+excluded.seconds,first=first+excluded.first,
-                    emitted=emitted+excluded.emitted,inputs=inputs+excluded.inputs,outputs=outputs+excluded.outputs,
-                    cached=cached+excluded.cached,estimated=estimated+excluded.estimated,priced=priced+excluded.priced""",
-                (
-                    day,
-                    engine,
-                    outcome,
-                    1,
-                    duration,
-                    first or 0,
-                    int(first is not None),
-                    usage.get("input", 0),
-                    usage.get("output", 0),
-                    usage.get("cached", 0),
-                    usage.get("cost") or 0,
-                    int(usage.get("cost") is not None),
-                ),
-            )
-
-            if first is not None:
-                db.execute(
-                    """INSERT INTO response_times VALUES(?,?,?,1,?,?)
-                    ON CONFLICT(day,engine,outcome) DO UPDATE SET
-                        calls=calls+1,first=first+excluded.first,seconds=seconds+excluded.seconds""",
-                    (day, engine, outcome, first, duration),
-                )
-
-        monitoring.model_call(engine, outcome, duration, first)
-
-    def totals(self, days=7):
-        with self.db() as db:
-            return [
-                dict(row)
-                for row in db.execute(
-                    """
-                WITH paired AS (
-                    SELECT engine AS name, sum(calls) AS timed_calls,
-                           round(sum(first)/sum(calls),3) AS start_time,
-                           round(sum(seconds)/sum(calls),3) AS finish_time
-                    FROM response_times WHERE day >= date('now',?1) GROUP BY engine
-                )
-                SELECT engine,sum(calls) AS calls,sum(CASE WHEN outcome='error' THEN calls ELSE 0 END) AS errors,
-                sum(CASE WHEN outcome='cancelled' THEN calls ELSE 0 END) AS cancelled,
-                round(sum(seconds)/sum(calls),3) AS all_seconds,
-                coalesce(timed_calls,0) AS timed_calls, start_time AS first,
-                coalesce(finish_time,round(sum(seconds)/sum(calls),3)) AS seconds,
-                sum(inputs) AS inputs,sum(outputs) AS outputs,sum(cached) AS cached,
-                CASE WHEN sum(priced)=sum(calls) THEN sum(estimated) ELSE NULL END AS cost
-                FROM usage LEFT JOIN paired ON engine=name
-                WHERE day >= date('now',?1) GROUP BY engine ORDER BY engine""",
-                    (f"-{days - 1} days",),
-                )
-            ]
-
     def statuses(self):
         with self.db() as db:
             return [

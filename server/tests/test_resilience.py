@@ -3,6 +3,7 @@
 import asyncio
 import json
 import threading
+from collections import Counter
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -12,7 +13,17 @@ from neonize.proto import Neonize_pb2 as wa
 
 from parallax import sources
 from parallax.api import make_app
+from parallax.models import Task, metrics
 from parallax.store import Store
+
+
+def chat_outcomes():
+    counts = Counter()
+    for family in metrics.registry.collect():
+        for sample in family.samples:
+            if sample.name == "bok_model_requests_total" and sample.labels["task"] == Task.CHAT:
+                counts[sample.labels["outcome"]] += sample.value
+    return counts
 
 
 def letter(key):
@@ -28,23 +39,24 @@ def letter(key):
 
 
 @pytest.fixture()
-async def phone(tmp_path):
+async def phone(tmp_path, fake_model):
     prompts = []
     paused = asyncio.Event()
 
-    async def runner(mode, task, prompt, **options):
+    async def runner(mode, query, prompt, **options):
         prompts.append(prompt)
-        if task.endswith("Wait"):
+        if query.endswith("Wait"):
             yield {"type": "delta", "text": "Partial"}
             paused.set()
             await asyncio.Event().wait()
-        if task.endswith("Fail"):
+        if query.endswith("Fail"):
             yield {"type": "delta", "text": "Partial"}
             raise RuntimeError("internal diagnostic")
         yield {"type": "delta", "text": "Ready"}
 
     key = "example" * 6
-    app = make_app(tmp_path, key, runner=runner)
+    fake_model(runner)
+    app = make_app(tmp_path, key)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
@@ -55,6 +67,7 @@ async def phone(tmp_path):
 
 async def test_cancel_releases_thread_without_polluting_next_prompt(phone):
     client, db, prompts, paused = phone
+    before = chat_outcomes()
     thread, turn = str(uuid4()), str(uuid4())
     request = {"thread": thread, "turn": turn, "question": "Wait"}
     followup = {"thread": thread, "question": "Continue"}
@@ -71,7 +84,7 @@ async def test_cancel_releases_thread_without_polluting_next_prompt(phone):
     assert db.existing(turn)["result"]["status"] == "pending"
     assert (await client.delete(f"/v1/turns/{turn}/generation")).status_code == 204
     assert db.existing(turn)["result"]["status"] == "interrupted"
-    assert db.totals()[0]["cancelled"] == 1
+    assert chat_outcomes() - before == {"cancelled": 1}
     response = await client.post("/v1/chat", json=followup)
     assert response.status_code == 200
     assert json.loads(response.text.splitlines()[-1])["type"] == "done"
@@ -125,7 +138,7 @@ async def test_retry_finishes_while_first_request_loads_an_attachment(phone, mon
     assert len(prompts) == 1
 
 
-async def test_stop_keeps_only_revised_text_and_acknowledged_followups(tmp_path):
+async def test_stop_keeps_only_revised_text_and_acknowledged_followups(tmp_path, fake_model):
     ready, resume, revised = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def run(*args, steering, **options):
@@ -139,7 +152,8 @@ async def test_stop_keeps_only_revised_text_and_acknowledged_followups(tmp_path)
         await asyncio.Event().wait()
 
     key = "test" * 10
-    app = make_app(tmp_path, key, runner=run)
+    fake_model(run)
+    app = make_app(tmp_path, key)
     thread, turn = str(uuid4()), str(uuid4())
     path = f"/v1/turns/{turn}"
     follow = {"id": str(uuid4()), "text": "Only the morning"}
@@ -166,12 +180,12 @@ async def test_stop_keeps_only_revised_text_and_acknowledged_followups(tmp_path)
         assert (await client.delete(f"/v1/threads/{thread}")).status_code == 200
 
 
-async def test_disconnect_then_resume_same_generation(tmp_path):
+async def test_disconnect_then_resume_same_generation(tmp_path, fake_model):
     progress, release = asyncio.Event(), asyncio.Event()
     calls = []
 
-    async def run(mode, task, prompt, **options):
-        calls.append(task)
+    async def run(mode, query, prompt, **options):
+        calls.append(query)
         yield {"type": "tool", "label": "Web search", "ref": "s", "state": "finished"}
         yield {"type": "delta", "text": "First "}
         progress.set()
@@ -179,7 +193,8 @@ async def test_disconnect_then_resume_same_generation(tmp_path):
         yield {"type": "delta", "text": "second [source](https://example.org)"}
 
     key = "test" * 10
-    app = make_app(tmp_path, key, runner=run)
+    fake_model(run)
+    app = make_app(tmp_path, key)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
@@ -210,12 +225,13 @@ async def test_disconnect_then_resume_same_generation(tmp_path):
 
 
 @pytest.mark.parametrize("temporary", [True, False])
-async def test_finishes_with_no_connected_client(tmp_path, temporary):
+async def test_finishes_with_no_connected_client(tmp_path, temporary, fake_model):
+    before = chat_outcomes()
     started = asyncio.Event()
     release = asyncio.Event()
     finished = asyncio.Event()
 
-    async def run(mode, task, prompt, **options):
+    async def run(mode, query, prompt, **options):
         yield {"type": "delta", "text": "In progress."}
         started.set()
         await release.wait()
@@ -223,7 +239,8 @@ async def test_finishes_with_no_connected_client(tmp_path, temporary):
         finished.set()
 
     key = "test" * 10
-    app = make_app(tmp_path, key, runner=run)
+    fake_model(run)
+    app = make_app(tmp_path, key)
     turn = str(uuid4())
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -245,8 +262,7 @@ async def test_finishes_with_no_connected_client(tmp_path, temporary):
     else:
         row = db.existing(turn)
         assert row["result"]["status"] == "complete" and row["answer"] == "In progress. Finished."
-    usage = db.totals()[0]
-    assert usage["calls"] == 1 and usage["errors"] == usage["cancelled"] == 0
+    assert chat_outcomes() - before == {"success": 1}
 
 
 async def test_temporary_turn_has_no_reconnect_record(phone):

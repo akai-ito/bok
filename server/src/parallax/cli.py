@@ -139,11 +139,14 @@ def _exclusive(home: Path, command: str) -> Iterator[None]:
 @app.command()
 def attend() -> None:
     """Run background reviews and scheduled assistant tasks."""
+    from parallax.models import metrics
+
     from .attention import work
     from .store import Store
 
     home = _home()
     with _exclusive(home, "attend"):
+        metrics.start_worker()
         asyncio.run(work(home, Store(home)))
 
 

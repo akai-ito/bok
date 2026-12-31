@@ -4,8 +4,8 @@ import pytest
 
 from parallax import discoveries, festivals, films, screen_research, setup_auth
 from parallax.discovery_context import consider
-from parallax.engine import ModelError
 from parallax.mail import identifier
+from parallax.models import ModelError
 from parallax.store import Store, stamp
 
 PAGE = "https://public.example.org/"
@@ -65,7 +65,7 @@ def test_film_drops_unobserved_trailer_partial_order_and_invitation():
 
 
 @pytest.mark.parametrize(("module", "data"), [(festivals, FEST), (films, MOVIE)])
-async def test_both_paths_and_saved_backfill(tmp_path, monkeypatch, module, data):
+async def test_both_paths_and_saved_backfill(tmp_path, monkeypatch, module, data, fake_model):
     db = Store(tmp_path)
     setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
     c = module.CATEGORY
@@ -91,6 +91,8 @@ async def test_both_paths_and_saved_backfill(tmp_path, monkeypatch, module, data
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({c: data})}
 
+    fake_model(runner)
+
     async def missing(*args, **kwargs):
         return None
 
@@ -105,28 +107,29 @@ async def test_both_paths_and_saved_backfill(tmp_path, monkeypatch, module, data
         "source": "Example",
     }
     db.put([msg])
-    await consider(tmp_path, db, {"new": [dict(msg, text=msg["body"])]}, runner)
-    manual = await discoveries.research(Store(tmp_path / "request"), data["name"], runner)
+    await consider(tmp_path, db, {"new": [dict(msg, text=msg["body"])]})
+    manual = await discoveries.research(Store(tmp_path / "request"), data["name"])
     key = manual["id"]
     auto = db.get(key)
     assert c in auto["meta"]["discovery"] and c in manual["meta"]["discovery"]
     discoveries.respond(db, key, "saved")
     discoveries.respond(db, key, "later")
     before = db.get(key)
-    new = await screen_research.research(db, data["name"], runner, module, before)
+    new = await screen_research.research(db, data["name"], module, previous=before)
     assert discoveries.backfill(db, before, new, c)
     after = db.get(key)
     assert after["meta"]["reading"] == "later" and after["meta"]["discovery"]["origins"] == ["one"]
     assert db.get(identifier("saved", key))["meta"]["discovery"] == after["meta"]["discovery"]
 
 
-async def test_recheck_requires_both_confirmation_and_recorded_activity(tmp_path):
+async def test_recheck_requires_both_confirmation_and_recorded_activity(tmp_path, fake_model):
     async def runner(*args, **kwargs):
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": []}
         yield {"type": "delta", "text": json.dumps([PAGE])}
 
+    fake_model(runner)
     with pytest.raises(ModelError):
-        await screen_research.verify(Store(tmp_path), runner, films, MOVIE, [])
+        await screen_research.verify(Store(tmp_path), films, MOVIE, [])
 
 
 async def test_art_must_belong_to_the_exact_work(monkeypatch):

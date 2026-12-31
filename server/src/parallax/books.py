@@ -8,10 +8,10 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints
 
-from . import discovery_art as art
-from .discovery_art import fetch
-from .engine import INSTRUCTIONS
-from .store import stamp
+from parallax import discovery_art as art
+from parallax.discovery_art import fetch
+from parallax.models import codex
+from parallax.store import stamp
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=460)]
 
@@ -76,7 +76,7 @@ activity. Omit unsupported optional fields, including artwork URLs you cannot se
 
 def prompt(topic, edition=None):
     return (
-        INSTRUCTIONS
+        codex.INSTRUCTIONS
         + GUIDE
         + json.dumps({"subject": topic, "edition": edition}, ensure_ascii=False)
     )
@@ -127,7 +127,7 @@ def isbn_in(value):
 
 def article(data, links, *, previous=None):
     """Keep the source trail separate from the model's claims and from private origins."""
-    from .discovery_context import Reference, checked_link, topic_key
+    from parallax.discovery_context import Reference, checked_link, topic_key
 
     book = Book.model_validate(data)
     edition = book.edition
@@ -318,8 +318,8 @@ async def finish(row, data, links, previous=None):
     return row
 
 
-async def research(db, topic, runner, *, previous=None):
-    from .discoveries import generate
+async def research(db, topic, *, previous=None, focus: str = ""):
+    from parallax.discoveries import generate
 
     def parse(text, links):
         if text in ("NONE", "null"):
@@ -331,11 +331,11 @@ async def research(db, topic, runner, *, previous=None):
         return article(data, links, previous=previous), data, links
 
     edition = previous["meta"]["link"] if previous else None
-    result = await generate(db, topic, prompt(topic, edition), runner, parse)
+    result = await generate(db, topic, prompt(topic, edition), parse, focus=focus)
     return await finish(*result, previous=previous) if result else None
 
 
-async def refresh(db, previous, runner):
+async def refresh(db, previous, *, focus: str = ""):
     """Run the same public research again, retaining the exact edition and shelf identity."""
     meta = previous["meta"]
     if (
@@ -346,11 +346,11 @@ async def refresh(db, previous, runner):
         or not meta.get("discovery", {}).get("book")
     ):
         return False
-    row = await research(db, previous["title"], runner, previous=previous)
+    row = await research(db, previous["title"], previous=previous, focus=focus)
     return bool(row and backfill(db, previous, row))
 
 
 def backfill(db, previous, article):
-    from . import discoveries
+    from parallax import discoveries
 
     return discoveries.backfill(db, previous, article, "book")

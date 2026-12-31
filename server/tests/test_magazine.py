@@ -1,7 +1,12 @@
 from copy import deepcopy
 from datetime import date
 
-from parallax.magazine import opening
+import httpx
+import pytest
+
+from parallax.magazine import assess, opening
+from parallax.models import RejectedResponse, studio
+from parallax.store import Store
 
 TODAY = date(2026, 1, 1)
 
@@ -84,3 +89,30 @@ def test_studio_boosts_are_bounded_and_never_carry_over(tmp_path):
     assert interest(tmp_path, rows, TODAY) == {}
     cache.write_text("incomplete")
     assert interest(tmp_path, rows, TODAY) == {}
+
+
+async def test_editorial_decider_preserves_keyed_probabilities(tmp_path, monkeypatch):
+    db = Store(tmp_path)
+    batch = [
+        {"id": "one", "title": "A map", "meta": {}},
+        {"id": "two", "title": "A book", "meta": {}},
+    ]
+    scores = {"s1": {"probabilities": {"timely": 0.9}}, "s0": {"probabilities": {"timely": 0.1}}}
+
+    async def post(client, url, *, json):
+        assert url == "http://studio.invalid/v1/systemone"
+        assert set(json["questions"]) == {"s0", "s1"}
+        assert json["questions"]["s0"]["type"] == "choice"
+        assert set(json["questions"]["s1"]["criteria"]) == {"general", "timely"}
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"answers": scores, "usage": {"input_tokens": 1, "output_tokens": 1}},
+        )
+
+    monkeypatch.setattr(studio, "STUDIO", "http://studio.invalid")
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    assert await assess(tmp_path, db, batch) == {"one": 1, "two": 8}
+    scores["s0"]["probabilities"]["timely"] = 1.01
+    with pytest.raises(RejectedResponse):
+        await assess(tmp_path, db, batch)

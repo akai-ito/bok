@@ -42,7 +42,7 @@ def article():
     }
 
 
-def test_find_cover_and_love_are_independent_of_save_and_read(tmp_path, monkeypatch):
+def test_find_cover_and_love_are_independent_of_save_and_read(tmp_path, monkeypatch, fake_model):
     calls = []
 
     async def fake(mode, topic, prompt, **options):
@@ -53,6 +53,8 @@ def test_find_cover_and_love_are_independent_of_save_and_read(tmp_path, monkeypa
             "type": "delta",
             "text": json.dumps({"pages": [{"source": SHOP}, {"source": PAGE + "/unobserved"}]}),
         }
+
+    fake_model(fake)
 
     async def fetch(url, *, image):
         calls.append(url)
@@ -66,7 +68,7 @@ def test_find_cover_and_love_are_independent_of_save_and_read(tmp_path, monkeypa
 
     monkeypatch.setattr(media.art, "fetch", fetch)
     token = "a" * 40
-    app = make_app(tmp_path, token, runner=fake)
+    app = make_app(tmp_path, token)
     db = app.state.store
     db.put([article()])
     with TestClient(app, headers={"Authorization": "Bearer " + token}) as client:
@@ -145,7 +147,7 @@ async def test_mixed_programme_and_club_photos(monkeypatch):
     assert not await media.inspect(row, PAGE, None)
 
 
-async def test_essay_refresh_preserves_context_and_date(tmp_path, monkeypatch):
+async def test_essay_refresh_preserves_context_and_date(tmp_path, monkeypatch, fake_model):
     async def no_media(*args):
         return None
 
@@ -175,7 +177,8 @@ async def test_essay_refresh_preserves_context_and_date(tmp_path, monkeypatch):
             ),
         }
 
-    assert await media.refresh(db, row, fake)
+    fake_model(fake)
+    assert await media.refresh(db, row)
     current = db.get("a")
     assert current["body"].startswith("An updated")
     assert current["date"] == row["date"]

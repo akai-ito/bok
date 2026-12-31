@@ -34,7 +34,7 @@ def test_reject_misleading_clips(suffix):
     )
 
 
-async def test_public_research_and_provider_match(tmp_path, monkeypatch):
+async def test_public_research_and_provider_match(tmp_path, monkeypatch, fake_model):
     async def runner(mode, topic, prompt, **kwargs):
         assert "Private context" not in prompt
         assert topic == MOVIE["name"] and mode == "codex"
@@ -55,6 +55,8 @@ async def test_public_research_and_provider_match(tmp_path, monkeypatch):
             ),
         }
 
+    fake_model(runner)
+
     async def metadata(_, url):
         assert url == CLIP
         return RECORD
@@ -63,7 +65,7 @@ async def test_public_research_and_provider_match(tmp_path, monkeypatch):
     row = films.article(MOVIE | {"gaps": ["Trailer unconfirmed", "UK rating missing"]}, LINKS)
     row["meta"]["why"] = "Private context"
     row["meta"]["discovery"]["images"] = [{"url": SITE + "still.jpg"}]
-    data = await screen_research.complete(Store(tmp_path), runner, row)
+    data = await screen_research.complete(Store(tmp_path), row)
     film = data["meta"]["discovery"]["film"]
     assert film["trailer"] == CLIP and film["gaps"] == ["UK rating missing"]
 

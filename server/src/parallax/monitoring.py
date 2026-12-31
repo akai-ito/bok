@@ -9,10 +9,8 @@ from contextvars import ContextVar
 from datetime import datetime
 
 from prometheus_client import CollectorRegistry, Gauge, Histogram, generate_latest
-from prometheus_client.core import CounterMetricFamily
 
 request_id = ContextVar("request_id", default=None)
-ENGINES = {"studio", "codex", "decider", "web", "research"}
 SOURCES = {
     "Calendar": "calendar",
     "Telegram": "telegram",
@@ -55,16 +53,6 @@ def stage(name, start):
     return end
 
 
-def model_call(engine, outcome, duration, first):
-    event(
-        "model_call",
-        engine=engine if engine in ENGINES else "other",
-        outcome=outcome if outcome in {"success", "error", "cancelled"} else "other",
-        milliseconds=round(duration * 1000),
-        first_ms=None if first is None else round(first * 1000),
-    )
-
-
 def heartbeat(db, tasks):
     rows = []
     for name, task in tasks.items():
@@ -92,51 +80,8 @@ def finished(name, task):
         event("worker_exit", worker=name, error=type(exc).__name__ if exc else None)
 
 
-class Usage:
-    """Read additive SQLite totals shared by the API and the separate workers."""
-
-    def __init__(self, db):
-        self.db = db
-
-    def collect(self):
-        with self.db.db() as c:
-            rows = c.execute("""SELECT engine,outcome,sum(calls),sum(seconds),sum(inputs),
-                       sum(outputs),sum(cached) FROM usage GROUP BY engine,outcome""").fetchall()
-            pairs = c.execute("""SELECT engine,sum(calls),sum(first),sum(seconds) FROM response_times
-                               WHERE outcome='success' GROUP BY engine""").fetchall()
-        calls = CounterMetricFamily(
-            "bok_calls", "Recorded calls across processes", labels=["engine", "outcome"]
-        )
-        seconds = CounterMetricFamily(
-            "bok_duration_seconds", "Total recorded call time", labels=["engine", "outcome"]
-        )
-        tokens = CounterMetricFamily(
-            "bok_tokens", "Reported usage across processes", labels=["engine", "outcome", "kind"]
-        )
-        for engine, outcome, count, duration, inputs, outputs, cached in rows:
-            if engine not in ENGINES or outcome not in {"success", "error", "cancelled"}:
-                continue
-            labels = [engine, outcome]
-            calls.add_metric(labels, count)
-            seconds.add_metric(labels, duration)
-            for kind, value in (("input", inputs), ("output", outputs), ("cached", cached)):
-                tokens.add_metric([*labels, kind], value)
-        yield calls
-        yield seconds
-        yield tokens
-        for index, metric in enumerate(("responses", "first_seconds", "finish_seconds"), start=1):
-            series = CounterMetricFamily(
-                "bok_paired_" + metric, "Successful calls with both timings", labels=["engine"]
-            )
-            for row in pairs:
-                if row[0] in ENGINES:
-                    series.add_metric([row[0]], row[index])
-            yield series
-
-
 def metrics(db, active, pending):
     health = CollectorRegistry()
-    health.register(Usage(db))
     with db.db() as c:
         counts = dict(c.execute("SELECT status,count(*) FROM attention GROUP BY status"))
         stopped = c.execute("SELECT count(*) FROM sync WHERE status LIKE 'Stopped%'").fetchone()[0]

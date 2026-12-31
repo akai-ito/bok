@@ -3,7 +3,7 @@
 import asyncio
 import json
 import time
-from contextlib import aclosing, suppress
+from contextlib import AsyncExitStack, aclosing, suppress
 from copy import copy
 from dataclasses import dataclass, field
 from uuid import UUID, uuid4
@@ -12,7 +12,9 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import agent, canvas, engine, routing, setup
+from parallax.models import ModelError, Provider, Task, codex, metrics, routing
+
+from . import agent, canvas, setup
 
 
 class Offer(BaseModel):
@@ -184,7 +186,7 @@ class LiveInput:
                     if snapshot := self.log.snapshot(owner):
                         self.updates.put_nowait(snapshot)
             return ("Interactive answer on screen.", None, True)
-        except (engine.ModelError, TimeoutError, OSError):
+        except (ModelError, TimeoutError, OSError):
             self.view = prior
             owner.canvas = before
             return ("Drawing failed. Tell the user the view could not be completed.", None, False)
@@ -328,7 +330,7 @@ def tool_step(event, result=None):
         "ref": p.get("callId") or p.get("itemId") or str(event["id"]),
         "state": "started" if result is None else "finished",
         "label": p["tool"].replace("_", " ").capitalize(),
-        **engine.activity(p["tool"], p["arguments"], text, ok),
+        **codex.activity(p["tool"], p["arguments"], text, ok),
     }
 
 
@@ -369,16 +371,25 @@ async def conversation(offer, home, db, call, finishing):
         return run
 
     shell = bool(assistant and assistant.full)
-    server = engine.app_server(workspace=assistant.workspace) if shell else engine.app_server()
-    async with server as (root, rpc, send, events):
+    server = codex.app_server(workspace=assistant.workspace) if shell else codex.app_server()
+    async with AsyncExitStack() as stack:
+        request = stack.enter_context(
+            metrics.request(
+                task=Task.LIVE_VOICE, provider=Provider.CODEX, model=None, web_search=True
+            )
+        )
+        attempt = stack.enter_context(request.attempt())
+        root, rpc, send, events = await stack.enter_async_context(server)
         account = (await rpc(2, "account/read", {"refreshToken": False})).get("account") or {}
         if account.get("type") != "chatgpt" or account.get("planType") not in (
             "pro",
             "prolite",
             "promax",
         ):
-            raise engine.ModelError("Sign in to Codex with ChatGPT Pro on the Bok server.")
-        options = engine.thread_options(root, model, assistant, shell=shell)
+            raise ModelError("Sign in to Codex with ChatGPT Pro on the Bok server.")
+        options = codex.thread_options(
+            root, model, assistant, shell=shell, system_prompt=codex.INSTRUCTIONS
+        )
         options["developerInstructions"] += (
             " If a requirement is missing or blocked, stop immediately. Explain what is"
             " blocked, why, what changed and what is needed. Request the specific upload"
@@ -391,7 +402,8 @@ async def conversation(offer, home, db, call, finishing):
             options["developerInstructions"] += canvas.VOICE
         thread = await rpc(3, "thread/start", options)
         if thread["modelProvider"] != "openai" or thread["model"] != model:
-            raise engine.ModelError("The selected Codex model is unavailable.")
+            raise ModelError("The selected Codex model is unavailable.")
+        attempt.select(provider=Provider.CODEX, model=thread["model"])
         tid = thread["thread"]["id"]
         params = {
             "threadId": tid,
@@ -433,7 +445,7 @@ async def conversation(offer, home, db, call, finishing):
         await send({"id": 4, "method": "thread/realtime/start", "params": params})
         try:
             async with aclosing(
-                engine.turn_events(events(), tid, assistant, bind_tool=bind_tool)
+                codex.turn_events(events(), tid, assistant, bind_tool=bind_tool)
             ) as incoming:
                 async for event, result in incoming:
                     method = event.get("method")
@@ -449,12 +461,15 @@ async def conversation(offer, home, db, call, finishing):
                     elif method == "thread/realtime/sdp":
                         call.tid, call.send = tid, send
                         yield {"type": "answer", "sdp": p["sdp"]}
+                    elif method == "thread/tokenUsage/updated":
+                        attempt.usage(codex.public_event(method, p))
                     elif method == "thread/realtime/transcript/delta":
                         part = {"type": "partial", "role": p["role"], "text": p["delta"]}
                         call.echo = None
                         if p["role"] == "user":
                             call.typed_turn = None
                         if p["role"] == "assistant":
+                            attempt.first_output()
                             log.partial += p["delta"]
                             if log.current.question:
                                 part["turnId"] = log.turn
@@ -471,11 +486,11 @@ async def conversation(offer, home, db, call, finishing):
                         p.get("item", {}).get("type")
                         in ("webSearch", "commandExecution", "fileChange")
                     ):
-                        if snapshot := log.activity(engine.public_event(method, p)):
+                        if snapshot := log.activity(codex.public_event(method, p)):
                             yield snapshot
                     elif method == "item/tool/call":
                         if not assistant:
-                            raise engine.ModelError("Chat tools are unavailable.")
+                            raise ModelError("Chat tools are unavailable.")
                         if result is None:
                             if snapshot := log.activity(tool_step(event)):
                                 yield snapshot
@@ -497,7 +512,7 @@ async def conversation(offer, home, db, call, finishing):
                     elif method == "thread/realtime/closed":
                         return
                     elif method in ("thread/realtime/error", "error") and not p.get("willRetry"):
-                        raise engine.ModelError("Codex couldn’t continue live voice.")
+                        raise ModelError("Codex couldn’t continue live voice.")
         finally:
             call.close()
             log.interrupted()
@@ -525,6 +540,35 @@ def install(app, home, db, active):
         await call.append(message)
         return {"turn": message.turn}
 
+    class CallResponse(StreamingResponse):
+        def __init__(self, offer, call):
+            self.offer = offer
+            self.call = call
+            super().__init__(self.stream(), media_type="application/x-ndjson")
+
+        async def __call__(self, scope, receive, send):
+            # A disconnect can interrupt a write before or between generator yields.
+            # The response owns the reservation even if the stream never starts.
+            try:
+                async with aclosing(self.body_iterator):
+                    await super().__call__(scope, receive, send)
+            finally:
+                self.call.close()
+                calls.pop(self.offer.call, None)
+                active.discard(self.call.log.thread)
+
+        async def stream(self):
+            try:
+                async with (
+                    aclosing(conversation(self.offer, home, db, self.call, finishing)) as source,
+                    aclosing(self.call.merged(source)) as incoming,
+                ):
+                    async for event in incoming:
+                        yield json.dumps(event) + "\n"
+            except (ModelError, OSError, TimeoutError) as exc:
+                message = str(exc) if isinstance(exc, ModelError) else "Voice session ended."
+                yield json.dumps({"type": "error", "text": message}) + "\n"
+
     @app.post("/v1/voice/live")
     async def live(offer: Offer):
         call = LiveInput(offer, db)
@@ -533,21 +577,4 @@ def install(app, home, db, active):
             raise HTTPException(409, "This conversation is already active.")
         calls[offer.call] = call
         active.add(thread)
-
-        async def stream():
-            try:
-                async with (
-                    aclosing(conversation(offer, home, db, call, finishing)) as source,
-                    aclosing(call.merged(source)) as incoming,
-                ):
-                    async for event in incoming:
-                        yield json.dumps(event) + "\n"
-            except (engine.ModelError, OSError, TimeoutError) as exc:
-                message = str(exc) if isinstance(exc, engine.ModelError) else "Voice session ended."
-                yield json.dumps({"type": "error", "text": message}) + "\n"
-            finally:
-                call.close()
-                calls.pop(offer.call, None)
-                active.discard(thread)
-
-        return StreamingResponse(stream(), media_type="application/x-ndjson")
+        return CallResponse(offer, call)

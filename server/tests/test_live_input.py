@@ -8,10 +8,13 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from parallax import agent, engine, live_voice
+from parallax import agent, live_voice
 from parallax.api import make_app
+from parallax.models import codex
+from parallax.store import Store
 
 TEXT = "/v1/voice/live/text"
 LIVE = "/v1/voice/live"
@@ -66,7 +69,7 @@ async def wire(tmp_path, monkeypatch):
     path.write_text('{"complete":true}')
     path.chmod(0o600)
     wire = Wire()
-    monkeypatch.setattr(engine, "app_server", wire.server)
+    monkeypatch.setattr(codex, "app_server", wire.server)
     wire.db = app.state.store
     async with httpx.AsyncClient(
         base_url="http://offline",
@@ -172,6 +175,31 @@ async def test_stream_cancel_releases_the_thread_and_does_not_commit_partial_spe
         ] == ["Keep the run."]
 
 
+@pytest.mark.parametrize("disconnect_at", ["http.response.start", "http.response.body"])
+async def test_disconnect_during_a_response_write_releases_the_call(
+    tmp_path, monkeypatch, disconnect_at
+):
+    wire = Wire()
+    monkeypatch.setattr(codex, "app_server", wire.server)
+    app = FastAPI()
+    active = set()
+    live_voice.install(app, tmp_path, Store(tmp_path), active)
+    live = next(route.endpoint for route in app.routes if route.path == LIVE)
+    response = await live(live_voice.Offer(**wire.offer))
+
+    async def send(message):
+        if message["type"] == disconnect_at:
+            raise asyncio.CancelledError
+
+    # Keep the response alive so garbage collection cannot finish the call for us.
+    with pytest.raises(asyncio.CancelledError):
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, None, send)
+    assert not active
+    if disconnect_at == "http.response.body":
+        assert wire.sent.get_nowait()["method"] == "thread/realtime/start"
+        assert wire.sent.get_nowait()["method"] == "thread/realtime/stop"
+
+
 @pytest.mark.parametrize("hangup", [False, True])
 async def test_late_tool_updates_only_the_original_turn(wire, monkeypatch, hangup):
     started = threading.Event()
@@ -230,9 +258,7 @@ async def test_late_tool_updates_only_the_original_turn(wire, monkeypatch, hangu
             assert wire.sent.empty()
 
 
-def test_chat_and_call_retain_corrections_without_unfinished_answers(tmp_path):
-    from parallax.store import Store
-
+def test_chat_and_call_retain_corrections_without_unfinished_answers(tmp_path, fake_model):
     db = Store(tmp_path)
     thread = str(uuid4())
     db.begin("initial", thread, "Plan a run")
@@ -260,7 +286,8 @@ def test_chat_and_call_retain_corrections_without_unfinished_answers(tmp_path):
         yield {"type": "delta", "text": "Okay"}
 
     key = "x" * 44
-    with TestClient(make_app(tmp_path, key, runner=runner)) as client:
+    fake_model(runner)
+    with TestClient(make_app(tmp_path, key)) as client:
         response = client.post(
             "/v1/chat",
             headers={"Authorization": "Bearer " + key},

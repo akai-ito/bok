@@ -1,17 +1,18 @@
-from parallax import chat, engine, routing
+from parallax import chat
+from parallax.models import codex
 from parallax.store import Store
 
 
-async def test_subject_after_vague_question_and_preserve_user_rename(tmp_path, monkeypatch):
+async def test_subject_after_vague_question_and_preserve_user_rename(tmp_path, fake_model):
     db = Store(tmp_path)
     db.begin("a", "c", "What is this?")
     provisional = db.finish("a", "A small museum of history.", {"status": "complete"})
 
-    async def studio(prompt, effort):
-        assert effort == "off" and "small museum" in prompt
+    async def respond(mode, query, prompt, *, effort, **kwargs):
+        assert mode == "studio" and effort == "off" and "small museum" in prompt
         yield {"type": "delta", "text": "Museum of History"}
 
-    monkeypatch.setattr(routing, "local", studio)
+    fake_model(respond)
     for expected in ["Museum of History", "Mine"]:
         await chat.name_chat(db, "c", provisional, "What is this?", "A small museum")
         with db.db() as conn:
@@ -20,7 +21,7 @@ async def test_subject_after_vague_question_and_preserve_user_rename(tmp_path, m
 
 
 def test_public_progress_only():
-    out = engine.VisibleMessages()
+    out = codex.VisibleMessages()
     packet = {"item": {"id": "1", "type": "agentMessage", "phase": "commentary"}}
     out.read("item/started", packet)
     assert out.read("item/agentMessage/delta", {"itemId": "1", "delta": "Checking dates"}) is None

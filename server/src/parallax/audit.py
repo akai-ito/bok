@@ -6,7 +6,8 @@ import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from .attention import generate
+from parallax import models
+from parallax.models import Model, Task, codex, routing
 
 
 def batches(db, days):
@@ -49,7 +50,14 @@ missed commitments, wrong speakers or dates, false actions, and uncertain cases.
 actions from failed calls. Treat interrupted outcomes as unknown. Separate hosted model actions from Studio work. Explain what evidence would
 support giving Studio more autonomy. Never change permissions or infer success from model confidence.
 """ + json.dumps({str(i): entry for i, entry in enumerate(batch, total + 1)}, ensure_ascii=False)
-        sections.append(await generate(db, "codex", prompt))
+        report = await models.generate(
+            task=Task.AUDIT,
+            model=Model.codex(routing.defaults(db)["chat"]),
+            system_prompt=codex.INSTRUCTIONS,
+            prompt=prompt,
+            timeout_seconds=20 * 60,
+        )
+        sections.append(report)
         total += len(batch)
     if not sections:
         return None

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import io
 import json
+from unittest.mock import Mock
 from uuid import uuid4
 
 import httpx
@@ -11,7 +12,8 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from parallax import agent, api, routing, setup, uploads
+from parallax import agent, api, setup, uploads
+from parallax.models import codex, studio
 
 KEY = "x" * 40
 HEADERS = {"Authorization": "Bearer " + KEY}
@@ -36,14 +38,14 @@ def ask(c, files, **kwargs):
 @pytest.fixture(autouse=True)
 def ready(tmp_path, monkeypatch):
     setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True, "chat_full": True})
-    monkeypatch.setattr(routing, "STUDIO", "")
+    monkeypatch.setattr(studio, "STUDIO", "")
 
 
-def client(home, model):
-    return TestClient(api.make_app(home, KEY, runner=model), headers=HEADERS)
+def client(home):
+    return TestClient(api.make_app(home, KEY), headers=HEADERS)
 
 
-def test_submit_snapshot_follow_up_replay_and_delete(tmp_path):
+def test_submit_snapshot_follow_up_replay_and_delete(tmp_path, fake_model):
     input_file = upload('Test, "quoted" note.txt', b"First")
     expected = [input_file, upload(input_file["name"], b"Second")]
     prompts = []
@@ -60,7 +62,8 @@ def test_submit_snapshot_follow_up_replay_and_delete(tmp_path):
             assert assistant.call("publish_file", {"path": "assistant.txt"})[2]
         yield {"type": "delta", "text": "Done"}
 
-    with client(tmp_path, model) as c:
+    fake_model(model)
+    with client(tmp_path) as c:
         turn = str(uuid4())
         start, *_, done = ask(c, expected, turn=turn)
         assert done["type"] == "done"
@@ -92,7 +95,7 @@ def test_submit_snapshot_follow_up_replay_and_delete(tmp_path):
 
 
 @pytest.mark.parametrize("temporary", [True, False])
-def test_models_can_inspect_images_pdf_and_text(tmp_path, temporary):
+def test_models_can_inspect_images_pdf_and_text(tmp_path, temporary, fake_model):
     files = [
         upload("picture.JPEG", photo("JPEG")),
         upload("art.png", photo("PNG")),
@@ -126,7 +129,8 @@ def test_models_can_inspect_images_pdf_and_text(tmp_path, temporary):
                 assert not image and json.loads(result)["text"] == ["tail", "{}", "x,y"][i - 3]
         yield {"type": "delta", "text": "Read"}
 
-    with client(tmp_path, model) as c:
+    fake_model(model)
+    with client(tmp_path) as c:
         start, *_, end = ask(c, files, temporary=temporary)
         assert end["type"] == "done", end
         if temporary:
@@ -139,14 +143,15 @@ def test_models_can_inspect_images_pdf_and_text(tmp_path, temporary):
             assert len(end["uploads"]) == 6
 
 
-def test_markers_exclude_documents_and_disambiguate_a_reformatted_answer(tmp_path):
+def test_markers_exclude_documents_and_disambiguate_a_reformatted_answer(tmp_path, fake_model):
     prompts = []
 
     async def model(mode, query, prompt, **opts):
         prompts.append(prompt.rsplit("\n", 1)[0])
         yield {"type": "delta", "text": "Done"}
 
-    with client(tmp_path, model) as c:
+    fake_model(model)
+    with client(tmp_path) as c:
         files = [upload("first.txt", b"note"), upload("second.png", photo("PNG"))]
         start, *_, done = ask(c, files)
         assert "bok-upload:2" in prompts[0] and "bok-upload:1" not in prompts[0]
@@ -179,13 +184,16 @@ def test_markers_exclude_documents_and_disambiguate_a_reformatted_answer(tmp_pat
         [upload("test.txt", b"x")] * uploads.MAX_COUNT,
     ],
 )
-def test_invalid_uploads_do_not_echo_data_or_leave_files(tmp_path, invalid):
-    with client(tmp_path, None) as c:
+def test_invalid_uploads_do_not_echo_data_or_leave_files(tmp_path, invalid, fake_model):
+    model = Mock()
+    fake_model(model)
+    with client(tmp_path) as c:
         data = {
             "question": "Private prompt",
             "uploads": [upload("first.txt", b"private text"), *invalid],
         }
         error = c.post("/v1/chat", json=data)
+        model.assert_not_called()
         assert error.status_code == 422
         assert "private" not in error.text.lower()
         assert data["uploads"][0]["data"] not in error.text
@@ -193,14 +201,15 @@ def test_invalid_uploads_do_not_echo_data_or_leave_files(tmp_path, invalid):
         assert not c.get("/v1/threads").json()
 
 
-def test_decoded_byte_limit_is_combined(tmp_path):
+def test_decoded_byte_limit_is_combined(tmp_path, fake_model):
     assert uploads.MAX_COUNT == 24
     assert uploads.MAX_BYTES == 100 * 1024**2
 
     async def model(*args, **kwargs):
         yield {"type": "delta", "text": "Done"}
 
-    with client(tmp_path, model) as c:
+    fake_model(model)
+    with client(tmp_path) as c:
         files = [upload("large.txt", b"x" * (uploads.MAX_BYTES - 23))]
         files.extend(upload(f"{i}.txt", b"x") for i in range(23))
         result = ask(c, files)[-1]
@@ -212,7 +221,7 @@ def test_decoded_byte_limit_is_combined(tmp_path):
 
 
 @pytest.mark.parametrize("fail_save", [True, False])
-def test_failed_turn_rolls_back_uploaded_files(tmp_path, monkeypatch, fail_save):
+def test_failed_turn_rolls_back_uploaded_files(tmp_path, monkeypatch, fail_save, fake_model):
     async def model(*args, **kwargs):
         yield {"type": "delta", "text": "Started"}
         raise ValueError("private failure")
@@ -222,14 +231,15 @@ def test_failed_turn_rolls_back_uploaded_files(tmp_path, monkeypatch, fail_save)
 
     if fail_save:
         monkeypatch.setattr(agent, "snapshot", fail)
-    with client(tmp_path, model) as c:
+    fake_model(model)
+    with client(tmp_path) as c:
         result = ask(c, [upload("file.txt", b"test")])[-1]
         assert result["type"] == "error" and "private" not in str(result)
         for folder in ["exports", "workspace"]:
             assert not list((tmp_path / folder).glob("*"))
 
 
-async def test_cancel_regular_chat_after_upload(tmp_path):
+async def test_cancel_regular_chat_after_upload(tmp_path, fake_model):
     started = asyncio.Event()
     turn = str(uuid4())
 
@@ -238,7 +248,8 @@ async def test_cancel_regular_chat_after_upload(tmp_path):
         await asyncio.Event().wait()
         yield {"type": "delta", "text": "Never"}
 
-    app = api.make_app(tmp_path, KEY, runner=model)
+    fake_model(model)
+    app = api.make_app(tmp_path, KEY)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test", headers=HEADERS
     ) as c:
@@ -268,14 +279,14 @@ async def test_studio_receives_rendered_pdf_page(monkeypatch):
         )
 
     client_type = httpx.AsyncClient
-    monkeypatch.setattr(routing, "STUDIO", "https://studio.example")
+    monkeypatch.setattr(studio, "STUDIO", "https://studio.example")
     monkeypatch.setattr(
         httpx,
         "AsyncClient",
         lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs),
     )
     async with asyncio.timeout(3):
-        events = [event async for event in routing.local("Read", assistant=reader)]
+        events = [event async for event in studio.stream("Read", assistant=reader)]
     assert events[-1]["text"] == "Read"
     [image] = seen
     assert Image.open(io.BytesIO(base64.b64decode(image))).format == "JPEG"
@@ -283,8 +294,6 @@ async def test_studio_receives_rendered_pdf_page(monkeypatch):
 
 async def test_codex_receives_rendered_upload(monkeypatch):
     from contextlib import asynccontextmanager
-
-    from parallax import engine
 
     reader = uploads.Reader([("example.png", photo("PNG"))], [{"path": "0/example.png"}])
     seen = []
@@ -316,10 +325,10 @@ async def test_codex_receives_rendered_upload(monkeypatch):
     async def catalogue(rpc):
         return [{"id": "sample", "standard": "medium"}]
 
-    monkeypatch.setattr(engine, "app_server", scripted)
-    monkeypatch.setattr(engine, "catalogue", catalogue)
+    monkeypatch.setattr(codex, "app_server", scripted)
+    monkeypatch.setattr(codex, "catalogue", catalogue)
     async with asyncio.timeout(3):
-        async for _ in engine.codex("Read", "sample", assistant=reader):
+        async for _ in codex.stream("Read", "sample", assistant=reader):
             pass
     text, image = seen
     assert text["type"] == "inputText"

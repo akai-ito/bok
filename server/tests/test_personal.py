@@ -7,20 +7,23 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from parallax import agent, attention, personal, uploads
+from parallax import agent, attention, personal, setup, uploads
 from parallax.api import make_app
+from parallax.models import studio
 
 KEY = "x" * 42
 
 
-def test_personal_context_and_shell_boundary(tmp_path, monkeypatch):
+def test_personal_context_and_shell_boundary(tmp_path, monkeypatch, fake_model):
     calls = []
 
     async def model(mode, q, p, **options):
         calls.append((p, options))
         yield {"type": "delta", "text": "Example"}
 
-    app = make_app(tmp_path, KEY, runner=model)
+    monkeypatch.setattr(studio, "STUDIO", "")
+    fake_model(model)
+    app = make_app(tmp_path, KEY)
     with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as c:
         assert (
             c.put(
@@ -34,7 +37,6 @@ def test_personal_context_and_shell_boundary(tmp_path, monkeypatch):
             assert c.post("/v1/chat", json={**query, "temporary": temp}).status_code == 200
             assert ("First note" in calls[-1][0]) == (not temp)
             assert "Second note" not in calls[-1][0]
-        from parallax import setup
 
         assert "assistant" not in calls[-1][1]
         for access in (False, True):
@@ -134,17 +136,16 @@ def test_private_notification_preview(tmp_path, monkeypatch):
     )
 
 
-def test_notifications_use_just_finished_turn_and_exclude_temporary(tmp_path, monkeypatch):
+def test_notifications_use_just_finished_turn_and_exclude_temporary(
+    tmp_path, monkeypatch, fake_model
+):
     from threading import Event
-
-    from parallax import routing, setup
 
     async def respond(mode, task, prompt, **kwargs):
         yield {"type": "delta", "text": "Private answer"}
 
     setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
-    monkeypatch.setattr(routing, "run", respond)
-    monkeypatch.setattr(routing, "STUDIO", "")
+    monkeypatch.setattr(studio, "STUDIO", "")
     called = Event()
     alerts = []
 
@@ -153,7 +154,8 @@ def test_notifications_use_just_finished_turn_and_exclude_temporary(tmp_path, mo
         called.set()
 
     monkeypatch.setattr(personal, "notify", notify)
-    app = make_app(tmp_path, KEY, runner=respond)
+    fake_model(respond)
+    app = make_app(tmp_path, KEY)
     with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as client:
         for temporary in (True, False):
             data = {"question": "Private question", "temporary": temporary}

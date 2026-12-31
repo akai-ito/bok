@@ -69,7 +69,7 @@ def test_namesakes_are_never_selected_on_name_alone():
     assert not assets.match(stop, {"Q1": entity(44)}, [51, 1])
 
 
-async def test_automatic_requested_and_backfill_keep_choices(tmp_path, monkeypatch):
+async def test_automatic_requested_and_backfill_keep_choices(tmp_path, monkeypatch, fake_model):
     db = Store(tmp_path)
     setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
 
@@ -93,6 +93,8 @@ async def test_automatic_requested_and_backfill_keep_choices(tmp_path, monkeypat
         assert "Private reason" not in prompt and "destination" in prompt
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({"travel": DATA})}
+
+    fake_model(runner)
 
     async def geo(_, stops, center):
         stops[0].update(
@@ -119,8 +121,8 @@ async def test_automatic_requested_and_backfill_keep_choices(tmp_path, monkeypat
         "source": "Example",
     }
     db.put([msg])
-    await consider(tmp_path, db, {"new": [dict(msg, text=msg["body"])]}, runner)
-    manual = await discoveries.research(Store(tmp_path / "manual"), "Fells", runner)
+    await consider(tmp_path, db, {"new": [dict(msg, text=msg["body"])]})
+    manual = await discoveries.research(Store(tmp_path / "manual"), "Fells")
     auto = db.get(manual["id"])
     for row in (manual, auto):
         d = row["meta"]["discovery"]
@@ -134,7 +136,7 @@ async def test_automatic_requested_and_backfill_keep_choices(tmp_path, monkeypat
         raise TimeoutError
 
     monkeypatch.setattr(assets, "landmarks", missing)
-    assert await travel.refresh(db, auto, runner)
+    assert await travel.refresh(db, auto)
     new = db.get(auto["id"])
     assert new["date"] == auto["date"] and new["meta"]["reading"] == "read"
     details = new["meta"]["discovery"]

@@ -39,9 +39,7 @@ enum Ink {
     static let water = InkRole.water.color
     static let cycling = InkRole.rose.color
     static let plans = InkRole.amber.color
-    static let decider = InkRole.amber.color
     static let studio = InkRole.accent.color
-    static let hosted = InkRole.water.color
     static let web = InkRole.sage.color
   }
   enum Figure {

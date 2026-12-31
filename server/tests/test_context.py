@@ -4,25 +4,25 @@ from uuid import uuid4
 import httpx
 from fastapi.testclient import TestClient
 
-from parallax import routing
 from parallax.api import make_app
-from parallax.engine import citations, public_event
+from parallax.models import routing, studio
+from parallax.models.codex import citations, public_event
 
 key = "k" * 40
 
 
 def test_studio_values():
-    assert routing.studio_choice(
+    assert studio.studio_choice(
         {"thinking": {"values": [False, "off", "low", "high", "xhigh"], "default": "high"}}
     )["efforts"] == ["off", "low", "high", "xhigh"]
     assert (
-        routing.studio_choice({"thinking": {"values": [False, True], "default": False}})["standard"]
+        studio.studio_choice({"thinking": {"values": [False, True], "default": False}})["standard"]
         == "off"
     )
-    assert not routing.studio_choice({})["efforts"]
+    assert not studio.studio_choice({})["efforts"]
 
 
-def test_search_history_and_management(tmp_path):
+def test_search_history_and_management(tmp_path, fake_model):
     async def runner(*args, **kwargs):
         yield {"type": "title", "label": "Tea research"}
         yield public_event(
@@ -42,7 +42,8 @@ def test_search_history_and_management(tmp_path):
         )
         yield {"type": "delta", "text": "[Source](https://example.org/page)"}
 
-    app = make_app(tmp_path, key, runner=runner)
+    fake_model(runner)
+    app = make_app(tmp_path, key)
     with TestClient(app, headers={"Authorization": "Bearer " + key}) as c:
         t = str(uuid4())
 
@@ -133,9 +134,10 @@ def test_studio_uses_lower_variation_only_for_structured_replies(monkeypatch):
 
     async def run():
         for visual in (True, False):
-            events = [event async for event in routing.local("Prompt", structured=visual)]
+            events = [event async for event in studio.stream("Prompt", structured=visual)]
             assert events[-1]["type"] == "usage"
 
+    monkeypatch.setattr(studio, "STUDIO", "https://studio.example")
     monkeypatch.setattr(httpx.AsyncClient, "stream", stream)
     asyncio.run(run())
     assert sent[0]["options"] == {"temperature": 0.2}

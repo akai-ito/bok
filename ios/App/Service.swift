@@ -20,16 +20,10 @@ struct Event: Decodable, Sendable {
   let steers: [SteerMessage]?
   let files: [ReplyFile]?
   let uploads: [ReplyFile]?
-  let usage: UsageRecord?
-  struct UsageRecord: Decodable, Sendable {
-    let input, output, cached: Int?
-    let cost: Double?
-  }
   let action, pattern: String?
   let queries: [String]?
   let citations, links: [WebLink]?
-  let input, output, cached: Int?
-  let elapsed, cost: Double?
+  let elapsed: Double?
 }
 struct StoredTurn: Decodable, Sendable {
   let id, question, answer: String

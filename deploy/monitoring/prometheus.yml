@@ -8,6 +8,9 @@ scrape_configs:
       credentials_file: /etc/prometheus/metrics.token
     static_configs:
       - targets: ['127.0.0.1:18745']
+  - job_name: bok-worker
+    static_configs:
+      - targets: ['127.0.0.1:18748']
   - job_name: linux
     static_configs:
       - targets: ['127.0.0.1:9100']
