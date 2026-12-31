@@ -7,7 +7,6 @@ struct FilmReading: View {
   let film: FilmDetails
   let ask: (String) -> Void
   @State private var page: Panel?
-  @State private var photo: URL?
 
   private enum Panel: String, Identifiable {
     case watch = "Where to watch", order = "Viewing order", related = "More like this"
@@ -16,10 +15,8 @@ struct FilmReading: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: Measure.content) {
-      if !details.photos.isEmpty {
-        DiscoveryGallery(photos: details.photos, credits: details.images,
-          source: item.meta?.link, current: $photo, identifier: "Film artwork")
-      }
+      TrailerArtwork(title: item.title, images: details.images, trailer: film.trailer,
+        source: item.meta?.link).id(film.trailer)
       VStack(alignment: .leading, spacing: Measure.gap) {
         Text(verbatim: item.title).font(.system(.largeTitle, design: .serif, weight: .medium))
           .tracking(-0.5).accessibilityAddTraits(.isHeader).accessibilityIdentifier("Film title")
@@ -27,12 +24,6 @@ struct FilmReading: View {
           .joined(separator: "  ·  ")).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
         if !film.duration.isEmpty {
           Text(verbatim: film.duration).font(TypeStyle.filter).foregroundStyle(Ink.Data.walking)
-        }
-        if let trailer = film.trailer, let url = URL(string: trailer), AnswerMedia.canEmbed(url) {
-          Link(destination: url) {
-            Label("Watch trailer", systemImage: "play.fill").font(TypeStyle.filter)
-              .frame(minHeight: Measure.hit)
-          }.accessibilityHint(url.host ?? "")
         }
       }
       ReaderPassage(text: item.body)

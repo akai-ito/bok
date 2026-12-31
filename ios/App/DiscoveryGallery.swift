@@ -8,6 +8,7 @@ struct DiscoveryGallery: View {
   @Environment(\.accessibilityReduceMotion) private var reduce
   @Binding var current: URL?
   let identifier: String
+  var showExpand = false
   private struct Selection: Identifiable {
     let art: AnswerMedia
     let image: UIImage
@@ -52,7 +53,7 @@ struct DiscoveryGallery: View {
   }
 
   private func card(_ item: AnswerMedia) -> some View {
-    WebPhoto(item: item, compact: true, open: { image in
+    WebPhoto(item: item, compact: !showExpand, open: { image in
       selected = Selection(art: item, image: image)
     })
     .background(Ink.underlay)

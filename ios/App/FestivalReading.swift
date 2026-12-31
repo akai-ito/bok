@@ -70,7 +70,7 @@ struct FestivalReading: View {
     }.frame(maxWidth: .infinity, alignment: .leading).tint(Ink.Data.water)
     .sheet(item: $pick) { choice in
       if let programme = festival.programme {
-        ReaderSheet(title: String(programme.year) + " · " + programme.label, large: choice.photo != nil) {
+        ReaderSheet(title: String(programme.year) + " · " + programme.label, large: choice.photo != nil || choice.trailer != nil) {
           ProgrammeDetail(choice: choice)
         }
       }
@@ -209,12 +209,9 @@ private struct ProgrammeImage: View {
 
 private struct ProgrammeDetail: View {
   let choice: FestivalDetails.Pick
-  @State private var current: URL?
   var body: some View {
-    if let art = choice.art, let photo = choice.photo {
-      DiscoveryGallery(photos: [photo], credits: [art], source: choice.url,
-        current: $current, identifier: "Selection artwork")
-    }
+    TrailerArtwork(title: choice.title, images: choice.art.map { [$0] } ?? [],
+      trailer: choice.trailer, source: choice.url).id(choice.id)
     VStack(alignment: .leading, spacing: Measure.gap) {
       Text(verbatim: choice.title).font(TypeStyle.readingTitle).accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("Programme title")
@@ -225,7 +222,10 @@ private struct ProgrammeDetail: View {
       }
     }
     ReaderPassage(text: choice.about)
-    ReaderLink(title: "Watch trailer", raw: choice.trailer)
-    ReaderLink(title: "More about this selection", raw: choice.detailUrl ?? choice.url)
+    if choice.detailUrl != choice.trailer || choice.trailer == nil {
+      ReaderLink(title: choice.sharedPage == true || choice.detailUrl == nil
+        ? "Festival programme and coverage" : "More about this selection",
+        raw: choice.detailUrl ?? choice.url)
+    }
   }
 }

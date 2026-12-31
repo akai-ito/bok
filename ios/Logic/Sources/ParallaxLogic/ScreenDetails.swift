@@ -73,6 +73,7 @@ public struct FestivalDetails: Decodable, Sendable {
   public struct Pick: Decodable, Sendable, Identifiable {
     public let title, credit, duration, about, screening, url: String
     public let detailUrl, trailer: String?
+    public let sharedPage: Bool?
     public let art: DiscoveryDetails.Reference?
     public let aspect: Double?
     public var id: String { title }
