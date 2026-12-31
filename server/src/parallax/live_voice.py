@@ -540,6 +540,35 @@ def install(app, home, db, active):
         await call.append(message)
         return {"turn": message.turn}
 
+    class CallResponse(StreamingResponse):
+        def __init__(self, offer, call):
+            self.offer = offer
+            self.call = call
+            super().__init__(self.stream(), media_type="application/x-ndjson")
+
+        async def __call__(self, scope, receive, send):
+            # A disconnect can interrupt a write before or between generator yields.
+            # The response owns the reservation even if the stream never starts.
+            try:
+                async with aclosing(self.body_iterator):
+                    await super().__call__(scope, receive, send)
+            finally:
+                self.call.close()
+                calls.pop(self.offer.call, None)
+                active.discard(self.call.log.thread)
+
+        async def stream(self):
+            try:
+                async with (
+                    aclosing(conversation(self.offer, home, db, self.call, finishing)) as source,
+                    aclosing(self.call.merged(source)) as incoming,
+                ):
+                    async for event in incoming:
+                        yield json.dumps(event) + "\n"
+            except (ModelError, OSError, TimeoutError) as exc:
+                message = str(exc) if isinstance(exc, ModelError) else "Voice session ended."
+                yield json.dumps({"type": "error", "text": message}) + "\n"
+
     @app.post("/v1/voice/live")
     async def live(offer: Offer):
         call = LiveInput(offer, db)
@@ -548,21 +577,4 @@ def install(app, home, db, active):
             raise HTTPException(409, "This conversation is already active.")
         calls[offer.call] = call
         active.add(thread)
-
-        async def stream():
-            try:
-                async with (
-                    aclosing(conversation(offer, home, db, call, finishing)) as source,
-                    aclosing(call.merged(source)) as incoming,
-                ):
-                    async for event in incoming:
-                        yield json.dumps(event) + "\n"
-            except (ModelError, OSError, TimeoutError) as exc:
-                message = str(exc) if isinstance(exc, ModelError) else "Voice session ended."
-                yield json.dumps({"type": "error", "text": message}) + "\n"
-            finally:
-                call.close()
-                calls.pop(offer.call, None)
-                active.discard(thread)
-
-        return StreamingResponse(stream(), media_type="application/x-ndjson")
+        return CallResponse(offer, call)
