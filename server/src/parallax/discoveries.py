@@ -10,6 +10,7 @@ from . import (
     books,
     festivals,
     films,
+    guides,
     profile_media,
     profile_research,
     restaurants,
@@ -103,6 +104,15 @@ def research_prompt(topic, seen):
     return (
         INSTRUCTIONS
         + """
+First identify the subject using web search. For these six categories ONLY, return a
+routing object {"research":"category"} with the appropriate lower-case value. A
+dedicated researcher will then investigate the original request. Return nothing else:
+event (one race, gig or screening), activity (recurring group or club), venue
+(a specific museum, park, theatre or other non-restaurant place), workshop (course,
+class or academic workshop), service (using a service, its fees or a workflow),
+essay (a published article or essay). A festival is distinct from one screening,
+a specific software product from advice about using a service, a hike from a venue.
+For everything else choose the appropriate instructions below.
 If the request names a book or asks for a book, use ONLY these book instructions and
 return a book object. If it asks for further reading choose a different book.
 """
@@ -171,6 +181,12 @@ async def research(db, topic, runner=run):
     def parse(text, links):
         if text not in ("NONE", "null"):
             data = json.loads(text)
+            if (
+                isinstance(data, dict)
+                and isinstance(data.get("research"), str)
+                and data["research"] in guides.GUIDES
+            ):
+                return data["research"], None, links
             for module in (festivals, films, *profile_research.FORMATS.values()):
                 if isinstance(data, dict) and isinstance(data.get(module.CATEGORY), dict):
                     return module, data[module.CATEGORY], links
@@ -183,7 +199,9 @@ async def research(db, topic, runner=run):
         return candidate(text, topic, links), None, links
 
     row, subject, links = await generate(db, topic, research_prompt(topic, seen), runner, parse)
-    if row in (films, festivals, *profile_research.FORMATS.values()):
+    if isinstance(row, str):
+        row = await guides.research(db, topic, runner, row)
+    elif row in (films, festivals, *profile_research.FORMATS.values()):
         row = await screen_research.verify(db, runner, row, subject, links)
     if (
         not row
@@ -281,6 +299,7 @@ def shelf(db, origins=None):
     result = _shelf(db, origins)
     if origins is None:
         profile_research.connect(result["items"])
+        guides.connect(result["items"])
     return result
 
 

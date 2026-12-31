@@ -15,6 +15,7 @@ from . import (
     discovery_art,
     festivals,
     films,
+    guides,
     memory,
     profile_research,
     restaurants,
@@ -474,19 +475,12 @@ async def consider(home, db, state, runner):
                                 row, [selected[ref]["text"] for ref in origins]
                             )
                     else:
-                        row = await discoveries.generate(
-                            db,
-                            topic.subject,
-                            INSTRUCTIONS + PUBLIC + json.dumps(public, ensure_ascii=False),
-                            runner,
-                            evidence,
-                        )
+                        row = await guides.research(db, topic.subject, runner, topic.category)
                     if not row:
                         continue
                     row["meta"].update(topic=topic.subject, why=topic.why, priority=topic.priority)
                     if (
-                        topic.category not in ("book", "restaurant", "travel", "film", "festival")
-                        and topic.category not in profile_research.FORMATS
+                        topic.category in guides.GUIDES
                         and not row["meta"]["discovery"]["images"]
                         and enabled(home)
                     ):

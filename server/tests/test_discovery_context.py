@@ -82,11 +82,38 @@ class Research:
         assert "Private notebook" not in prompt
         self.web.append(query)
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": self.links}
-        yield {"type": "delta", "text": json.dumps(entry(query))}
+        source = entry(query)
+        if "optional public citations" in prompt:
+            yield {"type": "delta", "text": "[]"}
+            return
+        yield {
+            "type": "delta",
+            "text": json.dumps(
+                {
+                    "essay": {
+                        "name": query,
+                        "about": source["body"],
+                        "url": source["url"],
+                        "publisher": source["publisher"],
+                        "argument": [
+                            {"title": query, "detail": source["body"], "url": source["url"]}
+                        ],
+                        "evidence": [
+                            {**source["references"][0], "detail": "An illustrated guide."}
+                        ],
+                        "followUps": source["followUps"],
+                    }
+                }
+            ),
+        }
 
 
 @pytest.fixture
-def db(tmp_path):
+def db(tmp_path, monkeypatch):
+    async def inspect(row, page, direct):
+        return entry()["images"][0]
+
+    monkeypatch.setattr("parallax.discovery_media.inspect", inspect)
     setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
     return Store(tmp_path)
 

@@ -41,6 +41,10 @@ from .store import Store, stamp
 from .uploads import MAX_COUNT, Upload
 
 
+class ResearchRequest(BaseModel):
+    focus: str = Field(default="", max_length=400)
+
+
 class Previous(BaseModel):
     question: str = Field(max_length=12000)
     answer: str = Field(max_length=32000)
@@ -408,7 +412,9 @@ def make_app(home, key, *, runner=routing.run):
             return {"found": found is not None}
 
     @app.post("/v1/discoveries/{key}/research")
-    async def research_again(key: str, scope: Literal["artwork", "article"]):
+    async def research_again(
+        key: str, scope: Literal["artwork", "article"], request: ResearchRequest | None = None
+    ):
         row = db.get(key)
         if not discovery_media.eligible(row):
             raise HTTPException(404)
@@ -419,7 +425,9 @@ def make_app(home, key, *, runner=routing.run):
                 if scope == "artwork":
                     found = await discovery_media.recover(db, row, runner)
                 else:
-                    found = await discovery_media.refresh(db, row, runner)
+                    found = await discovery_media.refresh(
+                        db, row, runner, request.focus if request else ""
+                    )
             except (TimeoutError, ModelError, OSError) as exc:
                 raise HTTPException(502, "Research could not finish.") from exc
             return {"found": found}

@@ -145,7 +145,11 @@ async def test_mixed_programme_and_club_photos(monkeypatch):
     assert not await media.inspect(row, PAGE, None)
 
 
-async def test_generic_refresh_preserves_context_and_date(tmp_path):
+async def test_essay_refresh_preserves_context_and_date(tmp_path, monkeypatch):
+    async def no_media(*args):
+        return None
+
+    monkeypatch.setattr(media, "inspect", no_media)
     db = Store(tmp_path)
     row = article()
     row["meta"]["category"] = "essay"
@@ -159,12 +163,14 @@ async def test_generic_refresh_preserves_context_and_date(tmp_path):
             "type": "delta",
             "text": json.dumps(
                 {
-                    "title": "Paper Wheels",
-                    "hook": "Looking at wheels",
-                    "publisher": "Paper Press",
-                    "url": PAGE,
-                    "body": "An updated, longer history of the original paper wheel.",
-                    "followUps": ["Who first made one?"],
+                    "essay": {
+                        "name": "Paper Wheels",
+                        "argument": [{"title": "Wheels", "detail": "Early designs", "url": PAGE}],
+                        "publisher": "Paper Press",
+                        "url": PAGE,
+                        "about": "An updated, longer history of the original paper wheel.",
+                        "followUps": ["Who first made one?"],
+                    },
                 }
             ),
         }
