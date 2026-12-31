@@ -49,7 +49,10 @@ def test_find_cover_and_love_are_independent_of_save_and_read(
 
     async def fake(mode, topic, payload, **options):
         assert mode == "codex" and options["search"] and json.loads(payload)["isbn"] == ISBN
-        assert "missing artwork" in options["instructions"] and ISBN not in options["instructions"]
+        assert (
+            "usable image of the exact public subject" in options["instructions"]
+            and ISBN not in options["instructions"]
+        )
         assert all(x not in payload for x in ("private query", "private origin", "private reason"))
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": [{"url": SHOP}]}
         yield {
@@ -166,7 +169,7 @@ async def test_uncategorised_refresh_keeps_private_context_out_of_research(tmp_p
         public = json.loads(payload)
         assert public["source"] == PAGE and public["public_question"] == focus
         instructions = options["instructions"]
-        assert "Refresh this exact subject" in instructions and focus not in instructions
+        assert "Recheck the exact public subject" in instructions and focus not in instructions
         for value in ("private query", "private reason", "private origin"):
             assert value not in payload and value not in instructions
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": []}

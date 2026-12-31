@@ -42,9 +42,12 @@ async def test_profiles_from_requests_and_context(tmp_path, monkeypatch, kind, d
             }
             return
         assert "Private reason" not in payload
+        yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
+        if "public_topic" in json.loads(payload):
+            yield {"type": "delta", "text": json.dumps({"research": kind})}
+            return
         assert "about" in opts["instructions"] and kind in opts["instructions"]
         assert data["name"] in payload and data["name"] not in opts["instructions"]
-        yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({kind: data})}
 
     fake_model(runner)

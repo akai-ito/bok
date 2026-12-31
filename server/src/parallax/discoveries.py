@@ -2,6 +2,7 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import date
+from typing import get_args
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
@@ -13,7 +14,6 @@ from parallax import (
     guides,
     magazine,
     models,
-    profile_media,
     profile_research,
     restaurants,
     screen_research,
@@ -104,7 +104,25 @@ def candidate(raw, topic, links=()):
     }
 
 
+async def research_subject(db, topic, category):
+    """Run just the selected reader, whether the subject came from a request or an exchange."""
+    if category == "book":
+        return await books.research(db, topic)
+    if category in ("festival", "film"):
+        module = festivals if category == "festival" else films
+        return await screen_research.research(db, topic, module)
+    if category in profile_research.FORMATS:
+        return await profile_research.research(db, topic, category)
+    if category == "travel":
+        return await travel.research(db, topic)
+    if category == "restaurant":
+        return await restaurants.research(db, topic)
+    return await guides.research(db, topic, category)
+
+
 async def research(db, topic):
+    from parallax.discovery_context import Category, known_keys, selection_key
+
     seen = [
         {"title": r["title"], "url": r["meta"]["link"]}
         for r in db.search("", "discovery", 60, 0, include_hidden=True)
@@ -115,26 +133,15 @@ async def research(db, topic):
             data = json.loads(text)
             if (
                 isinstance(data, dict)
-                and isinstance(data.get("research"), str)
-                and data["research"] in guides.FORMATS
+                and set(data) == {"research"}
+                and data["research"] in get_args(Category)
             ):
-                return data["research"], None, links
-            for module in (festivals, films, *profile_research.FORMATS.values()):
-                if isinstance(data, dict) and isinstance(data.get(module.CATEGORY), dict):
-                    return module, data[module.CATEGORY], links
-            if isinstance(data, dict) and isinstance(data.get("travel"), dict):
-                return travel.article(data["travel"], links), data["travel"], links
-            if isinstance(data, dict) and "book" in data:
-                return books.article(data["book"], links), data["book"], links
-            if isinstance(data, dict) and "restaurant" in data:
-                return restaurants.article(data["restaurant"], links), data["restaurant"], links
-        return candidate(text, topic, links), None, links
+                return data["research"]
+        return candidate(text, topic, links)
 
-    row, subject, links = await generate(db, topic, prompts.manual(topic, seen), parse)
+    row = await generate(db, topic, prompts.manual(topic, seen), parse)
     if isinstance(row, str):
-        row = await guides.research(db, topic, row)
-    elif row in (films, festivals, *profile_research.FORMATS.values()):
-        row = await screen_research.verify(db, row, subject, links)
+        row = await research_subject(db, topic, row)
     if (
         not row
         or db.get(row["id"])
@@ -142,22 +149,10 @@ async def research(db, topic):
     ):
         return None
     if row["meta"].get("category") == "restaurant":
-        from parallax.discovery_context import known_keys, selection_key
-
         known = known_keys(db)
         if db.get(selection_key(known, "restaurant", row["title"])):
             return None
         restaurants.prefer_branch(row, [topic])
-        if subject:
-            await restaurants.finish(row, subject, links)
-    elif row["meta"].get("category") == "travel":
-        await travel.finish(row, subject)
-    elif row["meta"].get("category") in ("festival", "film"):
-        await screen_research.complete(db, row)
-    elif row["meta"].get("category") in profile_research.FORMATS:
-        await profile_media.illustrate(row)
-    elif subject:
-        await books.finish(row, subject, links)
     db.put([row], insert_only=True)
     return row
 

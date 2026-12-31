@@ -67,3 +67,30 @@ def test_chat_matches_available_tools_without_using_the_question_as_a_switch(con
     assert ("Layout — Col" in text) == native
     assert "inspect_file" not in text
     assert "maps.apple.com" in text
+
+
+def test_research_keeps_reader_instructions_out_of_selection_and_media():
+    from typing import get_args
+
+    from parallax.discovery_context import Category
+    from parallax.prompts import discoveries
+
+    private = discoveries.selection({"notes": ["Personal clue"]})
+    public = discoveries.manual("Public subject", [])
+    book = discoveries.book("Public subject", None)
+    media = discoveries.artwork({"subject": "Public subject"})
+    assert "Personal clue" in private.input
+    assert all(
+        "Personal clue" not in part
+        for part in (public.input, public.instructions, book.input, media.input)
+    )
+    for kind in get_args(Category):
+        assert f"`{kind}`" in private.instructions and f"`{kind}`" in public.instructions
+    for prompt in (private, public, book, media):
+        assert (prompts.render("discoveries/editorial.md") in prompt.instructions) == (
+            prompt is book
+        )
+        assert (prompts.render("discoveries/book.md") in prompt.instructions) == (prompt is book)
+        assert prompt.instructions.count(prompts.render("discoveries/evidence.md")) == (
+            prompt is not private
+        )

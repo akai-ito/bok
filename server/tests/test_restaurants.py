@@ -96,12 +96,15 @@ async def test_both_paths_and_refresh_use_local_clue_only(tmp_path, monkeypatch,
                 ),
             }
             return
+        yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
+        if "public_topic" in json.loads(payload):
+            yield {"type": "delta", "text": json.dumps({"research": "restaurant"})}
+            return
         assert (
             "restaurant" in opts["instructions"]
             and "Old Town" not in payload
             and "Private reason" not in payload
         )
-        yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({"restaurant": DATA})}
 
     fake_model(runner)

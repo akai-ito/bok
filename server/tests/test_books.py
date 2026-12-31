@@ -52,8 +52,11 @@ async def test_automatic_and_requested_books_keep_going_without_pictures(
                 ),
             }
             return
-        assert "back-cover" in opts["instructions"] and "private exchange" not in payload
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
+        if "public_topic" in json.loads(payload):
+            yield {"type": "delta", "text": json.dumps({"research": "book"})}
+            return
+        assert "exact edition page" in opts["instructions"] and "private exchange" not in payload
         yield {"type": "delta", "text": json.dumps({"book": DATA})}
 
     fake_model(fake)

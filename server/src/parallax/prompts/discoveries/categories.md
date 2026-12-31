@@ -1,24 +1,9 @@
-Choose the reader by what the named subject IS. Its role in the surrounding story
-belongs in why. Use the item's language, the name itself and other explicit clues.
-A meeting point, sponsor or organiser can be a subject in its own right. Classify
-each subject separately. Do not inherit the parent event's category.
-- restaurant: a place to eat or drink. Includes coffee houses, cafés, tea rooms,
-  bakeries, pubs, bars and food stalls, even when mentioned ONLY as meeting points.
-  Recognise names in other languages too (caffè, cà phê, panadería, izakaya).
-  Ask whether a visitor would want the menu and hours.
-- venue: a specific site to visit for what is there, e.g. a park, museum, theatre,
-  stadium or jazz club. An attraction can have a café without being one itself.
-- travel: a destination, neighbourhood, mountain, walk, hike, route or itinerary.
-- activity: a recurring participatory club, weekly run or regular practice.
-- event: a particular race, showing, gig, conference or one-off occasion.
-- festival: a named festival, its programme or competition, even for a specific year.
-- workshop: a class, course, hands-on session or academic workshop.
-- book: a book or edition. essay: a specific published article, paper or essay.
-- film: a film, series or collection. A ticketed showing at a fixed time is an event.
-- company: an organisation, employer or business. technology: a product, device,
-  model, software tool or technical idea. service: using a service to achieve a task,
-  its plans, fees or sign-up. Distinguish the provider from the offering.
-Example: a social run starting at a bakery in a park can contain an activity,
-a restaurant and a venue. Select only names actually present. Never invent a
-related topic to complete a set. Use prior entries to recognise the same subject,
-but prefer clear evidence about its identity over a previous misclassification.
+## Choosing a reader
+
+Classify the named subject itself. A location, organiser and work can be separate subjects when independently named. Use the original language and explicit evidence of identity. Earlier classifications can be wrong.
+
+- `book` covers a book or a specific edition. `essay` covers an article, essay or paper.
+- `film` covers a film, series or collection. `festival` covers a named festival, its programme or competition.
+- `event` covers a particular occasion, including a specific screening. `activity` covers a recurring group or practice. `workshop` covers a course, class or academic workshop.
+- `restaurant` covers places primarily serving food or drink, including coffee houses, even when used as meeting points. `venue` covers a site visited for what is there. `travel` covers a destination, area, walk, route or itinerary.
+- `company` covers an organisation. `technology` covers a product, device, model, software or technical idea. `service` covers accomplishing a task through a service, including access, plans and fees.

@@ -75,7 +75,7 @@ class Research:
         if mode == "studio":
             assert not opts["search"]
             assert opts["base_instructions"] == TASK
-            assert "Privately choose public subjects" in opts["instructions"]
+            assert "Only the public name crosses into research" in opts["instructions"]
             assert "Private notebook" not in opts["instructions"]
             self.studio.append(payload)
             yield {"type": "delta", "text": json.dumps(self.picks)}
@@ -90,7 +90,7 @@ class Research:
         self.web.append(query)
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": self.links}
         source = entry(query)
-        if "optional public citations" in opts["instructions"]:
+        if "optional citations" in opts["instructions"]:
             yield {"type": "delta", "text": "[]"}
             return
         yield {
@@ -289,7 +289,7 @@ class Changes(Research):
             async for result in super().__call__(mode, query, payload, **opts):
                 yield result
             return
-        assert opts["search"] and "AFTER" in opts["instructions"]
+        assert opts["search"] and "`after`" in opts["instructions"]
         assert json.loads(payload)["after"] == "2023-01-01"
         assert "Private" not in payload and "private local reason" not in payload
         self.web.append(query)

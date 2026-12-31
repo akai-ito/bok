@@ -10,18 +10,12 @@ from typing import Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
 from parallax import (
-    books,
     discoveries,
     discovery_art,
-    festivals,
-    films,
     guides,
     memory,
-    profile_research,
     restaurants,
-    screen_research,
     setup,
-    travel,
 )
 from parallax.database import discoveries as articles
 from parallax.mail import identifier
@@ -29,26 +23,28 @@ from parallax.models import ModelError
 from parallax.prompts import discoveries as prompts
 from parallax.store import stamp
 
+Category = Literal[
+    "company",
+    "book",
+    "essay",
+    "travel",
+    "event",
+    "festival",
+    "restaurant",
+    "activity",
+    "venue",
+    "film",
+    "technology",
+    "workshop",
+    "service",
+]
+
 
 class Topic(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     item: int = Field(ge=1)
     subject: str = Field(min_length=2, max_length=90)
-    category: Literal[
-        "company",
-        "book",
-        "essay",
-        "travel",
-        "event",
-        "festival",
-        "restaurant",
-        "activity",
-        "venue",
-        "film",
-        "technology",
-        "workshop",
-        "service",
-    ]
+    category: Category
     public: Literal[True]
     why: str = Field(default="", max_length=400)
     changed: bool = False
@@ -84,13 +80,11 @@ def topic_category(item):
     """A checked reader takes precedence over the category in the original ID."""
     meta = item["meta"]
     explicit = meta.get("category")
-    if explicit in get_args(Topic.model_fields["category"].annotation) and (
-        meta.get("discovery") or {}
-    ).get(explicit):
+    if explicit in get_args(Category) and (meta.get("discovery") or {}).get(explicit):
         return explicit
     subject = meta.get("topic")
     if subject and item["meta"].get("discovery"):
-        for category in get_args(Topic.model_fields["category"].annotation):
+        for category in get_args(Category):
             if item["id"] == topic_key(category, subject):
                 return category
     return None
@@ -416,19 +410,7 @@ async def consider(home, db, state):
                         lambda text, links, since=since: development(text, links, since),
                     )
                 else:
-                    if topic.category == "book":
-                        row = await books.research(db, topic.subject)
-                    elif topic.category in ("festival", "film"):
-                        module = festivals if topic.category == "festival" else films
-                        row = await screen_research.research(db, topic.subject, module)
-                    elif topic.category in profile_research.FORMATS:
-                        row = await profile_research.research(db, topic.subject, topic.category)
-                    elif topic.category == "travel":
-                        row = await travel.research(db, topic.subject)
-                    elif topic.category == "restaurant":
-                        row = await restaurants.research(db, topic.subject)
-                    else:
-                        row = await guides.research(db, topic.subject, topic.category)
+                    row = await discoveries.research_subject(db, topic.subject, topic.category)
                     if not row:
                         continue
                     actual = row["meta"].get("category", topic.category)
