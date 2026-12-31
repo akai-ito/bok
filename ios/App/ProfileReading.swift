@@ -38,6 +38,8 @@ struct ProfileReading: View {
       } else if let tool = details.technology {
         TechnologyReading(item: item, details: details, tool: tool,
           targets: targets, open: { selected = $0 })
+      } else if let restaurant = details.restaurant {
+        RestaurantReading(item: item, details: details, place: restaurant, ask: ask)
       } else if let guide = details.guide {
         GuideReading(item: item, details: details, guide: guide)
           .id(guide.checked)
@@ -54,9 +56,12 @@ struct ProfileReading: View {
           }
         }
       }
-      DiscoveryNotes(item: item, details: details,
-        checked: details.company?.checked ?? details.technology?.checked ?? details.guide?.checked ?? "",
-        gaps: details.company?.gaps ?? details.technology?.gaps ?? details.guide?.gaps ?? [], ask: ask)
+      // Restaurant sources, menus and questions follow the selected branch.
+      if details.restaurant == nil {
+        DiscoveryNotes(item: item, details: details,
+          checked: details.company?.checked ?? details.technology?.checked ?? details.guide?.checked ?? "",
+          gaps: details.company?.gaps ?? details.technology?.gaps ?? details.guide?.gaps ?? [], ask: ask)
+      }
     }.tint(Ink.Data.water).frame(maxWidth: .infinity, alignment: .leading)
       .sheet(item: $selected) { target in
         NavigationStack {
@@ -88,6 +93,7 @@ struct ProfileDestination: Identifiable {
     case "company": "building.2"
     case "technology": "cpu"
     case "venue": "mappin.and.ellipse"
+    case "restaurant": "fork.knife"
     case "event": "calendar"
     case "activity": "figure.run"
     case "workshop": "graduationcap"

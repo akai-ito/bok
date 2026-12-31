@@ -1002,12 +1002,11 @@ struct DiscoveryReading: View {
   }
 
   @ViewBuilder private var original: some View {
-    if let research, research.guide != nil || research.company != nil || research.technology != nil {
+    if let research, research.guide != nil || research.company != nil || research.technology != nil
+      || research.restaurant?.branches.isEmpty == false {
       ProfileReading(item: item, details: research, ask: ask)
     } else if let research, let book = research.book {
       BookReading(item: item, details: research, book: book, ask: ask)
-    } else if let research, let restaurant = research.restaurant, !restaurant.branches.isEmpty {
-      RestaurantReading(item: item, details: research, place: restaurant, ask: ask)
     } else if let research, let festival = research.festival {
       FestivalReading(item: item, details: research, festival: festival, ask: ask)
     } else if let research, let film = research.film {

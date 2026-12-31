@@ -25,7 +25,7 @@ struct RestaurantReading: View {
       VStack(alignment: .leading, spacing: Measure.gutter) {
         VStack(alignment: .leading, spacing: Measure.gap) {
           Text(verbatim: item.title).font(.system(.title, design: .serif, weight: .medium))
-            .accessibilityAddTraits(.isHeader)
+            .accessibilityAddTraits(.isHeader).accessibilityIdentifier("Restaurant title")
           Text(verbatim: place.cuisine).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
           if place.branches.count > 1 {
             if size.isAccessibilitySize || place.branches.count > 3 {
@@ -47,7 +47,7 @@ struct RestaurantReading: View {
         let gallery = photos.isEmpty ? publisherPhotos : photos
         if !gallery.isEmpty {
           DiscoveryGallery(photos: gallery, credits: branch.photos + details.images, source: item.meta?.link,
-            current: $photo, identifier: "Restaurant gallery")
+            current: $photo, identifier: "Restaurant gallery", showExpand: true)
             .id(gallery.map(\.url))
         }
         Text(verbatim: item.body).font(.system(.body, design: .serif))
@@ -227,6 +227,16 @@ struct RestaurantReading: View {
         link("Dishes · " + (url.host ?? branch.area), branch.menuSource)
       }
       if branch.hoursUrl != branch.url { link("Hours", branch.hoursUrl) }
+      ForEach(details.references.indices, id: \.self) { index in
+        let source = details.references[index]
+        if source.url != item.meta?.link && source.url != branch.url {
+          link(source.title, source.url)
+        }
+      }
+      let pages = Set((branch.photos + details.images).compactMap(\.source))
+      ForEach(pages.sorted(), id: \.self) { page in
+        if let url = valid(page) { link("Photos · " + (url.host ?? item.title), page) }
+      }
       ForEach(branch.ratings, id: \.provider) { rating in link(rating.provider, rating.url) }
     case .why:
       if let why = item.meta?.why, !why.isEmpty { LibraryReading(why) }
