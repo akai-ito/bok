@@ -180,7 +180,7 @@ async def research(db, topic, runner=run):
     elif row["meta"].get("category") == "travel":
         await travel.finish(row, subject)
     elif row["meta"].get("category") in ("festival", "film"):
-        await screen_research.finish(row)
+        await screen_research.complete(db, runner, row)
     elif subject:
         await books.finish(row, subject, links)
     db.put([row], insert_only=True)

@@ -40,7 +40,51 @@ def prompt(guide, topic, previous=None):
         meta = previous["meta"]
         pages = [meta["link"], *(v["url"] for v in meta["discovery"]["references"][:4])]
     subject = {"date": datetime.now(UTC).date().isoformat(), "subject": topic, "publicLeads": pages}
+    if previous:
+        details = previous["meta"]["discovery"]
+        programme = (details.get("festival") or {}).get("programme")
+        if programme:
+            subject["programmeToRecheck"] = {
+                "year": programme["year"],
+                "url": programme["url"],
+                "picks": [
+                    {key: p.get(key) for key in ("title", "credit", "url", "detailUrl")}
+                    for p in programme["picks"]
+                ],
+            }
+            guide += """
+For a refresh re-research the same programme selections in order if still supported
+and there is no newer published lineup. Recheck each title and credit on public
+pages. Do not replace an earlier edition with an empty upcoming programme.
+"""
+        film = details.get("film")
+        if film:
+            subject["format"] = film["kind"]
+            subject["year"] = film["year"]
+            guide += """
+Refresh the exact original film, series or collection, preserving its scope.
+Verify every instalment in sequence. A separate pass checks trailer availability.
+"""
     return INSTRUCTIONS + RULES + guide + json.dumps(subject, ensure_ascii=False)
+
+
+def public_page(value):
+    # A dated programme may use calendar filters. Permit only an exact pair
+    # of public dates when asking web search to recheck an archive.
+    if not isinstance(value, str):
+        return None
+    if page := art._link(value):
+        return page
+    if (
+        re.fullmatch(
+            r"https://[^?]+[?](?:start|end)=\d{4}-\d{2}-\d{2}&(?:start|end)=\d{4}-\d{2}-\d{2}",
+            value,
+        )
+        and art._link(value.split("?")[0])
+        and len(dict(parse_qsl(urlsplit(value).query))) == 2
+    ):
+        return value
+    return None
 
 
 def objects(raw):
@@ -144,7 +188,7 @@ async def verify(db, runner, module, data, links):
                     collect(entry)
             elif (
                 key in ("url", "detailUrl", "creditsUrl", "visitUrl")
-                and (page := art._link(value))
+                and (page := public_page(value))
                 and not evidence.cite(page, title)
             ):
                 pages.setdefault(page, []).append(title)
@@ -200,7 +244,15 @@ async def research(db, topic, runner, module, previous=None):
     if not result:
         return None
     row = await verify(db, runner, module, *result)
-    return await finish(row, previous)
+    return await complete(db, runner, row, previous)
+
+
+async def complete(db, runner, row, previous=None):
+    from . import screen_media
+
+    await finish(row, previous)
+    works, links = await screen_media.search(db, runner, row)
+    return await screen_media.enrich(row, works, links, previous)
 
 
 def candidates(body, page, name, category):
@@ -216,7 +268,9 @@ def candidates(body, page, name, category):
     title = art._words(name)
 
     def matches(s):
-        return f" {title} " in f" {art._words(unquote(s))} "
+        words = art._words(unquote(s))
+        joined = title.replace(" ", "")
+        return f" {title} " in f" {words} " or (len(joined) >= 7 and joined in words.split())
 
     own = any(matches(v) for v in parser.titles)
     ranked = {}
@@ -226,7 +280,7 @@ def candidates(body, page, name, category):
             continue
         path = unquote(urlsplit(url).path)
         if re.search(
-            r"(?i)logo|icon|sprite|profile|brandmark|avatar|placeholder|default|\.svg",
+            r"(?i)logo|icon|sprite|profile|brandmark|avatar|placeholder|default|[-_]team[-_.]|\.svg",
             path + " " + alt,
         ):
             continue
@@ -253,7 +307,7 @@ def candidates(body, page, name, category):
                 continue
             filename = urlsplit(url).path.split("/")[-1]
             if matches(filename) and not re.search(
-                r"(?i)logo|favicon|\d+x\d+|placeholder", filename
+                r"(?i)logo|favicon|[-_]team[-_.]|\d+x\d+|placeholder", filename
             ):
                 ranked.setdefault(url, 2)
     return sorted(ranked, key=ranked.get, reverse=True)
