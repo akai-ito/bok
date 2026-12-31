@@ -179,5 +179,11 @@ def test_prompt_examples_are_offline_and_show_actual_roles(home):
     assert "significant anniversaries" not in studio
     chat = run("prompt", "chat").output
     assert "Call me Sam." in chat.split("Codex · turn input")[1]
-    assert "phone screen" not in run("prompt", "book").output
+    temporary = run("prompt", "temporary").output
+    assert "bok-update" in chat and "bok-update" in temporary
+    assert "write_page" in chat and "write_page" not in temporary
+    assert "Call me Sam." not in temporary
+    assert "SHOW_ORIGINAL" not in run("prompt", "messages").output
+    assert "BLOCKED" in run("prompt", "history").output
+    assert "write_page" not in run("prompt", "draft").output
     assert run("prompt", "missing").exit_code == 2

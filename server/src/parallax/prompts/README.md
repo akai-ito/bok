@@ -1,51 +1,44 @@
 # Bok prompts
 
-Start with a **daily quote**. Compare the [selection instructions](quotes/instructions.md.j2)
-with the [reader's input](quotes/input.md.j2). The [builder](quotes/__init__.py) keeps
-the two apart. [The feature](../quotes.py) decides what history to load, whether to use
-search and whether to accept the result.
+Use the production builders with invented data to see what Bok sends. From `server/`, run
+`uv run --frozen parallax prompt chat`. Choose a name below to inspect another example.
+Previews run offline and omit tool schemas and provider context.
 
-From `server/`, preview a first pick, another pick and the local version side by side
-in separate terminals. Each example uses fictional data and makes no model calls.
-
-```sh
-uv run --frozen parallax prompt quote
-uv run --frozen parallax prompt another
-uv run --frozen parallax prompt studio-quote
-```
-
-The first pick can ask Codex to check today's anniversaries. A replacement asks for a
-different subject. A local selection leaves out web research. In all three, a reading
-guide takes precedence over the profile and recent questions. Saved titles still apply.
-
-## Where to look
-
-| Example | Base | Task and input |
+| Preview | Base | Task and input |
 | --- | --- | --- |
-| `quote` · `another` · `studio-quote` | [Short task](base/task.md) | [Passage and private reading context](quotes/) |
-| `title` | Short task | [Sidebar title](chat/title.md) from two excerpts |
-| `chat` | [Assistant](base/assistant.md) | [Plain replies and drafts](chat/plain.md.j2), [uploads](chat/uploads.md.j2), [web presentation](chat/web.md) and [interactive answers](interactive/chat.md.j2) |
-| `voice` | [Voice](base/voice.md) | [Realtime opening](voice/start.md.j2), [call tools](voice/interactive.md) and [drawing a view](interactive/voice.md.j2) |
-| `mail` | [Background](base/background.md) | [Review](background/review.md.j2) and [learning](background/learning.md) |
-| `book` | [Research](base/research.md) | [Public book research](discoveries/book.md), [other categories](discoveries/) and [media](discoveries/media/) |
+| `chat` · `temporary` | [Assistant](base/assistant.md) | [Conversation](chat/conversation.md), [sources](shared/accounts.md), [notebook](shared/notebook.md), [links](chat/links.md), [visuals](interactive/answer.md) and [uploads](chat/uploads.md) |
+| `draft` · `title` | [Short task](base/task.md) | [Draft reply](chat/draft.md) or [sidebar title](chat/title.md) |
+| `voice` | [Voice](base/voice.md) | [Live conversation](voice/start.md), [delegated work](voice/tools.md) and [shared view](voice/interactive.md) |
+| `mail` · `messages` · `history` | [Background](base/background.md) | [Review](background/review.md), [delivery](background/delivery.md) and [learning](background/learning.md) |
+| `quote` · `another` · `studio-quote` | [Daily reading](base/quote.md) | [Selection](quotes/instructions.md.j2) and [reading context](quotes/input.md.j2) |
+| `book` | [Public research](base/research.md) | [Evidence](discoveries/evidence.md), [writing](discoveries/editorial.md) and [edition](discoveries/book.md) |
 
-The examples show the text Bok contributes for a particular case. They omit transport
-settings, tool schemas, provider-supplied context and any real account data.
+### Decisions to keep visible
 
-- [Shared boundaries](shared/boundaries.md) apply to every Bok base. The active tool
-  set and shell permissions remain code decisions. [Account instructions](shared/account.md.j2)
-  depend on the tools and mode of the turn.
-- [Studio search](search/studio.md) describes an optional tool. Its [separate Codex
-  lookup](search/lookup.md) receives only the public query validated by [the feature](../public_search.py).
-- Discoveries uses [private local selection](discoveries/selection.md.j2) before
-  [public research](discoveries/__init__.py). Keep the reader's notes out of the research input.
-- [Routing and editorial decisions](routing/) use Studio's named choices. Keep the choice keys
-  and validation in Python.
+- Every base includes the same [boundaries](shared/boundaries.md) and [stop rule](shared/requirements.md).
+  [Chat](chat/__init__.py) selects sections from actual capabilities. The request stays
+  in the input, even when it asks for plain text. Temporary chats omit account and notebook
+  access. [Chat and call visuals](interactive/) share one JSX catalogue.
+- [Background reviews](background/__init__.py) consider memory, action and delivery
+  separately. A blocked sender contributes only action names and outcomes. A blocked
+  draft or history pass must never be saved as the requested text.
+- [Daily reading](../quotes.py) supplies recent passages, authors, dates and works.
+  Explicit reading preferences take priority over incidental questions. The first
+  searchable pick considers public events. Keep the source and short observation in
+  the existing fields revealed on tap.
+- [Private selection](discoveries/selection.md) runs on Studio. [Manual requests](discoveries/manual.md)
+  can yield a general finding or choose a [reader](discoveries/categories.md).
+  [Both paths](../discoveries.py) send the public subject to a single specialist.
+  Only the main article receives a follow-up question. Keep private reasons out of
+  research, verification and media requests.
+- [Routing and editorial decisions](routing/) use Studio's named choices. Keep the
+  choice keys and validation in Python.
 
 ## What goes where
 
-Both hosted and Studio text models use the same ephemeral Codex thread.
-The CLI previews show the same sections for either choice.
+Each new text request starts an ephemeral Codex thread with the current settings
+and supplied history. Hosted and Studio models use the same instruction layers.
+Steering an active turn adds input to that turn.
 
 | Bok argument | Codex app-server field |
 | --- | --- |
@@ -56,7 +49,8 @@ The CLI previews show the same sections for either choice.
 | `tools` | The assistant catalogue becomes `thread/start.dynamicTools` |
 
 Codex can add runtime context. Native web search is available only with the hosted
-provider. An eligible Studio chat gets the filtered public lookup tool instead.
+provider. An eligible Studio chat gets a [filtered tool](search/studio.md). Its
+[hosted lookup](search/lookup.md) receives only the [validated public query](../public_search.py).
 Both paths use Codex shell controls when the owner enables full access.
 Realtime voice has its own opening message because it starts a live session.
 

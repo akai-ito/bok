@@ -74,30 +74,51 @@ def preview(example: str) -> str:
         return _codex(QUOTE, prompt)
     if example == "title":
         return _codex(TASK, chat.title(question="What about Sunday?", answer="Pottery at noon."))
-    if example == "chat":
+    if example in ("chat", "temporary", "draft"):
         from parallax import jsx
 
+        connected = example != "temporary"
+        draft = example == "draft"
+        payload = {
+            "request": "Which ceramics workshops are open on Sunday?",
+            "prior": [],
+            "sources": [],
+        }
+        if connected:
+            payload["owner_profile"] = "Call me Sam."
+        if draft:
+            payload.update(request="Confirm Sunday.", sources=[{"body": "Does Sunday work?"}])
         prompt = chat.conversation(
-            payload={
-                "owner_profile": "Call me Sam.",
-                "request": "Which ceramics workshops are open on Sunday?",
-                "prior": [],
-                "sources": [],
-            },
-            components=jsx.COMPONENTS,
-            connected=True,
-            draft=False,
+            payload=payload,
+            components=None if draft else jsx.COMPONENTS,
+            connected=connected,
+            draft=draft,
             photo_links={},
         )
-        return _codex(ASSISTANT, prompt, _account())
-    if example == "mail":
+        return _codex(TASK if draft else ASSISTANT, prompt, _account() if connected else "")
+    if example in ("mail", "messages"):
+        mail = example == "mail"
         prompt = background.review(
-            mail=True,
-            owner_preferences={"mail": "Keep receipts."},
-            exchange={"subject": "Workshop confirmation", "body": "Sunday at noon."},
+            mail=mail,
+            owner_preferences={"mail": "Keep receipts."} if mail else {},
+            exchange={
+                "new": [{"title": "Workshop", "body": "Sunday at noon."}],
+                "earlier": [],
+                "timezone": "UTC",
+                **({"mailbox_changes_enabled": True} if mail else {}),
+            },
             blocked_actions=None,
         )
         return _codex(BACKGROUND, prompt, _account(review=True))
+    if example == "history":
+        return _codex(
+            BACKGROUND,
+            background.learning(
+                provider="Telegram",
+                previous_reference="",
+                history=[["2026-05-02", "Workshop", "me", "Is there a Sunday session?"]],
+            ),
+        )
     if example == "book":
         return _codex(RESEARCH, discoveries.book("The Glass Orchard", "2025 illustrated edition"))
     if example == "voice":
