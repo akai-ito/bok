@@ -112,3 +112,56 @@ def test_research_focus_is_ephemeral(tmp_path, monkeypatch):
         and updated["meta"]["loved"]
         and updated["meta"]["reading"] == "read"
     )
+
+
+async def test_editorial_art_is_labelled_and_only_from_observed_public_pages(monkeypatch, tmp_path):
+    db = Store(tmp_path)
+    row = guides.FORMATS["essay"].article(data("essay"), OBSERVED)
+    row["meta"].update(why="Private reason", topic="Private query")
+    visited = []
+
+    async def fake(mode, topic, prompt, **options):
+        assert "Private reason" not in prompt and "Private query" not in prompt
+        yield {"type": "tool", "label": "Web search", "state": "finished", "links": OBSERVED}
+        yield {
+            "type": "delta",
+            "text": json.dumps(
+                [
+                    {
+                        "url": url,
+                        "subject": "Paper mill",
+                        "caption": "A wheel used in paper making.",
+                        "credit": "Artist",
+                    }
+                    for url in [PAGE + "/unseen", PAGE]
+                ]
+            ),
+        }
+
+    async def inspect(target, page, direct, *, editorial):
+        assert editorial
+        visited.append((target["title"], page))
+        return {"url": PAGE + "/image.jpg", "source": page}
+
+    monkeypatch.setattr(discovery_media, "inspect", inspect)
+    picture = await discovery_media.illustration(db, row, fake)
+    assert picture["illustration"] and picture["credit"] == "Artist"
+    assert visited == [("Paper mill", PAGE)]
+    row["meta"]["category"] = "book"
+    assert await discovery_media.illustration(db, row, fake) is None
+
+
+async def test_illustration_can_match_a_catalogue_photo_instead_of_the_page_title(monkeypatch):
+    async def fetch(url, *, image):
+        if image:
+            assert url == PAGE + "/wheel.jpg"
+            return 600, 480
+        return f"""<title>Collection item 437</title>
+        <img src="{PAGE}/other.jpg" alt="Paper book">
+        <img src="{PAGE}/wheel.jpg" alt="Early paper mill wheel">""".encode()
+
+    monkeypatch.setattr(discovery_media.art, "fetch", fetch)
+    row = guides.FORMATS["essay"].article(data("essay", "Model paper mill wheel"), OBSERVED)
+    assert not await discovery_media.inspect(row, PAGE, None)
+    photo = await discovery_media.inspect(row, PAGE, None, editorial=True)
+    assert photo["url"] == PAGE + "/wheel.jpg"
