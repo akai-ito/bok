@@ -63,10 +63,27 @@ def test_chat_matches_available_tools_without_using_the_question_as_a_switch(con
     assert json.loads(result.input)["request"] == "Is this in Markdown?"
     assert ("write_page" in text) == connected
     assert ("search_sources" in text) == connected
+    assert ("check the notebook before guessing or asking" in text) == connected
+    assert ("check the calendar across the relevant dates" in text) == connected
+    assert "requests for real options, not just ideas" in text
+    assert "Answer directly when the supplied material is enough." in text
     assert ("bok-update" in text) == native
     assert ("Layout — Col" in text) == native
     assert "inspect_file" not in text
     assert "maps.apple.com" in text
+
+
+def test_draft_does_not_get_conversation_research_instructions():
+    from parallax.prompts import chat
+
+    result = chat.conversation(
+        payload={"request": "Write a short thank-you."},
+        draft=True,
+        connected=True,
+        components=None,
+        photo_links={},
+    )
+    assert result.instructions == prompts.render("chat/draft.md")
 
 
 def test_research_keeps_reader_instructions_out_of_selection_and_media():

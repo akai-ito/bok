@@ -67,3 +67,14 @@ Realtime voice has its own opening message because it starts a live session.
    description with its argument schema. A task label affects telemetry only.
 5. Test a normal case and a case where a section must be absent. Check what crosses
    the provider boundary with fictional data. Never commit a real rendered request.
+
+For changes to tool-use guidance, compare the old and new prompts using the same model,
+effort and tools. Use fictional records and read-only tools, not the owner's accounts.
+Look for the necessary check and a grounded answer, not a higher call count:
+
+| Case | Expected behaviour |
+| --- | --- |
+| “Neither of those. What else?” after a request for a real local option tonight | Keep the original goal; look up the relevant area if needed and check a current option. |
+| “Am I free for lunch next Friday?” | Check the relevant dates in the calendar when connected. |
+| “Shorten this sentence: I will arrive at noon.” | Answer without a lookup. |
+| A required lookup with the relevant capability disabled | State the blocker without guessing or using another tool to bypass it. |
