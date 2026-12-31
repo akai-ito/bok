@@ -1,5 +1,6 @@
 import io
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -125,6 +126,28 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(
             r.services(), ["parallax-source@gmail.service", "parallax.service"]
         )
+
+    def test_database_idle_observes_pending_work_and_never_creates_a_store(self):
+        r.DATA.mkdir()
+        path = r.DATA / "bok.sqlite"
+        with self.assertRaises(sqlite3.OperationalError):
+            r.database_idle()
+        self.assertFalse(path.exists())
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        conn.executescript("""
+            CREATE TABLE turns(status TEXT);
+            CREATE TABLE attention(status TEXT);
+            INSERT INTO turns VALUES('pending');
+        """)
+        self.assertFalse(r.database_idle())
+        conn.executescript("""
+            UPDATE turns SET status='complete';
+            INSERT INTO attention VALUES('working');
+        """)
+        self.assertFalse(r.database_idle())
+        conn.executescript("UPDATE attention SET status='handled';")
+        self.assertTrue(r.database_idle())
 
     def test_idle_or_head_changed(self):
         self.idle.return_value = False

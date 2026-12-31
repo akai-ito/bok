@@ -203,18 +203,11 @@ def services():
     return sorted(names)
 
 
-def idle():
-    if (
-        system("list-jobs", "--no-legend", "--no-pager")
-        or "parallax-memory.service" in running()
-    ):
-        return False
-    if run("ss", "-Htn", "state", "established", "( sport = :18745 )"):
-        return False
-    conn = sqlite3.connect((DATA / "assistant.sqlite").as_uri() + "?mode=ro", uri=True)
+def database_idle():
+    conn = sqlite3.connect((DATA / "bok.sqlite").as_uri() + "?mode=ro", uri=True)
     try:
         if conn.execute(
-            "SELECT 1 FROM turns WHERE json_extract(result,'$.status')='pending' LIMIT 1"
+            "SELECT 1 FROM turns WHERE status='pending' LIMIT 1"
         ).fetchone():
             return False
         if conn.execute(
@@ -223,6 +216,19 @@ def idle():
             return False
     finally:
         conn.close()
+    return True
+
+
+def idle():
+    if (
+        system("list-jobs", "--no-legend", "--no-pager")
+        or "parallax-memory.service" in running()
+    ):
+        return False
+    if run("ss", "-Htn", "state", "established", "( sport = :18745 )"):
+        return False
+    if not database_idle():
+        return False
     if LIVE.resolve().name != "legacy":
         metrics = api("metrics")
         for counter in ("parallax_active_chats", "parallax_background_tasks"):
