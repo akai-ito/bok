@@ -5,6 +5,9 @@ The bearer key grants access to the owner's records. Never expose the API throug
 
 ## Server
 
+**Existing installations** need the [one-time database transition](database.md#first-installation-over-an-existing-store)
+before starting this version. Pause automatic releases before merging the transition.
+
 Install uv, Python 3.12 or 3.13, Node.js, npm and libmagic (`libmagic1` on Debian, `libmagic` on Homebrew).
 In a fresh checkout, run the following once, then use just the last command to restart.
 
@@ -98,6 +101,7 @@ for idle. It skips the restart when the server and service files are unchanged. 
 `~/parallax` with an atomic symlink replacement, reloads the units and restarts only the active
 API, attention and source workers. A failed health or fresh-sync check restores the old code
 and units. The database stays in place. Keep schema changes compatible with the previous release.
+Follow the [storage guide](database.md) for changes that require a supervised switch.
 
 ### Operator setup
 

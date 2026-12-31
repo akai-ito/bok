@@ -98,11 +98,25 @@ Ridgeline and check that the slider kept its position. In a conversation, check
 a row while the answer streams, ask for another option and check that the first
 selection survives an update, a reconnect and a switch to calling.
 
-
 ## Schema changes
 
-Add a new SQL revision to [migrations.py](../server/src/parallax/migrations.py). Keep previous
-revisions immutable. Every worker checks the same revision ledger and applies outstanding SQL
-under a single write lock. Preserve compatibility with the previous server during rollback.
-Exercise a populated old database, repeated startup and a failure before committing. Never copy
-a personal database into a checkout.
+Read the [storage guide](database.md) first. Keep existing Alembic revisions immutable.
+Use the disposable schema database in `server/.cache/`. Keep personal data outside Git
+and outside the checkout.
+
+```sh
+cd server
+mkdir -p .cache
+uv run --frozen alembic upgrade head
+# Edit the SQLAlchemy Core metadata, then generate and review a candidate revision.
+uv run --frozen alembic revision --autogenerate -m "Describe the change"
+uv run --frozen alembic upgrade head
+uv run --frozen alembic check
+uv run --frozen pytest -q tests/test_migrations.py
+```
+
+Review generated SQL for renames, computed columns, view dependencies and backfills.
+Write view changes explicitly in the revision. Exercise a populated previous revision,
+repeated startup, concurrent workers and failure before commit. Workers take a write
+lock before applying pending upgrades. Preserve compatibility with the previous
+server throughout an automatic release.
