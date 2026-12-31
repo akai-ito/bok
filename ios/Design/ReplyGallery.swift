@@ -3,6 +3,11 @@ import ImageIO
 import MapKit
 import ParallaxLogic
 import SwiftUI
+import Vision
+
+extension EnvironmentValues {
+  @Entry var useDiscoveryArtwork = false
+}
 
 /// Keep the page number visible. Caption and attribution appear in the viewer.
 struct MediaPages<Content: View>: View {
@@ -118,13 +123,45 @@ final class PhotoRequest: NSObject, URLSessionDownloadDelegate {
     return await Task.detached { request.menuPhotos(in: data) }.value
   }
 
-  static func load(_ url: URL, preview: Bool = false) async throws -> UIImage {
+  static let discoveryArtwork = DiscoveryArtwork(
+    directory: URL.cachesDirectory.appendingPathComponent("DiscoveryArtwork-v1", isDirectory: true),
+    fetch: { url in
+      let (file, response) = try await download(url)
+      defer { try? FileManager.default.removeItem(at: file) }
+      return .init(bytes: try Data(contentsOf: file),
+        cacheControl: response.value(forHTTPHeaderField: "Cache-Control"),
+        age: TimeInterval(response.value(forHTTPHeaderField: "Age") ?? "") ?? 0)
+    },
+    score: { photo in
+      let request = VNCalculateImageAestheticsScoresRequest()
+      try? VNImageRequestHandler(cgImage: photo).perform([request])
+      guard let value = request.results?.first else { return nil }
+      return .init(quality: value.overallScore, utility: value.isUtility)
+    }
+  )
+
+  static func discoveryPhoto(_ url: URL, pixels: Int = 1800) async throws -> UIImage {
+    let frame = try await discoveryArtwork.frame(url, pixels: pixels)
+    return UIImage(cgImage: frame.image)
+  }
+
+  private static func download(_ url: URL) async throws -> (URL, HTTPURLResponse) {
     guard AnswerMedia.canEmbed(url) else { throw URLError(.badURL) }
     let (file, response) = try await session.download(from: url, delegate: PhotoRequest())
+    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+      http.mimeType?.hasPrefix("image/") == true,
+      let bytes = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes <= limit
+    else {
+      try? FileManager.default.removeItem(at: file)
+      throw URLError(.cannotDecodeContentData)
+    }
+    return (file, http)
+  }
+
+  static func load(_ url: URL, preview: Bool = false) async throws -> UIImage {
+    let (file, _) = try await download(url)
     defer { try? FileManager.default.removeItem(at: file) }
-    guard (response as? HTTPURLResponse)?.statusCode == 200,
-      response.mimeType?.hasPrefix("image/") == true,
-      let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes <= limit,
+    guard
       let source = CGImageSourceCreateWithURL(file as CFURL, nil),
       let frame = CGImageSourceCreateThumbnailAtIndex(
         source, 0,
@@ -144,6 +181,7 @@ final class PhotoRequest: NSObject, URLSessionDownloadDelegate {
 }
 
 struct WebPhoto: View {
+  @Environment(\.useDiscoveryArtwork) private var discovery
   let item: AnswerMedia
   let compact: Bool
   let open: (UIImage) -> Void
@@ -197,7 +235,11 @@ struct WebPhoto: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .task(id: attempt) {
       guard photo == nil, !failed else { return }
-      do { downloaded = try await PhotoRequest.load(item.url) } catch {
+      do {
+        let image = try await (discovery
+          ? PhotoRequest.discoveryPhoto(item.url) : PhotoRequest.load(item.url))
+        if !Task.isCancelled { downloaded = image }
+      } catch {
         if !Task.isCancelled { failed = true }
       }
     }
@@ -206,6 +248,7 @@ struct WebPhoto: View {
 
 /// No error tile or empty column for a publisher that offers no usable preview.
 struct VenuePhoto: View {
+  @Environment(\.useDiscoveryArtwork) private var discovery
   let request: VenuePreview
   var thumbnail = true
   @State private var loaded: (AnswerMedia, UIImage)?
@@ -227,7 +270,9 @@ struct VenuePhoto: View {
     .task(id: request) {
       guard loaded == nil else { return }
       guard let item = try? await PhotoRequest.preview(request), !Task.isCancelled,
-        let photo = try? await PhotoRequest.load(item.url, preview: true), !Task.isCancelled
+        let photo = try? await (discovery
+          ? PhotoRequest.discoveryPhoto(item.url, pixels: 1024)
+          : PhotoRequest.load(item.url, preview: true)), !Task.isCancelled
       else { return }
       loaded = (item, photo)
     }

@@ -1115,7 +1115,11 @@ struct DiscoveryReading: View {
     }
   }
 
-  @ViewBuilder private var original: some View {
+  private var original: some View {
+    article.environment(\.useDiscoveryArtwork, item.meta?.restricted != true && item.meta?.blocked != true)
+  }
+
+  @ViewBuilder private var article: some View {
     if let research, research.guide != nil || research.company != nil || research.technology != nil
       || research.restaurant?.branches.isEmpty == false {
       ProfileReading(item: item, details: research, ask: ask)

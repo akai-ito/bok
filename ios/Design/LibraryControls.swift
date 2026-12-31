@@ -58,7 +58,7 @@ struct DiscoveryCover: View {
         .accessibilityHidden(true).allowsHitTesting(false)
         .task(id: image) {
           photo = nil
-          guard let image, let cover = try? await PhotoRequest.load(image, preview: true),
+          guard let image, let cover = try? await PhotoRequest.discoveryPhoto(image, pixels: 360),
             !Task.isCancelled else { return }
           photo = cover
         }

@@ -427,7 +427,7 @@ struct Exchange: CallTurn {
     findings = []
     placePoints.removeAll()
     magazineOpening = []
-    MagazineArt.clear()
+    Task { await PhotoRequest.discoveryArtwork.clear() }
     UserDefaults.standard.removeObject(forKey: "discoveryMagazine")
     researching = false
     researchNote = ""

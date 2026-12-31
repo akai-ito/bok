@@ -1,9 +1,8 @@
 import MapKit
 import ParallaxLogic
 import SwiftUI
-import Vision
 
-/// Sized by the story before loading. Only visible frames start image requests.
+/// Stable frames load just ahead of the scroll, keeping a short return path warm.
 struct MagazineArt: View {
   let pictures: [AnswerMedia]
   let format: MagazineStory.Format
@@ -12,6 +11,7 @@ struct MagazineArt: View {
   var protect = false
   var route: [[Double]] = []
   @State private var visible = false
+  @State private var nearby = false
   @State private var tiles: [Tile] = []
   @State private var finished = false
   @State private var captions: [String] = []
@@ -28,13 +28,14 @@ struct MagazineArt: View {
     }
   }
 
-  @MainActor private static let cache: NSCache<NSURL, UIImage> = {
-    let cache = NSCache<NSURL, UIImage>()
-    cache.totalCostLimit = 48 * 1024 * 1024
-    return cache
-  }()
-
-  static func clear() { cache.removeAllObjects() }
+  private var pixels: Int {
+    switch format {
+    case .cover: 1080
+    case .collection: multiple ? 720 : 1080
+    case .pair, .portrait: 640
+    case .brief, .editorial: 360
+    }
+  }
 
   private var multiple: Bool {
     !protect && (format == .cover || format == .collection) && pictures.count > 1
@@ -76,63 +77,73 @@ struct MagazineArt: View {
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(Text(tiles.first.flatMap { captions.indices.contains($0.index) ? captions[$0.index] : nil } ?? subject))
       .accessibilityIdentifier(tiles.isEmpty ? "Magazine artwork pending" : "Magazine artwork")
-      .onScrollVisibilityChange(threshold: 0.01) { value in
-        visible = value
-        if !value { tiles = [] }
-      }
-      .task(id: visible) {
-        guard visible else { return }
-        finished = false
-        var choices = Array(pictures.prefix(multiple ? 4 : 1))
-        if choices.isEmpty, let preview, let photo = try? await PhotoRequest.preview(preview) {
-          choices = [photo]
+      .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+      .onGeometryChange(for: Bool.self) { geometry in
+        guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+        // Bounds are expressed in the artwork's local coordinates.
+        return viewport.maxY >= -min(500, viewport.height * 0.7)
+          && viewport.minY <= geometry.size.height + 240
+      } action: { nearby = $0 }
+      .task(id: visible || nearby) {
+        guard visible || nearby else {
+          if !tiles.isEmpty {
+            try? await Task.sleep(for: .milliseconds(350))
+            if !Task.isCancelled { tiles = []; finished = false }
+          }
+          return
         }
-        guard !Task.isCancelled else { return }
-        let pool = choices
-        captions = pool.map(\.caption)
-        let compare = multiple
-        let frame = format == .cover ? 0.71 : 1.02
-        await withTaskGroup(of: Tile?.self) { group in
-          for (index, picture) in pool.enumerated() {
-            let existing = Self.cache.object(forKey: picture.url as NSURL)
-            group.addTask {
-              let image: UIImage
-              if let existing { image = existing }
-              else if let loaded = try? await PhotoRequest.load(picture.url) { image = loaded }
-              else { return nil }
-              guard !Task.isCancelled else { return nil }
-              return Self.analyse(image, index: index, compare: compare)
-            }
-          }
-          var found = [Tile]()
-          for await result in group {
-            guard !Task.isCancelled, let result else { continue }
-            let image = result.image
-            Self.cache.setObject(image, forKey: pool[result.index].url as NSURL,
-              cost: Int(image.size.width * image.size.height * 4))
-            found.append(result)
-            if tiles.isEmpty { tiles = [result] }
-          }
+        guard !finished || tiles.isEmpty else { return }
+        if !visible {
+          try? await Task.sleep(for: .milliseconds(120))
           guard !Task.isCancelled else { return }
-          found.sort {
-            let left = $0.score(frame), right = $1.score(frame)
-            return left == right ? $0.index < $1.index : left > right
-          }
-          tiles = Array(found.prefix(3))
-          finished = true
         }
+        await load()
       }
   }
 
-  private nonisolated static func analyse(_ image: UIImage, index: Int, compare: Bool) -> Tile {
-    var observation: VNImageAestheticsScoresObservation?
-    if compare, let bitmap = image.cgImage {
-      let request = VNCalculateImageAestheticsScoresRequest()
-      try? VNImageRequestHandler(cgImage: bitmap).perform([request])
-      observation = request.results?.first
+  private func load() async {
+    finished = false
+    var choices = Array(pictures.prefix(multiple ? 4 : 1))
+    if choices.isEmpty, let preview, let photo = try? await PhotoRequest.preview(preview) {
+      choices = [photo]
     }
-    return Tile(index: index, image: image, quality: observation?.overallScore ?? 0,
-      utility: observation?.isUtility ?? false)
+    guard !Task.isCancelled else { return }
+    captions = choices.map(\.caption)
+    let compare = multiple
+    let frame = format == .cover ? 0.71 : 1.02
+    let target = pixels
+    await withTaskGroup(of: Tile?.self) { group in
+      for (index, picture) in choices.enumerated() {
+        group.addTask {
+          guard let result = try? await PhotoRequest.discoveryArtwork.frame(
+            picture.url, pixels: target, compare: compare), !Task.isCancelled else { return nil }
+          return Tile(index: index, image: UIImage(cgImage: result.image),
+            quality: result.rating?.quality ?? 0, utility: result.rating?.utility ?? false)
+        }
+      }
+      var found = [Tile]()
+      var interim: Task<Void, Never>?
+      defer { interim?.cancel() }
+      for await result in group {
+        guard !Task.isCancelled, let result else { continue }
+        found.append(result)
+        // A slow companion photo should not delay the whole cover. Cached
+        // collections arrive together without flashing an arbitrary first tile.
+        if found.count == 1 && compare && tiles.isEmpty {
+          interim = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(180))
+            if !Task.isCancelled && tiles.isEmpty { tiles = [result] }
+          }
+        }
+      }
+      guard !Task.isCancelled else { return }
+      found.sort {
+        let left = $0.score(frame), right = $1.score(frame)
+        return left == right ? $0.index < $1.index : left > right
+      }
+      tiles = Array(found.prefix(3))
+      finished = true
+    }
   }
 
   private func tile(_ tile: Tile) -> some View {

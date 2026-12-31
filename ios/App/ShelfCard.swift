@@ -67,7 +67,7 @@ struct ShelfCard: View {
         guard let preview = try? await PhotoRequest.preview(page), !Task.isCancelled else { return }
         url = preview.url
       }
-      guard let image = try? await PhotoRequest.load(url, preview: true), !Task.isCancelled else { return }
+      guard let image = try? await PhotoRequest.discoveryPhoto(url, pixels: 360), !Task.isCancelled else { return }
       loaded = (request, image)
     }
   }

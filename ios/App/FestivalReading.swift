@@ -201,7 +201,7 @@ private struct ProgrammeImage: View {
     }.clipShape(.rect(cornerRadius: Measure.artRadius)).accessibilityHidden(true)
       .task(id: choice.photo?.url) {
         guard let url = choice.photo?.url else { return }
-        do { image = try await PhotoRequest.load(url) }
+        do { image = try await PhotoRequest.discoveryPhoto(url, pixels: 720) }
         catch { if !Task.isCancelled { failed = true } }
       }
   }
