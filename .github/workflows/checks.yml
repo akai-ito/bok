@@ -7,7 +7,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m unittest discover -s deploy/release
+      - run: |
+          python3 -m unittest discover -s deploy/release
+          python3 -m unittest discover -s deploy/monitoring
       - uses: astral-sh/setup-uv@v6
       - run: sudo apt-get update && sudo apt-get install -y libmagic1
       - working-directory: server/visual-lab

@@ -157,3 +157,49 @@ Optional notebook backup needs a dedicated private GitHub repository, GitHub CLI
 credentials. Set `PARALLAX_MEMORY_REPO=owner/repository` in `service.env`. Install
 [parallax-memory.timer](../deploy/parallax-memory.timer) alongside the services, reload
 systemd and enable it. It checks every five minutes and pushes committed notebook revisions.
+
+## Private Linux monitoring
+
+[Monitoring](../deploy/monitoring) runs on the Linux host independently of the Studio. The three
+containers use Docker Compose with host networking and bind to loopback only. Grafana trusts the
+local Tailscale Serve proxy for the server owner's login. It disables anonymous access, password
+login and automatic registration. Treat processes on the Linux machine as trusted. Never proxy
+Grafana through a public endpoint.
+
+Copy the tracked monitoring files into `~/.local/share/bok-monitoring` outside the release
+directories. The host must use the default Bok data directory, have one untagged Tailscale owner
+and have Docker Compose available. Keep the install directory private. Run the following as
+the service user inside that directory.
+
+```sh
+umask 077
+python3 prepare.py
+python3 dashboards.py
+docker compose config --quiet
+docker compose run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
+docker compose up -d
+tailscale serve --bg --https=8443 http://127.0.0.1:3000
+```
+
+Check that the port is free first. The API reads the independent `metrics.token` at startup.
+Prepare it before the first checked deployment, or restart the API after checking for active
+work. The token authorizes only GET /metrics. The collector never receives the owner bearer key.
+Grafana opens on the Linux host's private HTTPS name at port 8443. Both devices must sign in
+to Tailscale with the same owner account. The overview links to Intelligence, Background and Linux.
+
+Prometheus scrapes every 15 seconds and retains up to 15 days with a 1 GB size target. Per-process
+histograms start again after a restart. SQLite totals span API and worker processes. Hourly timing
+panels need new completed requests after collection starts. Empty panels mean no samples.
+Task health checks every 30 seconds detect exits or missing supervisor reports. They cannot prove
+that an individual task is making progress.
+
+Monitor changes are operator-installed. Copy only tracked files again, rerun the setup commands
+through Compose, and restart Prometheus for changes to its scrape config. To stop monitoring,
+remove only the 8443 route with `tailscale serve --https=8443 off` and run `docker compose down`
+inside the monitoring directory. Data and credentials remain on disk. Leave the phone route alone.
+
+For a private diagnostic on Linux, use `journalctl --user-unit=parallax.service -o cat`.
+The generated X-Request-ID is also the operation field on structured chat events. Model timing,
+tool result categories and command exit codes omit messages, arguments and output. Native Codex
+timings break down initialization, model listing, thread creation and wait for text. The last stage
+can include tool use. Full shell permissions are independent of monitoring.

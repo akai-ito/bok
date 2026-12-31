@@ -1,0 +1,85 @@
+name: bok-monitoring
+x-private: &private
+  network_mode: host
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+  logging:
+    driver: local
+    options: {max-size: "5m", max-file: "2"}
+
+services:
+  node:
+    <<: *private
+    # node_exporter 1.13.1
+    image: prom/node-exporter@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    pid: host
+    user: "65534:65534"
+    command:
+      - --web.listen-address=127.0.0.1:9100
+      - --path.rootfs=/host
+      - --collector.disable-defaults
+      - --collector.cpu
+      - --collector.loadavg
+      - --collector.meminfo
+      - --collector.filesystem
+      - --collector.filesystem.mount-points-include=^/(home)?$$
+      - --collector.netdev
+      - --collector.stat
+      - --collector.time
+    volumes:
+      - /:/host:ro,rslave
+
+  prometheus:
+    <<: *private
+    # Prometheus 3.17.0
+    image: prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    user: "${BOK_UID}:${BOK_GID}"
+    command:
+      - --web.listen-address=127.0.0.1:9090
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./metrics.token:/etc/prometheus/metrics.token:ro
+      - ./data/prometheus:/prometheus
+
+  grafana:
+    <<: *private
+    # Grafana 13.4.1
+    image: grafana/grafana@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
+    user: "${BOK_UID}:${BOK_GID}"
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: "3000"
+      GF_SERVER_DOMAIN: ${BOK_HOST}
+      GF_SERVER_ROOT_URL: https://${BOK_HOST}:8443/
+      GF_SECURITY_ADMIN_USER: ${BOK_LOGIN}
+      GF_SECURITY_ADMIN_EMAIL: ${BOK_LOGIN}
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/admin
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_AUTH_PROXY_ENABLED: "true"
+      GF_AUTH_PROXY_HEADER_NAME: Tailscale-User-Login
+      GF_AUTH_PROXY_HEADER_PROPERTY: username
+      GF_AUTH_PROXY_AUTO_SIGN_UP: "false"
+      GF_AUTH_PROXY_WHITELIST: 127.0.0.1
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/bok/overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_LOG_LEVEL: warn
+    volumes:
+      - ./admin.secret:/run/secrets/admin:ro
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - ./dashboards:/var/lib/bok:ro
+      - ./data/grafana:/var/lib/grafana

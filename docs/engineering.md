@@ -9,6 +9,8 @@ Run these checks from the repository root.
   uv run --frozen ruff check src tests &&
   uv run --frozen ruff format --check src tests &&
   uv run --frozen pytest -q)
+python3 -m unittest discover -s deploy/release
+python3 -m unittest discover -s deploy/monitoring
 swift test --package-path ios/Logic
 ```
 
@@ -41,3 +43,12 @@ and select Battery. The remaining capacity should change to 940 g. Return to
 Ridgeline and check that the slider kept its position. In a conversation, check
 a row while the answer streams, ask for another option and check that the first
 selection survives an update, a reconnect and a switch to calling.
+
+
+## Schema changes
+
+Add a new SQL revision to [migrations.py](../server/src/parallax/migrations.py). Keep previous
+revisions immutable. Every worker checks the same revision ledger and applies outstanding SQL
+under a single write lock. Preserve compatibility with the previous server during rollback.
+Exercise a populated old database, repeated startup and a failure before committing. Never copy
+a personal database into a checkout.

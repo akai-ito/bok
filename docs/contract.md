@@ -1,6 +1,6 @@
 # HTTP API
 
-Every request needs `Authorization: Bearer <access key>`. Use private HTTPS between devices.
+Every request needs `Authorization: Bearer <access key>`. Only GET /metrics also accepts a dedicated scrape key. Use private HTTPS between devices.
 Send `Content-Type: application/json` on every POST, including empty ones.
 See [setup](setup.md#setup-api) for activation and [access](tools.md) for grants and side effects.
 
@@ -22,7 +22,7 @@ See [setup](setup.md#setup-api) for activation and [access](tools.md) for grants
 | POST /v1/drafts/{id}/queued | Acknowledge an explicit queue result from the system mail composer |
 | GET /v1/status | Service version, Studio availability and the last state of each source |
 | GET /v1/usage?days=7 | Per-engine UTC aggregates, between 1 and 365 days |
-| GET /metrics | Prometheus counters and histograms for the current process |
+| GET /metrics | API histograms, aggregate worker and model counters, sync freshness and worker health |
 | GET /v1/search?q=paper&kind=mail | Literal substring search. Omit kind for all sources. Use limit and offset |
 | GET /v1/calendar?start=2030-05-01&end=2030-06-01 | Start inclusive, end exclusive. Up to 370 days, including events spanning the start |
 | GET /v1/threads/{id} | Last 100 turns in chronological order, with status and answer data |
@@ -213,3 +213,13 @@ The generic alert uses `bok_thread` or `bok_updates: true`. The service extensio
 `bok_preview` with a device-only shared key. The base64 payload holds a 12-byte nonce,
 AES-GCM ciphertext and tag, with the thread ID or `updates` as authenticated data.
 Temporary chats, drafts and quiet updates send no alert.
+
+
+## Usage timing
+
+`GET /v1/usage` groups by engine over UTC days. `calls` and `all_seconds` describe all
+metered calls and their mean duration. `timed_calls` counts calls with a known first output and
+completion time. `first` and `seconds` are averages over that same group. With no paired timings,
+`first` is null and `seconds` is the overall mean. Only historical groups with complete timing
+coverage enter the comparison. Token and error totals include all recorded calls. The dashboard
+filters paired timings to successful calls.
