@@ -12,7 +12,8 @@ struct SetupState: Decodable, Sendable {
     let signature: String
     let roles: [String: String]
 
-    var title: String {
+    var title: String { Self.title(for: id) }
+    static func title(for id: String) -> String {
       switch id {
       case "icloud": "iCloud"
       case "gmail": "Gmail"

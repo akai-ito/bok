@@ -986,6 +986,7 @@ struct SettingsView: View {
       if let connection = m.connection {
         Section("Bok") {
           NavigationLink("Accounts & automation") { SetupPreferences(connection: connection) }
+          NavigationLink("Attachment storage") { AttachmentStorage(connection: connection) }
           NavigationLink("Assistant, memory & contacts") { PersonalSettings() }
         }
       }

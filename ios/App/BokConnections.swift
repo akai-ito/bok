@@ -101,6 +101,9 @@ struct ProviderSettings: View {
           Section {
             Label(account.account ?? "Connected", systemImage: "checkmark.circle.fill")
               .foregroundStyle(Ink.success)
+            NavigationLink("Attachment storage") {
+              AttachmentStorage(connection: setup.connection, provider: id)
+            }
           }
           if id == "icloud", let state = setup.state {
             Section {
