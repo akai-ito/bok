@@ -114,9 +114,12 @@ class ReleaseTests(unittest.TestCase):
                 self.assertRaises(ValueError, check)
         with patch.dict(deploy, run_attempt=2):
             self.assertRaises(ValueError, check)
+        # The Mac jobs can skip. The two release checks themselves must pass.
         for job in jobs:
-            with patch.dict(job, conclusion="failure"):
-                self.assertRaises(ValueError, check)
+            for result in ("failure", "skipped", "cancelled", None):
+                with self.subTest(job=job["name"], result=result):
+                    with patch.dict(job, conclusion=result):
+                        self.assertRaises(ValueError, check)
 
     def test_unrelated_services_untouched(self):
         self.assertEqual(
