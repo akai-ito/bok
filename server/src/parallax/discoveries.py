@@ -101,8 +101,11 @@ def candidate(raw, topic, links=()):
 
 
 def research_prompt(topic, seen):
+    from .discovery_context import CATEGORIES
+
     return (
         INSTRUCTIONS
+        + CATEGORIES
         + """
 First identify the subject using web search. For these six categories ONLY, return a
 routing object {"research":"category"} with the appropriate lower-case value. A
@@ -210,8 +213,14 @@ async def research(db, topic, runner=run):
     ):
         return None
     if row["meta"].get("category") == "restaurant":
+        from .discovery_context import known_keys, selection_key
+
+        known = known_keys(db)
+        if db.get(selection_key(known, "restaurant", row["title"])):
+            return None
         restaurants.prefer_branch(row, [topic])
-        await restaurants.finish(row, subject, links)
+        if subject:
+            await restaurants.finish(row, subject, links)
     elif row["meta"].get("category") == "travel":
         await travel.finish(row, subject)
     elif row["meta"].get("category") in ("festival", "film"):
@@ -406,6 +415,9 @@ def backfill(db, previous, article, category):
             or meta.get("reading") == "hidden"
             or meta["state"] == "dismissed"
             or meta.get("restricted")
+            or meta.get("blocked")
+            or meta.get("category") != previous["meta"].get("category")
+            or prior.get(meta.get("category")) != before.get(meta.get("category"))
             or prior.get(category) != before.get(category)
             or prior.get("images") != before.get("images")
             or prior.get("references") != before.get("references")

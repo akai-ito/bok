@@ -150,3 +150,176 @@ async def test_real_gallery_needs_matching_publisher_and_discovered_menu(monkeyp
     details = row["meta"]["discovery"]
     assert details["restaurant"]["branches"][0]["menu"] == SITE + "menu"
     assert [pic["url"] for pic in details["images"]] == [SITE + "cake.jpg", SITE + "buns.jpg"]
+
+
+def test_verified_alternate_name_and_address_link_both_ways(tmp_path):
+    from parallax import guides
+
+    alias = {"name": "Boulangerie du Quai", "url": SITE + "guide"}
+    food = restaurants.article(
+        DATA | {"aliases": [alias, {"name": "Unseen", "url": SITE + "unseen"}]}, LINKS + [alias]
+    )
+    assert food["meta"]["discovery"]["restaurant"]["aliases"] == [alias]
+    place = {"title": alias["name"], "detail": "10 Wharf Street, York", "url": SITE}
+    assert restaurants.same_place(food, place)
+    assert not restaurants.same_place(food, place | {"detail": "10 Wharf Street, Oxford"})
+    assert not restaurants.same_place(food, place | {"title": "Unseen"})
+    club = guides.FORMATS["activity"].article(
+        {
+            "name": "Drawing Club",
+            "url": SITE,
+            "about": "Outdoor sketching.",
+            "place": place,
+            "firstTime": [{"title": "Folding chair", "detail": "Bring one.", "url": SITE}],
+            "connections": [place | {"detail": "Meet by the bakery door."}],
+        },
+        LINKS,
+    )
+    db = Store(tmp_path)
+    db.put([club, food])
+    for r in discoveries.shelf(db)["items"]:
+        link = r["meta"]["discovery"]["relatedProfiles"][0]
+        assert link["id"] != r["id"] and link["context"] == "Meet by the bakery door."
+        assert "relatedProfiles" not in db.get(r["id"])["meta"]["discovery"]
+    assert discoveries.respond(db, food["id"], "hidden")
+    assert all(
+        not r["meta"]["discovery"].get("relatedProfiles") for r in discoveries.shelf(db)["items"]
+    )
+
+
+async def test_responsive_listing_gallery_requires_observed_page_name_and_pixels(monkeypatch):
+    page = SITE + "photos"
+    photos = [
+        {"name": "Birch Bakery", "url": page},
+        {"name": "Birch Bakery", "url": SITE + "unseen"},
+    ]
+    data = DATA | {"branches": [BRANCH | {"illustratedPages": photos}]}
+    heading = "Birch Bakery"
+
+    async def fetch(url, *, image):
+        if image:
+            assert url in [SITE + "food.jpg", SITE + "blank.jpg"]
+            return (600, 800) if url.endswith("food.jpg") else None
+        assert url in (SITE, page)
+        if url == SITE:
+            return None
+        return f"""<h1>{heading}</h1><img width="0" height="0" alt="Restaurant image" src="food.jpg">
+        <img width="0" height="0" alt="Restaurant image" src="blank.jpg">
+        <img width="1" height="1" alt="ad" src="other.png">""".encode()
+
+    monkeypatch.setattr(restaurants.art, "fetch", fetch)
+    links = [*LINKS, {"url": page}]
+    for heading in ("Other Bakery", "Birch Bakery"):
+        row = restaurants.article(data, links)
+        await restaurants.finish(row, data, links)
+        images = row["meta"]["discovery"]["images"]
+        assert [p["url"] for p in images] == (
+            [SITE + "food.jpg"] if heading == "Birch Bakery" else []
+        )
+        if images:
+            assert images[0]["source"] == page
+
+
+async def test_corrected_article_reuses_id_and_repeated_mail_without_web(tmp_path):
+    from parallax import discovery_context as ctx
+
+    db = Store(tmp_path)
+    setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
+    food = restaurants.article(DATA | {"aliases": [{"name": "Pain doré", "url": SITE}]}, LINKS)
+    key = ctx.topic_key("venue", "Birch Bakery, York")
+    original = food | {
+        "id": key,
+        "meta": food["meta"]
+        | {
+            "topic": "Birch Bakery, York",
+            "category": "venue",
+            "discovery": {
+                "venue": {},
+                "references": [],
+                "images": [],
+                "origins": ["first"],
+                "followUps": [],
+            },
+        },
+    }
+    db.put([original])
+    discoveries.respond(db, key, "saved")
+    discoveries.respond(db, key, "love")
+    discoveries.respond(db, key, "read")
+    assert discoveries.backfill(db, original, food, "restaurant")
+    assert discoveries.shelf(db)["items"][0]["meta"]["category"] == "restaurant"
+    assert ctx.topic_category(db.get(key)) == "restaurant"
+    assert db.get(identifier("saved", key))["meta"]["category"] == "restaurant"
+    msg = {
+        "id": "next",
+        "kind": "mail",
+        "title": "Meet at Pain dore",
+        "date": stamp(),
+        "source": "Example",
+        "body": "Meet at Pain dore",
+        "meta": {},
+    }
+    db.put([msg])
+
+    async def runner(mode, query, prompt, **opts):
+        assert mode == "studio" and not opts["search"]
+        assert "meeting point" in prompt and "coffee houses" in prompt
+        yield {
+            "type": "delta",
+            "text": json.dumps(
+                [
+                    {
+                        "item": 1,
+                        "category": "restaurant",
+                        "subject": "Pain dore",
+                        "public": True,
+                        "why": "A meeting point.",
+                    }
+                ]
+            ),
+        }
+
+    await consider(tmp_path, db, {"new": [msg]}, runner)
+    assert len(discoveries.shelf(db)["items"]) == 1
+    m = db.get(key)["meta"]
+    assert m["discovery"]["origins"] == ["first", "next"] and m["loved"] and m["reading"] == "read"
+
+
+@pytest.mark.parametrize(
+    ("food", "address", "kind"),
+    [
+        (False, BRANCH["address"], "venue"),
+        (True, BRANCH["address"], "restaurant"),
+        (True, "1 Other St, Bath", "venue"),
+    ],
+)
+async def test_only_confirmed_contradiction_reopens_research(
+    tmp_path, monkeypatch, food, address, kind
+):
+    from parallax import guides
+
+    turns = []
+
+    async def fake(mode, topic, prompt, **opts):
+        turns.append(prompt)
+        info = {
+            "name": "Birch Bakery",
+            "url": SITE,
+            "about": "Baking by the river.",
+            "foodBusiness": food,
+            "place": {"title": "Birch Bakery", "detail": address, "url": SITE},
+            "visit": [{"title": "Visit", "detail": "Walk from the bridge.", "url": SITE}],
+        }
+        yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
+        yield {
+            "type": "delta",
+            "text": json.dumps({"venue": info} if len(turns) == 1 else {"restaurant": DATA}),
+        }
+
+    async def no_photos(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(restaurants.art, "fetch", no_photos)
+    row = await guides.research(Store(tmp_path), "Birch Bakery", fake, "venue")
+    assert row["meta"]["category"] == kind
+    assert len(turns) == (2 if food else 1)

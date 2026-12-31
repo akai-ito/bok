@@ -76,6 +76,9 @@ where the next date is published. Do not mistake an old meet for a regular fixtu
 """,
     "venue": """
 Return only {"venue":{...}}. Let someone picture being there. Use its ordinary name.
+If direct evidence shows the place itself is primarily a café, restaurant, bar or
+bakery, add foodBusiness: true inside venue and cite its name and exact location
+in place. Never set this for an attraction, museum or theatre that has a café.
 Make the setting vivid with an exact sight, object, sound, seat or view. Give place,
 action (official visit or ticket page), and lists:
 highlights (3–5 particular things to seek out with individual illustrated pages; say
@@ -284,12 +287,27 @@ async def research(db, topic, runner, kind, previous=None):
         return obj[kind], links
 
     result = await generate(db, topic, prompt(kind, topic, previous), runner, parse)
-    if result:
-        return await complete(db, runner, kind, *result, previous)
+    if not result:
+        return None
+    row = await complete(db, runner, kind, *result, previous)
+    # A contradiction in the research itself is the only reason to take a
+    # second path. No classification round on routine discoveries.
+    if kind == "venue" and not previous and result[0].get("foodBusiness") is True:
+        from . import restaurants
+
+        place = row["meta"]["discovery"]["venue"].get("place")
+        if place:
+            food = await restaurants.research(db, topic, runner, previous=row)
+            if food and restaurants.same_place(food, place):
+                return food
+    return row
 
 
 def connect(items):
     """Resolve only cited, exact names on the visible shelf, in both directions."""
+    from . import restaurants
+
+    dining = {}
     by_name = {}
     places = {}
     visible = {}
@@ -298,8 +316,9 @@ def connect(items):
         details = meta.get("discovery") or {}
         kind = meta.get("category")
         if (
-            kind not in GUIDES
+            (kind not in GUIDES and kind != "restaurant")
             or not details.get(kind)
+            or meta.get("blocked")
             or meta.get("restricted")
             or meta.get("reading") == "hidden"
             or meta.get("state") == "dismissed"
@@ -307,6 +326,9 @@ def connect(items):
             continue
         key = item["id"]
         visible[key] = details, details[kind]
+        if kind == "restaurant":
+            dining[key] = item
+            continue
         if kind == "venue" and (place := details[kind].get("place")):
             places.setdefault((place["url"], art._words(place["detail"])), set()).add(key)
         for name in (item["title"], meta.get("topic")):
@@ -318,6 +340,17 @@ def connect(items):
             yield record, by_name.get(art._words(record["title"]), set())
         if place := info.get("place"):
             yield place, places.get((place["url"], art._words(place["detail"])), set())
+            targets = {key for key, item in dining.items() if restaurants.same_place(item, place)}
+            if targets:
+                record = next(
+                    (
+                        c
+                        for c in info.get("connections", [])
+                        if art._words(c["title"]) == art._words(place["title"])
+                    ),
+                    place,
+                )
+                yield record, targets
 
     for key, (_, info) in visible.items():
         for record, matches in relationships(info):
