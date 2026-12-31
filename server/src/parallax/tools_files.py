@@ -88,3 +88,51 @@ def remove_export(home, path):
         pass
     finally:
         os.close(directory)
+
+
+def media_type(value: str) -> str:
+    """Keep provider-supplied parameters and invalid characters out of HTTP headers."""
+    mime = value.partition(";")[0].strip()
+    if re.fullmatch(r"[\w.+-]+/[\w.+-]+", mime, flags=re.ASCII):
+        return mime
+    return "application/octet-stream"
+
+
+def object_path(home: Path, digest: str) -> Path:
+    """Only the catalogue can supply a digest. Client filenames never become storage paths."""
+    root = home / "files"
+    if not re.fullmatch(r"[0-9a-f]{64}", digest) or root.is_symlink():
+        raise MailError("Invalid file store.")
+    return root / digest
+
+
+def store(home: Path, data: bytes) -> str:
+    """Publish immutable content atomically. Concurrent identical writes share one file."""
+    import hashlib
+    import tempfile
+
+    digest = hashlib.sha256(data).hexdigest()
+    path = object_path(home, digest)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    if not path.exists():
+        with tempfile.NamedTemporaryFile(dir=path.parent) as draft:
+            draft.write(data)
+            draft.flush()
+            os.fsync(draft.fileno())
+            try:
+                os.link(draft.name, path)
+            except FileExistsError:
+                pass
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != len(data):
+        raise MailError("File storage check failed.")
+    return digest
+
+
+def collect(db) -> None:
+    """Only reclaim committed removals. Never drop bytes still shared by any other owner."""
+    with db.db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for (digest,) in conn.execute("SELECT sha256 FROM file_garbage LIMIT 100").fetchall():
+            if not conn.execute("SELECT 1 FROM files WHERE sha256=?", (digest,)).fetchone():
+                object_path(db.path.parent, digest).unlink(missing_ok=True)
+            conn.execute("DELETE FROM file_garbage WHERE sha256=?", (digest,))

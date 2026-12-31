@@ -16,7 +16,7 @@ from time import monotonic, sleep
 
 import httpx
 
-from . import chat_images, chat_unread, mailbox, setup, tools_files
+from . import archive, chat_images, chat_unread, mailbox, setup, tools_files
 from .mail import agenda, identifier
 from .store import Store
 
@@ -112,7 +112,7 @@ async def download(home, row, fetch, *, propagate=False):
 def linked_at(db, provider):
     with db.db() as conn:
         entry = conn.execute(
-            "SELECT value FROM preferences WHERE key=?", ("history.start." + provider,)
+            "SELECT linked_at FROM accounts WHERE provider=?", (provider,)
         ).fetchone()
     return datetime.fromisoformat(entry[0]) if entry else None
 
@@ -126,12 +126,14 @@ def store_message(db, row, *, catchup=False):
         return
     # Link and background grants can start at different times. A delayed callback
     # before either boundary must not trigger a turn.
+    from .database.settings import attention_enabled
+
     with db.db() as conn:
-        starts = conn.execute(
-            "SELECT value FROM preferences WHERE key IN ('attention.start',?)",
-            ("history.start." + row["source"].lower(),),
-        ).fetchall()
-    live = all(row["date"] >= r[0] for r in starts if r[0] != "now")
+        account = conn.execute(
+            "SELECT linked_at FROM accounts WHERE provider=?", (row["source"].lower(),)
+        ).fetchone()
+        starts = [attention_enabled(conn), account[0] if account else None]
+    live = all(row["date"] >= when for when in starts if when and when != "now")
     db.put([row], live=live and (not previous or previous["body"] != row["body"]))
     if previous:
         path = previous["meta"].get("media", {}).get("path")
@@ -169,7 +171,7 @@ def telegram_row(msg, channel, title, routing=None):
     attachment = None
     if isinstance(msg.media, (types.MessageMediaPhoto, types.MessageMediaDocument)) and msg.file:
         mime = msg.file.mime_type or "application/octet-stream"
-        if not mime.startswith(("audio/", "video/")) and not msg.sticker:
+        if not msg.sticker:
             attachment = media(
                 msg.file.name or ("image" if mime.startswith("image/") else "document"),
                 mime,
@@ -204,10 +206,12 @@ def telegram_row(msg, channel, title, routing=None):
 
 async def import_dialog(db, client, dialog, cutoff, choice, linked, deletions=None):
     # After a complete scan, read only newer history on reconnect. Live updates win races.
-    key = "telegram.history." + identifier(dialog.id)
+    key = identifier(dialog.id)
     routing = telegram_chat(dialog.entity)
     with db.db() as conn:
-        saved = conn.execute("SELECT value FROM preferences WHERE key=?", (key,)).fetchone()
+        saved = conn.execute(
+            "SELECT scope,last_id FROM telegram_history WHERE chat_id=?", (key,)
+        ).fetchone()
         # Align previously imported direct chats and public links without replaying messages.
         patch = {
             "conversation_username": None,
@@ -217,9 +221,9 @@ async def import_dialog(db, client, dialog, cutoff, choice, linked, deletions=No
             **routing,
         }
         conn.execute(
-            """UPDATE records SET meta=json_patch(meta, CASE
+            """UPDATE messages SET meta=json_patch(meta, CASE
                 WHEN ? AND NOT json_extract(meta,'$.outgoing') THEN ? ELSE ? END)
-               WHERE kind='message' AND source='Telegram' AND json_extract(meta,'$.chat')=?
+               WHERE kind='message' AND source='Telegram' AND chat_id=?
                AND (json_extract(meta,'$.group') IS NOT ?
                     OR json_extract(meta,'$.self_chat') IS NOT ?
                     OR json_extract(meta,'$.conversation_username') IS NOT ?
@@ -237,7 +241,7 @@ async def import_dialog(db, client, dialog, cutoff, choice, linked, deletions=No
         )
     last = 0
     if saved:
-        previous, watermark = json.loads(saved[0])
+        previous, watermark = saved
         if previous == choice:
             last = watermark
     rows = []
@@ -274,7 +278,8 @@ async def import_dialog(db, client, dialog, cutoff, choice, linked, deletions=No
     flush()
     with db.db() as conn:
         conn.execute(
-            "INSERT OR REPLACE INTO preferences VALUES(?,?)", (key, json.dumps([choice, newest]))
+            "INSERT OR REPLACE INTO telegram_history(chat_id,scope,last_id) VALUES(?,?,?)",
+            (key, choice, newest),
         )
     return count
 
@@ -284,7 +289,7 @@ def pending_telegram_images(db, cutoff):
     pending = {}
     with db.db() as conn:
         for key, chat, when in conn.execute(
-            """SELECT id,json_extract(meta,'$.chat'),date FROM records
+            """SELECT id,chat_id,date FROM messages
                WHERE source='Telegram' AND kind='message' AND date>=?
                AND json_extract(meta,'$.media.status')=?
                AND json_extract(meta,'$.media.mime') LIKE 'image/%'
@@ -336,11 +341,11 @@ async def recover_telegram_image(db, msg, peer, key, linked, allowed):
         # bypasses store_message and therefore never queues assistant work.
         with db.db() as conn:
             changed = conn.execute(
-                """UPDATE records SET meta=json_set(meta,'$.media',json(?))
+                """UPDATE messages SET meta=json_set(meta,'$.media',json(?))
                    WHERE id=? AND kind='message' AND source='Telegram' AND date=? AND body=?
                    AND json_extract(meta,'$.media')=json(?)
-                   AND EXISTS (SELECT 1 FROM preferences WHERE key='history.start.telegram'
-                               AND value=?)""",
+                   AND EXISTS (SELECT 1 FROM accounts WHERE provider='telegram'
+                               AND linked_at=?)""",
                 (
                     json.dumps(saved),
                     key,
@@ -407,7 +412,7 @@ async def telegram_images(db, client, dialogs, linked, choice):
             if missing and allowed():
                 with db.db() as conn:
                     conn.executemany(
-                        """UPDATE records SET meta=json_set(meta,'$.media.status','Photo unavailable')
+                        """UPDATE messages SET meta=json_set(meta,'$.media.status','Photo unavailable')
                            WHERE source='Telegram' AND kind='message' AND id=?
                            AND json_extract(meta,'$.media.path') IS NULL
                            AND json_extract(meta,'$.media.status')=?""",
@@ -448,7 +453,9 @@ async def telegram_live(db, msg, row, *, catchup=False, deletions=None, peer=Non
                 meta["quote"] = original.message[:4000]
         except (errors.RPCError, OSError, ValueError):
             meta["quote_unavailable"] = True
-    await download(db.path.parent, row, lambda: msg.download_media(file=bytes))
+    # Audio and video are archive-only. Keep the established image/document cache.
+    if not archive.recording(row) or archive.requested(db, row):
+        await download(db.path.parent, row, lambda: msg.download_media(file=bytes))
     if deletions and deletions.deleted(peer, msg.id):
         if path := meta.get("media", {}).get("path"):
             tools_files.remove_export(db.path.parent, path)
@@ -567,6 +574,7 @@ async def read_telegram(db, watch=False):
             listener = asyncio.ensure_future(client.run_until_disconnected())
             photos = asyncio.create_task(chat_images.refresh(db, "Telegram", peers, picture))
             images = asyncio.create_task(telegram_images(db, client, dialogs, linked, choice))
+            attachments = asyncio.create_task(archive.telegram_worker(db, client, dialogs))
             counts = asyncio.create_task(unread.refresh(client))
             try:
                 await monitor_connection(db, "Telegram", [listener], lambda: client.is_connected())
@@ -575,8 +583,11 @@ async def read_telegram(db, watch=False):
                 listener.cancel()
                 photos.cancel()
                 images.cancel()
+                attachments.cancel()
                 counts.cancel()
-                await asyncio.gather(listener, photos, images, counts, return_exceptions=True)
+                await asyncio.gather(
+                    listener, photos, images, attachments, counts, return_exceptions=True
+                )
             raise ConnectionError("Telegram disconnected.")
     except (errors.ServerError, errors.TimedOutError) as error:
         raise ConnectionError("Telegram unavailable.") from error
@@ -612,13 +623,15 @@ def wa_details(message):
     text = content.conversation or content.extendedTextMessage.text
     context = content.extendedTextMessage.contextInfo
     meta = {}
-    for field in ("imageMessage", "documentMessage"):
+    for field in ("imageMessage", "documentMessage", "audioMessage", "videoMessage"):
         if content.HasField(field):
             item = getattr(content, field)
+            if getattr(item, "viewOnce", False):
+                return None
             name = (
                 getattr(item, "fileName", "")
                 or getattr(item, "title", "")
-                or ("image" if field == "imageMessage" else "document")
+                or field.removesuffix("Message")
             )
             context = item.contextInfo
             meta["media"] = media(name, item.mimetype, item.fileLength)
@@ -630,7 +643,7 @@ def wa_details(message):
                 and (pattern := image_signature(item.JPEGThumbnail))
             ):
                 meta["media"]["visual"] = pattern
-            text = (item.caption + "\n[" + name + "]").strip()
+            text = (getattr(item, "caption", "") + "\n[" + name + "]").strip()
             break
     for field in ("eventMessage", "eventInviteMessage"):
         if content.HasField(field):
@@ -818,7 +831,7 @@ def fingerprint_downloads(db):
     # Files received before cross-chat matching shipped have no hashes yet.
     with db.db() as conn:
         files = conn.execute("""SELECT id,json_extract(meta,'$.media.path'),json_extract(meta,'$.media.mime')
-            FROM records WHERE kind='message' AND json_extract(meta,'$.media.path') IS NOT NULL
+            FROM messages WHERE kind='message' AND json_extract(meta,'$.media.path') IS NOT NULL
             AND json_extract(meta,'$.media.sha256') IS NULL""").fetchall()
     for mid, path, mime in files:
         try:
@@ -830,7 +843,7 @@ def fingerprint_downloads(db):
             patch["visual"] = signature
         with db.db() as conn:
             conn.execute(
-                """UPDATE records SET meta=json_patch(meta,?) WHERE id=?
+                """UPDATE messages SET meta=json_patch(meta,?) WHERE id=?
                 AND json_extract(meta,'$.media.path')=? AND json_extract(meta,'$.media.sha256') IS NULL""",
                 (json.dumps({"media": patch}), mid, path),
             )
@@ -856,7 +869,7 @@ def refresh_whatsapp(db):
         }
     with db.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        rows = conn.execute("""SELECT * FROM records WHERE source='WhatsApp' AND kind='message'
+        rows = conn.execute("""SELECT * FROM messages WHERE source='WhatsApp' AND kind='message'
             AND id NOT IN (SELECT record FROM attention WHERE status IN ('pending','working'))""")
         for current in rows:
             row = db.unpack(current)
@@ -870,7 +883,7 @@ def refresh_whatsapp(db):
             identify_whatsapp(row, directory)
             if row["title"] != current["title"] or meta != json.loads(current["meta"]):
                 conn.execute(
-                    "UPDATE records SET title=?,meta=? WHERE id=?",
+                    "UPDATE messages SET title=?,meta=? WHERE id=?",
                     (row["title"], json.dumps(meta), row["id"]),
                 )
     return directory
@@ -879,8 +892,8 @@ def refresh_whatsapp(db):
 def known_title(db, jid):
     with db.db() as conn:
         known = conn.execute(
-            """SELECT title FROM records WHERE source='WhatsApp' AND kind='message'
-            AND json_extract(meta,'$.chat')=? AND title NOT IN (?, 'WhatsApp chat', 'WhatsApp group')
+            """SELECT title FROM messages WHERE source='WhatsApp' AND kind='message'
+            AND chat_id=? AND title NOT IN (?, 'WhatsApp chat', 'WhatsApp group')
             ORDER BY date DESC LIMIT 1""",
             (identifier("WhatsApp", jid), jid.partition("@")[0]),
         ).fetchone()
@@ -1035,7 +1048,8 @@ async def read_whatsapp(home, db, seconds):
                 if row["date"] >= history_cutoff(setup.load(home)["history"]).isoformat():
                     db.put([row], insert_only=True)
                 return
-            await download(home, row, lambda: client.download_any(wa_content(event.Message)))
+            if not archive.recording(row) or archive.requested(db, row):
+                await download(home, row, lambda: client.download_any(wa_content(event.Message)))
             store_message(db, row)
             count += 1
             db.status("WhatsApp", count, "Receiving")

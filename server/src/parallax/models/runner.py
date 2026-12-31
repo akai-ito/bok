@@ -11,7 +11,7 @@ from pydantic import BaseModel, ValidationError
 
 from parallax.prompts import sections
 
-from . import codex, metrics, routing, studio
+from . import codex, metrics, preferences, routing, studio
 from .errors import ModelError, ModelTimeout, ModelUnavailable, Reason, RejectedResponse
 from .types import Event, Evidence, Model, Provider, Task
 
@@ -39,7 +39,9 @@ async def _provider_events(
             raise ModelUnavailable("Configure the Studio endpoint first.")
         route = {"type": "tool", "ref": "route"}
         yield dict(route, label="Choosing a model", state="started")
-        choice, confidence = await routing.route(query, recent)
+        choice, confidence = await routing.route(
+            query, recent, timeout_seconds=model.routing_timeout_seconds
+        )
         provider = Provider(choice)
         yield dict(
             route,
@@ -59,7 +61,14 @@ async def _provider_events(
         ):
             from parallax.public_search import Lookup
 
-            lookup = Lookup(model.lookup_model or routing.DEFAULT_MODEL, query, tools.public_topics)
+            public = preferences.resolve(tools.db, Task.PUBLIC_LOOKUP)
+            lookup = Lookup(
+                public.model,
+                query,
+                tools.public_topics,
+                reasoning=public.reasoning,
+                timeout_seconds=public.timeout_seconds,
+            )
         source = studio.stream(
             input,
             "off" if automatic else effort,

@@ -125,9 +125,9 @@ def test_cursor_scope_catchup_and_validity(tmp_path, account):
     cfg, box = account
     db = Store(tmp_path)
     with db.db() as conn:
-        conn.execute(
-            "INSERT INTO preferences VALUES('attention.start','2022-01-01T00:00:00+00:00')"
-        )
+        from parallax.database.settings import set_attention
+
+        set_attention(conn, True, since="2022-01-01T00:00:00+00:00")
     assert mail.import_folder(db, box, cfg, "INBOX", False) == 1
     assert mail.import_folder(db, box, cfg, "INBOX", False) == 0
     assert box.searches[-1] == ["UID", "2:*"]
@@ -205,7 +205,7 @@ def test_draft_verified_not_duplicated_or_sent(account):
     assert box.writes == ["append"]
 
 
-def test_short_message_with_large_attachment(tmp_path, account):
+def test_short_message_with_large_attachment(tmp_path, account, onboarded):
     _, box = account
     big = letter()
     big.add_attachment(b"x" * 300000, maintype="image", subtype="png", filename="large.png")
@@ -225,7 +225,7 @@ def test_short_message_with_large_attachment(tmp_path, account):
         assert box.readonly and not box.writes
 
 
-def test_review_requires_exact_preview(tmp_path, account):
+def test_review_requires_exact_preview(tmp_path, account, onboarded):
     _, box = account
     key = "k" * 40
     app = make_app(tmp_path, key)
@@ -390,9 +390,9 @@ def test_restart_in_snapshot_never_enqueues_history(tmp_path, account, monkeypat
     cfg, box = account
     db = Store(tmp_path)
     with db.db() as conn:
-        conn.execute(
-            "INSERT INTO preferences VALUES('attention.start','2022-01-01T00:00:00+00:00')"
-        )
+        from parallax.database.settings import set_attention
+
+        set_attention(conn, True, since="2022-01-01T00:00:00+00:00")
     box.folders["INBOX"] = {i: letter().as_bytes() for i in range(1, 61)}
     fetch = box.fetch
 
@@ -410,7 +410,9 @@ def test_restart_in_snapshot_never_enqueues_history(tmp_path, account, monkeypat
         assert conn.execute("SELECT count(*) FROM attention").fetchone()[0] == 0
 
 
-def test_draft_context_finds_children_ignores_unsent_and_preserves_pending(tmp_path, account):
+def test_draft_context_finds_children_ignores_unsent_and_preserves_pending(
+    tmp_path, account, onboarded
+):
     import base64
 
     from parallax import mail_routes
@@ -501,9 +503,9 @@ async def test_removed_mail_does_not_stop_the_queue(tmp_path, account):
     cfg, box = account
     db = Store(tmp_path)
     with db.db() as conn:
-        conn.execute(
-            "INSERT INTO preferences VALUES('attention.start','2022-01-01T00:00:00+00:00')"
-        )
+        from parallax.database.settings import set_attention
+
+        set_attention(conn, True, since="2022-01-01T00:00:00+00:00")
     box.select_folder("INBOX", True)
     row = mail.fetch_rows(box, cfg, "INBOX", box.validity, [1])[0]
     db.put([row], live=True)
@@ -521,9 +523,9 @@ def test_draft_flag_in_watched_folder_is_never_queued(tmp_path, account):
     cfg, box = account
     db = Store(tmp_path)
     with db.db() as conn:
-        conn.execute(
-            "INSERT INTO preferences VALUES('attention.start','2022-01-01T00:00:00+00:00')"
-        )
+        from parallax.database.settings import set_attention
+
+        set_attention(conn, True, since="2022-01-01T00:00:00+00:00")
     mail.import_folder(db, box, cfg, "Sent", True)
     box.flags.add(b"\\Draft")
     box.folders["Sent"][1] = letter().as_bytes()
@@ -572,7 +574,6 @@ def test_repeat_history_skips_known_bodies_and_duplicate_labels(tmp_path, accoun
     initial = list(tools.mail_history(tmp_path, "gmail", None))
     assert len(initial) == 2
     with db.db() as c:
-        c.execute("CREATE TABLE learned(source TEXT,id TEXT, PRIMARY KEY(source,id))")
         c.executemany("INSERT INTO learned VALUES('gmail',?)", [(r["id"],) for r in initial])
 
     fetched = []
@@ -733,7 +734,7 @@ def test_watch_reconnects_after_tls_eof(tmp_path, monkeypatch):
     assert waits == [1]
 
 
-def test_long_body_exact_text_and_paged_context(tmp_path, account):
+def test_long_body_exact_text_and_paged_context(tmp_path, account, onboarded):
     from parallax import tools
 
     _, box = account
@@ -764,7 +765,7 @@ def test_long_body_exact_text_and_paged_context(tmp_path, account):
     )
 
 
-def test_search_hit_works_in_mail_routes_without_cached_row(tmp_path, account):
+def test_search_hit_works_in_mail_routes_without_cached_row(tmp_path, account, onboarded):
     from parallax import tools
 
     _, box = account
@@ -818,7 +819,7 @@ def test_historical_mail_moved_back_to_inbox_is_not_new(tmp_path, account, monke
         assert c.execute("SELECT count(*) FROM attention").fetchone()[0] == 0
 
 
-def test_native_mail_reader_is_passive_and_previews_are_transient(tmp_path, account):
+def test_native_mail_reader_is_passive_and_previews_are_transient(tmp_path, account, onboarded):
     import base64
     import io
 
@@ -931,7 +932,7 @@ def test_discovery_rejects_wrong_or_ambiguous_copies(tmp_path, account):
     assert not box.writes and box.readonly
 
 
-def test_account_drafts_live_paginated_and_distinct_from_reviews(tmp_path, account):
+def test_account_drafts_live_paginated_and_distinct_from_reviews(tmp_path, account, onboarded):
     _, box = account
     box.folders["Drafts"] = {i: letter().as_bytes() for i in range(1, 32)}
     key = "k" * 40

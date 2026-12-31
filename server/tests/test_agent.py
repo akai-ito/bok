@@ -8,10 +8,11 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from parallax import agent, api, attention, backup, learning, memory, setup, sources, store
+from parallax.database.settings import save as save_settings
 
 
 def ready(home, **choices):
-    setup.auth.save(home / "setup.json", setup.DEFAULTS | {"complete": True} | choices)
+    save_settings(home, {"complete": True} | choices)
 
 
 def client(home):
@@ -109,7 +110,7 @@ def test_shell_access_scoped_and_revoked(tmp_path):
     ready(tmp_path, background_full=True)
     assert not chat.call("shell", args)[2]
     assert not worker.call("shell", args)[2]
-    assert not worker.call("publish_file", {"path": "../setup.json"})[2]
+    assert not worker.call("publish_file", {"path": "../bok.sqlite"})[2]
 
 
 @pytest.mark.parametrize("fmt", ["PNG", "PDF"])
@@ -135,8 +136,6 @@ async def test_history_is_learning_only_and_resumes(tmp_path, monkeypatch, fake_
     ]
     db.put(rows, insert_only=True)
     (tmp_path / "history-exclusions.txt").write_text("private term")
-    with db.db() as c:
-        c.execute("CREATE TABLE learned(source TEXT,id TEXT, PRIMARY KEY(source,id))")
     monkeypatch.setattr(learning, "available", lambda *a: {"Telegram"})
     prompts = []
 
@@ -155,7 +154,7 @@ async def test_history_is_learning_only_and_resumes(tmp_path, monkeypatch, fake_
 
 
 def test_fresh_setup_blocks_models_and_mail(tmp_path):
-    setup.auth.save(tmp_path / "setup.json", {"complete": False})
+    save_settings(tmp_path, {"complete": False})
     with client(tmp_path) as c:
         assert c.get("/v1/setup").json()["complete"] is False
         assert c.post("/v1/chat", json={"question": "Hello"}).status_code == 409
@@ -178,9 +177,7 @@ def test_restoring_cancelled_event_makes_it_busy():
 def test_history_excludes_live_messages_even_when_actions_are_off(tmp_path):
     db = store.Store(tmp_path)
     with db.db() as c:
-        c.execute(
-            "INSERT INTO preferences VALUES('history.start.telegram','2026-01-01T00:00:00+00:00')"
-        )
+        c.execute("INSERT INTO accounts VALUES('telegram','2026-01-01T00:00:00+00:00')")
     db.put(
         [
             sources.record(

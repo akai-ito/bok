@@ -342,7 +342,10 @@ def export_part(home, client, cfg, ref, number):
     available = drafts.parts(drafts.original(client, cfg, ref))
     if number not in available:
         raise MailError("Open this message to list its MIME part numbers.")
-    part = available[number]
+    return export_native(home, available[number])
+
+
+def export_native(home, part):
     result = tools_files.export(
         home, part.get_payload(decode=True), part.get_filename(), part.get_content_type()
     )

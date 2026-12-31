@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from parallax import mail, mailbox, memory, models, setup, tools, tools_contacts
-from parallax.models import Task, routing
+from parallax.models import Task, preferences
 from parallax.prompts import BACKGROUND, json_input
 from parallax.prompts import background as prompts
 from parallax.store import stamp
@@ -53,7 +53,7 @@ def calendar(cfg, days):
 def cutoff(db, provider):
     with db.db() as c:
         r = c.execute(
-            "SELECT value FROM preferences WHERE key=?", ("history.start." + provider.lower(),)
+            "SELECT linked_at FROM accounts WHERE provider=?", (provider.lower(),)
         ).fetchone()
     return r[0] if r else stamp()
 
@@ -72,7 +72,7 @@ def records(home, db, provider, days, *, learned=None):
         while True:
             with db.db() as c:
                 rows = c.execute(
-                    """SELECT rowid,* FROM records WHERE kind='message'
+                    """SELECT rowid,* FROM messages WHERE kind='message'
                     AND source=? AND date>=? AND date<? AND rowid>? ORDER BY rowid LIMIT 500""",
                     (provider, since, until, cursor),
                 ).fetchall()
@@ -123,11 +123,7 @@ def batches(home, db, provider, days):
 async def study(home, db, provider, cfg):
     days = int(cfg["history"]) if cfg["history"] != "all" else None
     messaging = provider in ("WhatsApp", "Telegram")
-    mode = (
-        cfg["messaging_model" if messaging else "mail_model"]
-        if messaging or provider in mailbox.HOSTS
-        else "codex"
-    )
+    task = Task.MESSAGE_LEARNING if messaging else Task.LEARNING
     stream = batches(home, db, provider, days)
     path = Path("patterns") / (provider + ".md")
     root = home / "memory"
@@ -142,13 +138,15 @@ async def study(home, db, provider, cfg):
         prompt = prompts.learning(
             provider=provider, previous_reference=before, history=list(batch.values())
         )
+        options = preferences.resolve(db, task)
         answer = await models.generate(
-            task=Task.LEARNING,
-            model=routing.selected(provider=mode, hosted_model=routing.defaults(db)["chat"]),
+            task=task,
+            model=options.selected(),
             base_instructions=BACKGROUND,
             instructions=prompt.instructions,
             input=prompt.input,
-            timeout_seconds=20 * 60,
+            timeout_seconds=options.timeout_seconds,
+            max_attempts=options.max_attempts,
         )
         if setup.load(home) != cfg or provider not in available(home, db):
             return False
@@ -186,8 +184,6 @@ def available(home, db):
 
 
 async def learn(home, db):
-    with db.db() as c:
-        c.execute("CREATE TABLE IF NOT EXISTS learned(source TEXT,id TEXT,PRIMARY KEY(source,id))")
     checked = {}
     while True:
         cfg = setup.load(home)
@@ -200,7 +196,7 @@ async def learn(home, db):
                     with db.db() as c:
                         rev += str(
                             c.execute(
-                                "SELECT max(rowid) FROM records WHERE kind='message' AND source=? AND date < ?",
+                                "SELECT max(rowid) FROM messages WHERE kind='message' AND source=? AND date < ?",
                                 (provider, cutoff(db, provider)),
                             ).fetchone()[0]
                         )

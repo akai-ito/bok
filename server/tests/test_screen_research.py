@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from parallax import discoveries, festivals, films, screen_research, setup_auth
+from parallax import discoveries, festivals, films, screen_research
+from parallax.database.settings import save as save_settings
 from parallax.discovery_context import consider
 from parallax.mail import identifier
 from parallax.models import ModelError
@@ -67,7 +68,7 @@ def test_film_drops_unobserved_trailer_partial_order_and_invitation():
 @pytest.mark.parametrize(("module", "data"), [(festivals, FEST), (films, MOVIE)])
 async def test_both_paths_and_saved_backfill(tmp_path, monkeypatch, module, data, fake_model):
     db = Store(tmp_path)
-    setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
+    save_settings(tmp_path, {"complete": True, "background": True})
     c = module.CATEGORY
 
     async def runner(mode, query, payload, **opts):

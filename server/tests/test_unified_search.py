@@ -5,13 +5,14 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import agent, api, memory, setup, store, tools
+from parallax import agent, api, memory, store, tools
+from parallax.database.settings import save as save_settings
 from parallax.mailbox import MailError
 
 
 @pytest.fixture
 def ready(tmp_path):
-    setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
+    save_settings(tmp_path, {"complete": True})
     return tmp_path
 
 
@@ -73,19 +74,23 @@ def record(kind, **meta):
 
 def test_past_bok_only_visible_evidence(ready):
     db = store.Store(ready)
-    db.begin("one", "thread", "Take the ferry?")
-    db.finish("one", "Yes." + "x" * 500, {"status": "complete", "files": [{"path": "secret"}]})
-    db.begin("two", "thread", "ferry pending")
-    db.begin("three", "hidden", "ferry archived")
-    db.finish("three", "archived", {"status": "complete"})
-    db.edit_chat("hidden", archived=True)
+    db.chats.begin("one", "thread", "Take the ferry?")
+    db.chats.finish(
+        "one", "Yes." + "x" * 500, {"status": "complete", "files": [{"path": "secret"}]}
+    )
+    db.chats.begin("two", "thread", "ferry pending")
+    db.chats.begin("three", "hidden", "ferry archived")
+    db.chats.finish("three", "archived", {"status": "complete"})
+    db.chats.edit("hidden", archived=True)
     discovery = record("discovery", state="new", link="https://example.org")
     hidden = record("discovery", state="dismissed")
-    db.put(
-        [record("draft"), record("saved"), discovery, hidden, record("discovery", state="saved")]
-    )
+    bookmark = record("discovery", state="saved")
+    db.put([record("draft"), record("saved"), discovery, hidden, bookmark])
     result = tools.search(ready, db, "ferry")
-    assert sorted(r["kind"] for r in result["items"]) == ["chat", "discovery", "saved"]
+    assert sorted(r["kind"] for r in result["items"]) == ["chat", "discovery", "saved", "saved"]
+    # A saved article appears exactly once, under Saved, alongside the standalone note.
+    assert [r["id"] for r in result["items"] if r["kind"] == "discovery"] == [discovery["id"]]
+    assert len({r["id"] for r in result["items"]}) == 4
     [chat] = tools.search(ready, db, "ferry", source="chat")["items"]
     assert chat["id"] == "chat-one"
     opened = tools.open_item(ready, db, chat["id"])
@@ -93,7 +98,7 @@ def test_past_bok_only_visible_evidence(ready):
     assert "pending" not in opened["body"]
     assert tools.open_item(ready, db, discovery["id"])["link"] == "https://example.org"
     assert not tools.search(ready, db, source="saved", end="2031-04-03")["items"]
-    db.edit_chat("thread", archived=True)
+    db.chats.edit("thread", archived=True)
     for key in ("chat-one", "chat-two", "chat-three", hidden["id"]):
         with pytest.raises(MailError):
             tools.open_item(ready, db, key)

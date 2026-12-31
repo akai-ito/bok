@@ -62,6 +62,9 @@ struct PersonalSettings: View {
   @State private var name = ""
   var body: some View {
     Form {
+      if let connection = session.connection {
+        PersonalNames(connection: connection).id(session.account)
+      }
       PushAlerts(showChat: true)
       if let connection = session.connection {
         Section {
@@ -98,6 +101,7 @@ struct PersonalSettings: View {
       if let problem { Text(problem).foregroundStyle(Ink.warning) }
     }
     .navigationTitle("Assistant")
+    .scrollContentBackground(.hidden).background(Ink.canvas)
     .sheet(isPresented: $showContact) { NewContact() }
     .task(id: session.account) {
       guard let c = session.connection else { return }
@@ -121,6 +125,61 @@ struct PersonalSettings: View {
         problem = nil
       }
     } catch { problem = error.localizedDescription }
+  }
+}
+
+private struct PersonalNames: View {
+  @State private var setup: BokSetup
+  @State private var preferredName = ""
+  @State private var assistantName = ""
+
+  init(connection: Connection) {
+    _setup = State(initialValue: BokSetup(connection))
+  }
+
+  private var tooLong: Bool {
+    max(preferredName.unicodeScalars.count, assistantName.unicodeScalars.count) > 80
+  }
+
+  var body: some View {
+    Section {
+      if let state = setup.state {
+        LabeledContent("Your name") {
+          TextField("Optional", text: $preferredName)
+            .multilineTextAlignment(.trailing).accessibilityIdentifier("Preferred name")
+        }
+        LabeledContent("Assistant") {
+          TextField("Bok", text: $assistantName)
+            .multilineTextAlignment(.trailing).accessibilityIdentifier("Assistant name")
+        }
+        if tooLong { Text("Use up to 80 characters per name.").foregroundStyle(Ink.warning) }
+        Button(setup.saving ? "Saving…" : "Save names") {
+          Task { await load(changes: ["preferred_name": preferredName, "assistant_name": assistantName]) }
+        }
+        .disabled(tooLong || (preferredName == state.preferredName && assistantName == state.assistantName))
+      } else if setup.problem == nil {
+        WorkingLabel(title: "Loading names")
+      }
+      if let issue = setup.problem {
+        Text(issue).foregroundStyle(Ink.warning)
+        if setup.state == nil { Button("Try again") { Task { await load() } } }
+      }
+    } header: {
+      Text("Names")
+    } footer: {
+      Text("Choose what the assistant calls you and what it calls itself. Clear the fields to use the defaults.")
+    }
+    .autocorrectionDisabled()
+    .disabled(setup.saving)
+    .task { if setup.state == nil { await load() } }
+  }
+
+  private func load(changes: [String: String]? = nil) async {
+    guard await setup.request("setup", changes == nil ? "GET" : "PUT", changes ?? [:]),
+      let state = setup.state
+    else { return }
+    preferredName = state.preferredName
+    assistantName = state.assistantName
   }
 }
 

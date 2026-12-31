@@ -9,7 +9,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from telethon import events, functions, types, utils
 
-from parallax import chat_unread, conversations, pair, setup_auth, sources, tools_files
+from parallax import chat_unread, conversations, pair, sources, tools_files
+from parallax.database.settings import save as save_settings
 from parallax.mail import identifier
 from parallax.store import Store
 from parallax.telegram_deletions import TelegramDeletions
@@ -82,7 +83,7 @@ class Telegram:
 @pytest.fixture
 def directory(tmp_path):
     db = Store(tmp_path)
-    setup_auth.save(tmp_path / "setup.json", {"history": "all"})
+    save_settings(tmp_path, {"history": "all"})
     app = FastAPI()
     conversations.install(app, db)
     with TestClient(app) as client:

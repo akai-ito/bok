@@ -14,11 +14,22 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field, ValidationError
 
-from parallax.models import ModelError, ModelTimeout, ModelUnavailable, metrics, routing, studio
+from parallax.models import (
+    ModelError,
+    ModelTimeout,
+    ModelUnavailable,
+    Provider,
+    Task,
+    metrics,
+    routing,
+    studio,
+)
+from parallax.models import preferences as task_settings
 from parallax.models.codex import available_models
 
 from . import (
     agent,
+    archive,
     conversations,
     discoveries,
     discovery_media,
@@ -34,6 +45,8 @@ from . import (
 )
 from . import memory as notebook
 from .chat import Chat, ChatService, LiveReply, public_result
+from .database import drafts, saved
+from .database import workouts as training
 from .steering import FollowUp
 from .store import Store, stamp
 from .uploads import MAX_COUNT
@@ -48,15 +61,16 @@ class ChatEdit(BaseModel):
     archived: bool | None = None
 
 
-class ModelChoice(BaseModel):
-    model: str = Field(min_length=1, max_length=128)
-
-
-class Note(BaseModel):
+class Note(BaseModel, extra="forbid"):
     title: str = Field(min_length=1, max_length=180)
     body: str = Field(max_length=48000)
     source: str = Field(default="Personal", max_length=48)
     origin: str | None = Field(default=None, max_length=250)
+
+
+class SavedReference(BaseModel, extra="forbid"):
+    turn_id: str | None = Field(default=None, min_length=1, max_length=250)
+    quote_id: str | None = Field(default=None, min_length=1, max_length=250)
 
 
 class SetEntry(BaseModel):
@@ -92,9 +106,9 @@ def chat_response(reply: LiveReply | list[dict], after=0):
 def make_app(home, key):
     if len(key) < 32 or not key.isascii():
         raise ValueError("Supply a private random access token.")
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=archive.lifespan)
     db = Store(home)
-    db.recover()
+    db.chats.recover()
     app.state.store = db
 
     conversations.install(app, db)
@@ -104,6 +118,7 @@ def make_app(home, key):
     voice.install(app, home)
     mail_routes.install(app, home, db)
     personal.install(app, home, db)
+    archive.install(app, home, db)
     agent.install(app, home)
     notebook.install(app, home)
     setup.install(app, home, db)
@@ -169,7 +184,6 @@ def make_app(home, key):
                     "/v1/voice/",
                 )
             )
-            and (home / "setup.json").exists()
             and not setup.load(home)["complete"]
         ):
             return Response(status_code=409)
@@ -190,9 +204,18 @@ def make_app(home, key):
         except (OSError, ModelError, KeyError, ValueError, TypeError) as exc:
             raise HTTPException(502, "Couldn’t load the Codex model list.") from exc
 
+    model_lock = asyncio.Lock()
+
+    def model_catalogue(choices):
+        return {
+            "models": choices,
+            "codex_default": routing.DEFAULT_MODEL,
+            "tasks": task_settings.describe(db),
+        }
+
     @app.get("/v1/models")
     async def models():
-        return {"models": await catalogue(), "defaults": routing.defaults(db)}
+        return model_catalogue(await catalogue())
 
     @app.get("/v1/studio")
     async def studio_info():
@@ -201,15 +224,44 @@ def make_app(home, key):
         except (httpx.HTTPError, ModelError, ValueError, TypeError) as exc:
             raise HTTPException(502, "Couldn’t read the Studio model.") from exc
 
-    @app.put("/v1/models/{purpose}")
-    async def set_default(purpose: str, choice: ModelChoice):
-        if purpose not in routing.PURPOSES:
-            raise HTTPException(404)
-        choices = await catalogue()
-        if choice.model not in {m["id"] for m in choices}:
-            raise HTTPException(422, "Model unavailable.")
-        db.model_preferences(purpose, choice.model)
-        return {"models": choices, "defaults": routing.defaults(db)}
+    def task_for(name: str) -> Task:
+        try:
+            return Task(name)
+        except ValueError:
+            raise HTTPException(HTTPStatus.NOT_FOUND, "Unknown model task.") from None
+
+    @app.put("/v1/models/{task}")
+    async def configure_model(task: str, patch: task_settings.Overrides):
+        key = task_for(task)
+        async with model_lock:
+            values = task_settings.change(db, key, patch)
+            try:
+                effective = task_settings.validate(db, key, values)
+                if patch.shell and not effective.shell:
+                    raise ValueError("Enable shell access in owner settings first.")
+            except ValueError as exc:
+                raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from None
+            choices = await catalogue()
+            if values.model or values.reasoning:
+                choice = (
+                    await studio_info()
+                    if effective.provider == Provider.STUDIO
+                    else next((m for m in choices if m["id"] == effective.model), None)
+                )
+                if not choice or values.reasoning and values.reasoning not in choice["efforts"]:
+                    raise HTTPException(
+                        HTTPStatus.UNPROCESSABLE_ENTITY, "Model or reasoning unavailable."
+                    )
+            task_settings.save(db, key, values)
+            return model_catalogue(choices)
+
+    @app.delete("/v1/models/{task}")
+    async def reset_model(task: str):
+        key = task_for(task)
+        async with model_lock:
+            choices = await catalogue()
+            task_settings.save(db, key, task_settings.Overrides())
+            return model_catalogue(choices)
 
     @app.get("/v1/receipts")
     def preferences():
@@ -269,15 +321,10 @@ def make_app(home, key):
     @app.get("/v1/home")
     def home_screen():
         # One round trip. The sidebar only needs titles, never full chat transcripts.
-        chats = db.recent_chats(25)
-        with db.db() as conn:
-            update = conn.execute("""SELECT substr(answer,1,300) AS body,date FROM turns
-                WHERE thread=(SELECT value FROM preferences WHERE key='updates.thread')
-                AND json_extract(result,'$.update')=1 AND answer!=''
-                ORDER BY date DESC LIMIT 1""").fetchone()
+        chats = db.chats.recent(25)
         return {
             "recent": chats,
-            "update": dict(update) if update else None,
+            "update": db.chats.latest_update(),
             "drafts": db.search("", "draft", 200, 0),
             "shelf": discoveries.shelf(db),
             "studio": bool(studio.STUDIO),
@@ -347,19 +394,13 @@ def make_app(home, key):
     @app.get("/v1/records/{key}")
     def record(key: str):
         if key.startswith("chat-"):
-            with db.db() as conn:
-                hit = conn.execute(
-                    """SELECT t.thread, c.title, t.date FROM turns t
-                    JOIN chats c ON c.id=t.thread WHERE t.id=? AND c.archived=0
-                    AND json_extract(t.result,'$.status')='complete'""",
-                    (key[5:],),
-                ).fetchone()
+            hit = db.chats.visible_thread(key[5:])
             if not hit:
                 raise HTTPException(404)
             return {
-                "id": hit[0],
-                "title": hit[1] or "Bok",
-                "date": hit[2],
+                "id": hit["thread"],
+                "title": hit["title"] or "Bok",
+                "date": hit["date"],
                 "kind": "chat",
                 "source": "Bok",
                 "body": "",
@@ -405,7 +446,7 @@ def make_app(home, key):
     def threads(
         archived: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)
     ):
-        return db.recent_chats(limit, offset, archived)
+        return db.chats.recent(limit, offset, archived)
 
     @app.patch("/v1/threads/{thread}")
     async def edit_thread(thread: UUID, edit: ChatEdit):
@@ -414,7 +455,7 @@ def make_app(home, key):
         title = edit.title.strip() if edit.title is not None else None
         if title == "" or (title is None and edit.archived is None):
             raise HTTPException(422)
-        if not db.edit_chat(str(thread), title=title, archived=edit.archived):
+        if not db.chats.edit(str(thread), title=title, archived=edit.archived):
             raise HTTPException(404)
         return {"ok": True}
 
@@ -423,13 +464,13 @@ def make_app(home, key):
         if str(thread) in active:
             raise HTTPException(409)
         uploads.remove_thread(home, db, str(thread))
-        if not db.edit_chat(str(thread), delete=True):
+        if not db.chats.edit(str(thread), delete=True):
             raise HTTPException(404)
         return {"ok": True}
 
     @app.get("/v1/threads/{thread}")
     def history(thread: UUID):
-        turns = db.history(str(thread))
+        turns = db.chats.history(str(thread))
         for turn in turns:
             public_result(turn)
         return turns
@@ -472,7 +513,17 @@ def make_app(home, key):
     chats = ChatService(home, db, active, source_item, make_draft)
 
     @app.post("/v1/notes/{kind}")
-    def save(kind: Literal["saved", "draft"], note: Note):
+    def save(kind: Literal["saved", "draft"], note: SavedReference | Note):
+        if isinstance(note, SavedReference):
+            if kind != "saved" or bool(note.quote_id) == bool(note.turn_id):
+                raise HTTPException(
+                    HTTPStatus.UNPROCESSABLE_ENTITY, "Select a single reply or quote."
+                )
+            with db.db() as conn:
+                item = saved.save(conn, turn_id=note.turn_id, quote_id=note.quote_id, when=stamp())
+            if not item:
+                raise HTTPException(HTTPStatus.NOT_FOUND, "This reply or quote is unavailable.")
+            return db.unpack(item)
         row = note_row(kind, note)
         db.put([row])
         return row
@@ -488,24 +539,16 @@ def make_app(home, key):
             raise HTTPException(409, "A draft cannot change its source.")
         # Mail may acknowledge the draft, or another view delete it, while editing.
         with db.db() as conn:
-            row = conn.execute(
-                """UPDATE records SET title=?, body=?, date=?
-                   WHERE id=? AND kind='draft' RETURNING *""",
-                (note.title, note.body, stamp(), key),
-            ).fetchone()
+            row = drafts.edit(conn, key, title=note.title, body=note.body, when=stamp())
         if row is None:
             raise HTTPException(404)
-        return db.unpack(row)
+        return row
 
     @app.post("/v1/drafts/{key}/queued")
     def queued(key: str):
         # Local acknowledgement from Apple's composer. Does not send mail.
         with db.db() as conn:
-            conn.execute(
-                "UPDATE records SET kind='queued',source='Queued in Mail' WHERE id=? AND kind='draft'",
-                (key,),
-            )
-        record = db.get(key)
+            record = drafts.queued(conn, key)
         if not record or record["kind"] != "queued":
             raise HTTPException(404)
         return record
@@ -516,14 +559,7 @@ def make_app(home, key):
             raise HTTPException(422)
         # Health only needs local logs. Never wait on a calendar account.
         with db.db() as conn:
-            return [
-                db.unpack(row)
-                for row in conn.execute(
-                    "SELECT * FROM records WHERE kind='workout' AND date>=? AND date<? "
-                    "ORDER BY date, id",
-                    (start.isoformat(), end.isoformat()),
-                )
-            ]
+            return training.between(conn, start=start, end=end)
 
     @app.post("/v1/workouts")
     def log(w: Workout):
@@ -541,9 +577,9 @@ def make_app(home, key):
             "meta": w.model_dump(mode="json"),
         }
         # A lost response can leave a completed session on the phone.
-        db.put([row], insert_only=True)
-        if db.get(row["id"]) != row:
-            raise HTTPException(409, "This entry already exists with different content.")
+        with db.db() as conn:
+            if not training.record(conn, row):
+                raise HTTPException(409, "This entry already exists with different content.")
         return row
 
     @app.delete("/v1/notes/{key}")

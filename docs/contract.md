@@ -15,8 +15,9 @@ See [setup](setup.md#setup-api) for activation and [access](tools.md) for grants
 | GET /v1/threads | Active titles by last update, with offset, limit and optional archived=true |
 | PATCH /v1/threads/{id} | Set title (1–120 characters), archived, or both |
 | DELETE /v1/threads/{id} | Delete this conversation. Independent saves and drafts remain |
-| GET /v1/models | Available Codex text models, supported reasoning efforts, standard efforts and saved task defaults |
-| PUT /v1/models/{purpose} | Save a valid model ID for chat, mail or discovery |
+| GET /v1/models | Codex catalogue, server default and tasks with allowed fields, provider choices, defaults, overrides and effective values |
+| PUT /v1/models/{task} | Update the supplied fields only. A JSON null clears a field. Changing provider clears incompatible choices |
+| DELETE /v1/models/{task} | Remove all overrides for this task |
 | GET /v1/receipts | Whether routine receipt acknowledgements are enabled |
 | PUT /v1/receipts?enabled=true | Opt in for future complete requests, or pass false to disable |
 | POST /v1/drafts/{id}/queued | Acknowledge an explicit queue result from the system mail composer |
@@ -28,11 +29,14 @@ See [setup](setup.md#setup-api) for activation and [access](tools.md) for grants
 | POST /v1/push | Register this iPhone with a hexadecimal device token, sandbox flag and device preview key |
 | DELETE /v1/push | Remove the device registration |
 | GET /v1/updates | Resolve the Assistant Updates thread and latest update ID |
-| GET /v1/files/{id} | Download the original snapshot of a regular chat upload or a file published by the assistant |
+| GET /v1/files/{id} | Download an original file by UUID |
+| GET /v1/files/archive | Per-account mode, queue, scan status, gaps, disk pause and storage totals |
+| PUT /v1/files/archive/{provider} | Set `mode` to `on_demand`, `new` or `all`. See [file storage](database.md#file-storage) |
+| GET /v1/files/attachments/{key} | Files linked to a message, mail item, turn or save |
 | POST /v1/chat | Start one server-owned turn and stream events |
 | GET /v1/turns/{turn}/stream?after=0 | Rejoin an active turn or read a completed snapshot |
 | DELETE /v1/turns/{turn}/generation | Stop active generation and keep the saved question |
-| POST /v1/notes/saved | Store a title and body, with an optional origin record ID |
+| POST /v1/notes/saved | Bookmark one completed reply by `turn_id` or a quote by `quote_id`. For an independent note supply title, body and an optional origin |
 | POST /v1/notes/draft | Store an unsent draft. A mail origin supplies the recipient |
 | PUT /v1/drafts/{id} | Edit a local draft |
 | DELETE /v1/notes/{id} | Remove a local draft, saved item or training log |
@@ -93,11 +97,11 @@ a queued draft is idempotent. Only the system mail composer sends it.
 - GET `/v1/memory` lists import candidates. PUT `ids` to import. GET `/v1/memory/pages`
   lists current pages. GET or PUT `/v1/memory/pages/{id}` with title, body and revision.
   A stale revision returns 409. GET or PUT `/v1/personal` for profile and writing style.
-- GET `/v1/quote` selects once per local day. POST requests another. Both return `day`, `text`,
+- GET `/v1/quote` selects once per local day. POST requests another. Both return `id`, `day`, `text`,
   `author`, `source` and a private `reason`. The configured model sees saved titles, earlier
   selections and up to 2,600 characters of `topics/daily-reading.md`. Without a guide it sees
   the profile and up to four recent opening questions. Attribution can be wrong. The server
-  retains 30 choices. Only the text, author and expiry reach the widget.
+  retains every choice and sends the most recent 30 to the model. Only the text, author and expiry reach the widget.
 
 ## Discoveries
 
@@ -111,7 +115,7 @@ remaining chronological items and keeps the order while the reader browses.
 Origin-specific responses omit this cross-article context.
 
 POST `/v1/discoveries/{id}/{action}` with `read`, `unread`, `later` or `hidden` to set
-`meta.reading`. Use `saved` to keep a copy with updates, `dismissed` to remove a finding
+`meta.reading`. Use `saved` to bookmark the live article, `dismissed` to remove a finding
 from the shelf while retaining its identity for deduplication.
 Use `love` or `unlove` to set `meta.loved` independently of saving, reading or ranking.
 
@@ -129,7 +133,8 @@ Later and hidden items keep their status.
 
 ## Chat
 
-POST `/v1/chat` with a `question` and `mode` of `codex`, `studio` or `auto`. Continue with
+POST `/v1/chat` with a `question`. Omit `mode` to follow the saved choice or specify
+`codex`, `studio` or `auto` for one turn. Continue with
 `thread`. Check available `model` and `effort` overrides against the selected provider.
 Routing failures stop the turn. Context includes up to six completed turns and up to six
 explicit `attach` record IDs. Use `draft_for` with the matching mail ID for an editable
@@ -159,7 +164,7 @@ reaches the selected model and aggregate usage still counts.
 Send up to 24 `uploads` totalling 100 MiB decoded. Each has a plain `name` (≤240 UTF-8 bytes)
 and padded base64 `data`. Use JPEG or PNG up to 50 megapixels, PDF or UTF-8 TXT, MD, CSV or JSON.
 Invalid uploads return 422, oversized data 413. Regular replies include `uploads` and assistant
-`files` with ID, name, byte count and workspace path. Deleting the thread removes its uploads.
+`files` with ID, name, byte count and workspace path. Deleting the thread removes its upload links. Files pinned by a save remain available.
 
 Set `native_answers` to true for interactive replies in chat and live calls.
 Each `canvas` event contains an ID, compiled script, source and completion flag.

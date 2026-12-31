@@ -70,7 +70,7 @@ def connect(home, provider):
 
 
 def install(app, home, db):
-    from . import tools
+    from . import archive, tools
 
     changes = Lock()
 
@@ -86,12 +86,12 @@ def install(app, home, db):
 
     @app.get("/v1/mail/activity")
     def activity():
+        from .database.settings import attention_enabled
+
         with db.db() as conn:
-            enabled = bool(
-                conn.execute("SELECT 1 FROM preferences WHERE key='attention.start'").fetchone()
-            )
+            enabled = bool(attention_enabled(conn))
             rows = conn.execute("""SELECT a.created,a.status,a.summary,r.title,r.source FROM attention a
-                LEFT JOIN records r ON r.id=a.record WHERE r.kind='mail'
+                LEFT JOIN mail r ON r.id=a.record WHERE r.kind='mail'
                 OR json_extract(a.summary,'$.exchange.new[0].kind')='mail'
                 ORDER BY a.created DESC LIMIT 30""").fetchall()
         reviews = []
@@ -190,6 +190,8 @@ def install(app, home, db):
     @app.post("/v1/mail/{key}/files/{number}")
     def preview(key: str, number: int):
         row = message(key)
+        if part := archive.stored_mail_part(db, row, number):
+            return drafts.attachment(part)
         with connect(home, row["meta"]["provider"]) as (client, cfg):
             parts = drafts.parts(drafts.original(client, cfg, row))
             if number not in parts:
@@ -267,7 +269,7 @@ def install(app, home, db):
                 result = drafts.save_verified(client, cfg, msg)
                 with db.db() as conn:
                     saved = conn.execute(
-                        """UPDATE records SET kind='mailbox',source='Mailbox drafts'
+                        """UPDATE drafts SET kind='mailbox',source='Mailbox drafts'
                       WHERE id=? AND kind='draft' AND body=? AND date=?""",
                         (key, draft["body"], draft["date"]),
                     ).rowcount

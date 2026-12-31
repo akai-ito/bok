@@ -7,14 +7,15 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from parallax import agent, attention, personal, setup, uploads
+from parallax import agent, attention, personal, uploads
 from parallax.api import make_app
+from parallax.database.settings import save as save_settings
 from parallax.models import studio
 
 KEY = "x" * 42
 
 
-def test_personal_context_and_shell_boundary(tmp_path, monkeypatch, fake_model):
+def test_personal_context_and_shell_boundary(tmp_path, monkeypatch, fake_model, onboarded):
     calls = []
 
     async def model(mode, q, p, **options):
@@ -36,13 +37,11 @@ def test_personal_context_and_shell_boundary(tmp_path, monkeypatch, fake_model):
         for temp in [False, True]:
             assert c.post("/v1/chat", json={**query, "temporary": temp}).status_code == 200
             assert ("First note" in calls[-1][0]) == (not temp)
-            assert "Second note" not in calls[-1][0]
+            assert ("Second note" in calls[-1][0]) == (not temp)
 
         assert "assistant" not in calls[-1][1]
         for access in (False, True):
-            setup.auth.save(
-                tmp_path / "setup.json", setup.DEFAULTS | {"complete": True, "chat_full": access}
-            )
+            save_settings(tmp_path, {"complete": True, "chat_full": access})
             for mode in ("codex", "studio"):
                 assert c.post("/v1/chat", json=query | {"mode": mode}).status_code == 200
                 assert calls[-1][1]["assistant"].full is access
@@ -103,21 +102,21 @@ def test_private_notification_preview(tmp_path, monkeypatch):
     key = AESGCM.generate_key(bit_length=256)
     device = {"token": "test", "sandbox": False, "preview_key": base64.b64encode(key).decode()}
     with db.db() as c:
-        c.execute("INSERT INTO preferences VALUES('personal.push',?)", (json.dumps(device),))
+        c.execute("INSERT INTO push_devices VALUES('iphone',?)", (json.dumps(device),))
     cfg = {"team": "test", "topic": "test", "private_key": "test", "key_id": "test"}
     monkeypatch.setattr(personal, "push_config", lambda home: cfg)
     monkeypatch.setattr(personal.jwt, "encode", lambda *args, **kw: "test")
     send = Mock(return_value=Mock(status_code=200))
     monkeypatch.setattr(personal.httpx.Client, "post", send)
-    db.begin("first", "thread", "Private question")
-    db.finish(
+    db.chats.begin("first", "thread", "Private question")
+    db.chats.finish(
         "first",
         "## **Private answer** [source](https://example.org/x)",
         {"status": "complete"},
         title="Sample discussion",
     )
-    db.begin("next", "thread", "New question")
-    db.finish("next", "Different reply", {"status": "complete"})
+    db.chats.begin("next", "thread", "New question")
+    db.chats.finish("next", "Different reply", {"status": "complete"})
 
     def opened(route):
         payload = send.call_args.kwargs["json"]
@@ -137,20 +136,19 @@ def test_private_notification_preview(tmp_path, monkeypatch):
 
 
 def test_notifications_use_just_finished_turn_and_exclude_temporary(
-    tmp_path, monkeypatch, fake_model
+    tmp_path, monkeypatch, fake_model, onboarded
 ):
     from threading import Event
 
     async def respond(mode, task, prompt, **kwargs):
         yield {"type": "delta", "text": "Private answer"}
 
-    setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
     monkeypatch.setattr(studio, "STUDIO", "")
     called = Event()
     alerts = []
 
     def notify(db, thread, *, result):
-        alerts.append((thread, result, db.history(thread)[-1]["result"]))
+        alerts.append((thread, result, db.chats.history(thread)[-1]["result"]))
         called.set()
 
     monkeypatch.setattr(personal, "notify", notify)

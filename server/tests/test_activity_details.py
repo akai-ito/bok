@@ -76,14 +76,14 @@ def test_activity_chat_result_points_to_exact_turn_only_while_visible(tmp_path):
     app = api.make_app(tmp_path, "k" * 40)
     db = app.state.store
     with TestClient(app, headers={"Authorization": "Bearer " + "k" * 40}) as client:
-        db.begin("first", "topic", "Ask about ferries")
-        db.finish("first", "Private answer", {"status": "complete"})
-        db.begin("second", "topic", "Ask about boats")
+        db.chats.begin("first", "topic", "Ask about ferries")
+        db.chats.finish("first", "Private answer", {"status": "complete"})
+        db.chats.begin("second", "topic", "Ask about boats")
         result = client.get("/v1/records/chat-first").json()
         assert result["id"] == "topic"
         assert result["meta"]["match"] == "first"
         assert "Private answer" not in str(result)
         assert client.get("/v1/records/chat-second").status_code == 404
-        db.finish("second", "OK", {"status": "complete"})
-        db.edit_chat("topic", archived=True)
+        db.chats.finish("second", "OK", {"status": "complete"})
+        db.chats.edit("topic", archived=True)
         assert client.get("/v1/records/chat-first").status_code == 404

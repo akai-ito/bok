@@ -167,20 +167,6 @@ def attend() -> None:
         asyncio.run(work(home, Store(home)))
 
 
-@app.command()
-def audit(
-    days: Annotated[int, typer.Option(ge=1, le=30, help="Days of decisions to review.")] = 7,
-) -> None:
-    """Send eligible background records to hosted Codex for a private audit."""
-    from .audit import review
-    from .store import Store
-
-    home = _home()
-    with _exclusive(home, "audit"):
-        path = asyncio.run(review(home, Store(home), days))
-        print(path or "No eligible decisions. No model called.")
-
-
 def main() -> None:
     os.umask(0o077)
     app(prog_name="parallax")

@@ -2,7 +2,7 @@ import json
 
 from fastapi.testclient import TestClient
 
-from parallax import api, setup
+from parallax import api
 from parallax.models import metrics
 
 
@@ -19,7 +19,7 @@ def rejected_quotes(reason):
 
 
 def test_quote_context_avoids_assuming_interests_and_another_changes_direction(
-    tmp_path, fake_model
+    tmp_path, fake_model, onboarded
 ):
     prompts = []
     instructions = []
@@ -42,7 +42,6 @@ def test_quote_context_avoids_assuming_interests_and_another_changes_direction(
 
     fake_model(choose)
     svc = api.make_app(tmp_path, "x" * 40)
-    setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
     db = svc.state.store
     for turn, thread, question in [
         ("a", "one", "I love fables"),
@@ -50,9 +49,9 @@ def test_quote_context_avoids_assuming_interests_and_another_changes_direction(
         ("c", "two", "Previously discussed topic"),
         ("d", "three", "Background summary"),
     ]:
-        db.begin(turn, thread, question)
-        db.finish(turn, "An answer", {"status": "complete", "update": turn == "d"})
-    db.edit_chat("two", archived=True)
+        db.chats.begin(turn, thread, question)
+        db.chats.finish(turn, "An answer", {"status": "complete", "update": turn == "d"})
+    db.chats.edit("two", archived=True)
     with TestClient(svc, headers={"Authorization": "Bearer " + "x" * 40}) as client:
         assert client.get("/v1/quote").json()["text"] == choices[0]
         assert json.loads(prompts[0].splitlines()[-1]) == ["I love fables"]
@@ -68,7 +67,7 @@ def test_quote_context_avoids_assuming_interests_and_another_changes_direction(
         assert "A crisp image" not in prompts[1]
 
 
-def test_daily_reading_uses_current_guide_and_rotates_authors(tmp_path, fake_model):
+def test_daily_reading_uses_current_guide_and_rotates_authors(tmp_path, fake_model, onboarded):
     prompts = []
 
     async def choose(mode, query, prompt, **options):
@@ -87,10 +86,9 @@ def test_daily_reading_uses_current_guide_and_rotates_authors(tmp_path, fake_mod
 
     fake_model(choose)
     svc = api.make_app(tmp_path, "x" * 40)
-    setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
     db = svc.state.store
-    db.begin("a", "one", "Routine test prompt")
-    db.finish("a", "Answer", {"status": "complete"})
+    db.chats.begin("a", "one", "Routine test prompt")
+    db.chats.finish("a", "Answer", {"status": "complete"})
     guide = tmp_path / "memory/topics/daily-reading.md"
     guide.parent.mkdir(exist_ok=True, parents=True)
     guide.write_text("# Daily reading\n\nWit and surprise")

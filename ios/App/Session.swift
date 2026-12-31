@@ -3,16 +3,6 @@ import CryptoKit
 import ParallaxLogic
 import SwiftUI
 
-struct ModelCatalogue: Decodable, Sendable {
-  struct Choice: Decodable, Identifiable, Sendable {
-    let id, name, standard: String
-    let efforts: [String]
-  }
-  let models: [Choice]
-  let defaults: [String: String]
-  func lookup(_ id: String?) -> Choice? { models.first { $0.id == id } }
-}
-
 enum AnswerMode: String, CaseIterable {
   case codex, studio, auto
 
@@ -75,6 +65,7 @@ struct Exchange: CallTurn {
   var attachmentID: String?
   var localFiles: [DraftFile] = []
   var uploads: [ReplyFile] = []
+  var stored = false
   var interrupted = false
   var disconnected = false
   var steerable = false
@@ -143,7 +134,6 @@ struct Exchange: CallTurn {
   private var callSubmissions = Set<String>()
   private let choices = ChatChoices()
   init() {
-    choices[nil]?.apply(to: &editor)
     do { connection = try Connection.current() } catch { warning = error.localizedDescription }
   }
   var visited: Set<Area> = [.home]
@@ -163,10 +153,7 @@ struct Exchange: CallTurn {
   var temporary: Bool { editor.current.temporary }
   var input: String {
     get { editor.text }
-    set {
-      editor.provider = mode.rawValue
-      editor.text = newValue
-    }
+    set { editor.text = newValue }
   }
   var thread: String?
   var searchTurn: UUID?
@@ -186,8 +173,11 @@ struct Exchange: CallTurn {
   func attach(_ source: Item?) { editor.attach(source) }
   var studioModel: ModelCatalogue.Choice?
   var studioProblem: String?
+  private var studioRequest: Connection?
   func loadStudio() async {
-    guard let c = connection, hasStudio else { return }
+    guard let c = connection, studioRequest != c else { return }
+    studioRequest = c
+    defer { if studioRequest == c { studioRequest = nil } }
     studioProblem = nil
     do {
       let value: ModelCatalogue.Choice = try await c.fetch("studio")
@@ -217,15 +207,37 @@ struct Exchange: CallTurn {
       rememberSelection()
     }
   }
-  var currentPurpose: String { draftFor != nil ? "mail" : "chat" }
+  var currentPurpose: String { draftFor != nil ? "draft" : "chat" }
+  var modelTask: ModelTask? { catalogue?.task(currentPurpose) }
+  var hasModelOverride: Bool { editor.provider != nil }
+
+  func defaultEffort(for model: ModelCatalogue.Choice) -> String {
+    modelTask?.reasoning(provider: mode.rawValue, model: pickedModel, standard: model.standard)
+      ?? model.standard
+  }
   var selectedModel: ModelCatalogue.Choice? {
     if mode == .studio { return studioModel }
     guard !mode.needsStudio, let catalogue else { return nil }
-    return catalogue.lookup(pickedModel ?? catalogue.defaults[currentPurpose])
+    return catalogue.lookup(pickedModel ?? catalogue.codexModel(for: currentPurpose))
   }
   private var loadingCatalogue: UUID?
+  private(set) var changingModel = false
+
+  func changeModel(_ task: String, change: ModelChange?) async throws {
+    guard let c = connection, !changingModel else { throw Failure("Try again in a moment.") }
+    changingModel = true
+    loadingCatalogue = nil
+    defer { changingModel = false }
+    let result: ModelCatalogue = try await c.fetch(
+      "models/" + task, method: change == nil ? "DELETE" : "PUT",
+      json: try change.map { try JSONEncoder().encode($0) })
+    guard c == connection else { return }
+    catalogue = result
+    catalogueProblem = nil
+  }
+
   func loadModels() async {
-    guard let c = connection else { return }
+    guard let c = connection, !changingModel else { return }
     let request = UUID()
     loadingCatalogue = request
     catalogueProblem = nil
@@ -244,41 +256,36 @@ struct Exchange: CallTurn {
         return
       }
       catalogue = nil
-      catalogueProblem = "Couldn’t load Codex models. " + error.localizedDescription
+      catalogueProblem = "Couldn’t load model settings. " + error.localizedDescription
     }
   }
-  private var preferredMode =
-    AnswerMode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .codex
   var mode: AnswerMode {
-    get { editor.provider.flatMap(AnswerMode.init(rawValue:)) ?? preferredMode }
+    get {
+      AnswerMode(rawValue: editor.provider ?? modelTask?.effective.provider ?? "") ?? .codex
+    }
     set {
       editor.provider = newValue.rawValue
       rememberSelection()
     }
   }
 
-  private var choice: ChatChoice {
-    ChatChoice(provider: mode.rawValue, model: editor.model, effort: editor.effort)
+  private var choice: ChatChoice? {
+    guard let provider = editor.provider else { return nil }
+    return ChatChoice(provider: provider, model: editor.model, effort: editor.effort)
   }
 
   private func rememberSelection() {
     if let thread, !temporary, draftFor == nil { choices[thread] = choice }
   }
 
-  func setChatDefault(_ value: AnswerMode? = nil) {
-    if let value {
-      preferredMode = value
-      UserDefaults.standard.set(value.rawValue, forKey: "mode")
-    }
-    choices[nil] = nil
-    if thread == nil && !temporary && draftFor == nil {
-      ChatChoice(provider: preferredMode.rawValue).apply(to: &editor)
-    }
+  func useTaskDefault() {
+    editor.provider = nil
+    rememberSelection()
   }
 
   private func resumeEditor(_ id: String? = nil) {
     editor.resume(thread: id)
-    if editor.provider == nil { choices[id]?.apply(to: &editor) }
+    if let id, editor.provider == nil { choices[id]?.apply(to: &editor) }
   }
   var recent: [Item] = []
   private(set) var chatActivity = ChatActivity.load() {
@@ -772,6 +779,7 @@ struct Exchange: CallTurn {
           notice: $0.result.notice, elapsed: $0.result.elapsed,
           attachmentTitle: $0.result.attachmentTitle,
           uploads: $0.result.uploads ?? [],
+          stored: UUID(uuidString: $0.id) != nil && $0.result.status == "complete",
           interrupted: stopped, steers: $0.result.steers ?? [])
       }
       if previous.last?.result.status == "pending", let id = turns.last?.id {
@@ -866,6 +874,7 @@ struct Exchange: CallTurn {
             throw Failure("The previous reply had no draft.")
           }
           current.id = prior.id
+          current.stored = true
           current.answer = stored.answer
           current.model = stored.result.model
           current.draft = stored.result.draft
@@ -900,10 +909,9 @@ struct Exchange: CallTurn {
       warning = "This mode needs a configured Mac Studio. Choose Codex to continue."
       return
     }
-    editor.provider = mode.rawValue
     let selection = choice
     guard let draft = editor.submit() else { return }
-    selection.apply(to: &editor)
+    selection?.apply(to: &editor)
     let id = followUps.append(draft)
     if steering { steer(id) }
   }
@@ -978,10 +986,11 @@ struct Exchange: CallTurn {
     let q = current.question
     var current = current
     current.localFiles = draft.uploads
-    let mode = draft.provider.flatMap(AnswerMode.init(rawValue:)) ?? preferredMode
+    let mode = draft.provider.flatMap(AnswerMode.init(rawValue:))
     var payload: [String: Any] = [
-      "turn": id.uuidString, "question": q, "temporary": draft.temporary, "mode": mode.rawValue,
+      "turn": id.uuidString, "question": q, "temporary": draft.temporary,
     ]
+    if let mode { payload["mode"] = mode.rawValue }
     if !draft.isReply {
       payload["native_answers"] = true
       if let target, !draft.temporary {
@@ -1003,9 +1012,9 @@ struct Exchange: CallTurn {
     if mode != .auto {
       if mode == .codex, let model = draft.model { payload["model"] = model }
       if let effort = draft.effort {
-        let key = draft.isReply ? "mail" : "chat"
+        let key = draft.isReply ? "draft" : "chat"
         let model =
-          mode == .studio ? studioModel : catalogue?.lookup(draft.model ?? catalogue?.defaults[key])
+          mode == .studio ? studioModel : catalogue?.lookup(draft.model ?? catalogue?.codexModel(for: key))
         guard let model, model.efforts.contains(effort) else {
           queues[target]?.paused = true
           warning = "Check the reasoning effort for the selected model."
@@ -1028,11 +1037,8 @@ struct Exchange: CallTurn {
       let selected = choice
       guard editor.submit() != nil else { return }
       if !draft.isReply {
-        selected.apply(to: &editor)
-        if let target {
-          if thread == nil { choices[nil] = selected }
-          choices[target] = selected
-        }
+        selected?.apply(to: &editor)
+        if let target { choices[target] = selected }
       }
       thread = target
       area = .home
@@ -1143,7 +1149,12 @@ struct Exchange: CallTurn {
           if let messages = event.steers {
             self.receiveSteers(messages, turn: id, target: target)
           }
-          self.update(id, target) { $0.apply(event) }
+          self.update(id, target) { turn in
+            turn.apply(event)
+            if target != nil && (event.type == "done" || event.type == "snapshot") {
+              turn.stored = true
+            }
+          }
         }
         guard !Task.isCancelled else { return }
         self.finishSubmission(id, target, accepted: true)
@@ -1182,10 +1193,8 @@ struct Exchange: CallTurn {
       return
     }
     clear()
-    if !draft { choices[nil]?.apply(to: &editor) }
     editor.attach(item, forReply: draft)
     if draft {
-      editor.provider = UserDefaults.standard.string(forKey: "mailRouting") ?? "codex"
       input = "Draft a reply saying "
     }
     composerFocused = true

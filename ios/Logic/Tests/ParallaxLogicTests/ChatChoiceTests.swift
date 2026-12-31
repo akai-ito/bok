@@ -11,7 +11,6 @@ import Testing
   let other = ChatChoice(provider: "studio", effort: "medium")
   choices["a"] = first
   choices["b"] = other
-  choices[nil] = other
   let relaunched = ChatChoices(defaults: defaults)
   var book = DraftBook<String>()
   book.text = "Remember the question"
@@ -21,9 +20,9 @@ import Testing
   #expect(book.text == "Remember the question")
   #expect(book.provider == "codex" && book.model == "example" && book.effort == "high")
   relaunched["a"] = ChatChoice(provider: "auto")
-  #expect(relaunched[nil] == other)
+  #expect(relaunched["b"] == other)
   relaunched["a"] = nil
   #expect(relaunched["a"] == nil && relaunched["b"] == other)
   relaunched.clear()
-  #expect(choices[nil] == nil && choices["b"] == nil)
+  #expect(choices["b"] == nil)
 }

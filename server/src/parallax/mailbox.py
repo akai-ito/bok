@@ -194,12 +194,14 @@ def import_folder(db, client, cfg, folder, sent):
     """Bound the first load only. Catch up all later arrivals, including after downtime."""
     selected = client.select_folder(folder, readonly=True)
     validity = selected[b"UIDVALIDITY"]
-    cursor = "mail.cursor." + identifier(cfg["key"], folder)
+    cursor = (cfg["key"], folder)
     with db.db() as conn:
-        saved = conn.execute("SELECT value FROM preferences WHERE key=?", (cursor,)).fetchone()
+        saved = conn.execute(
+            "SELECT uid_validity,last_uid FROM mailbox_sync WHERE account_id=? AND folder=?", cursor
+        ).fetchone()
     last = 0
     if saved:
-        previous, last = json.loads(saved[0])
+        previous, last = saved
         if previous != validity:
             raise MailError("Folder identity changed. Reconcile the account before resuming.")
         # A reversed n:* sequence can return the last UID even when nothing is new.
@@ -222,7 +224,7 @@ def import_folder(db, client, cfg, folder, sent):
             rows = initial
         db.put(
             rows,
-            mail_cursor=(cursor, json.dumps([validity, last])),
+            mail_cursor=(*cursor, validity, last),
             incoming=not sent and saved is not None,
             live=saved is not None,
         )
@@ -370,7 +372,7 @@ def pending_reply(db, row):
     with db.db() as conn:
         return (
             conn.execute(
-                "SELECT 1 FROM records WHERE kind='draft' AND json_extract(meta,'$.origin')=?",
+                "SELECT 1 FROM drafts WHERE kind='draft' AND origin_id=?",
                 (row["id"],),
             ).fetchone()
             is not None

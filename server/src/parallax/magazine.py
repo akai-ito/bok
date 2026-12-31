@@ -5,7 +5,7 @@ import json
 import logging
 from datetime import date
 
-from parallax.models import Task, routing, studio
+from parallax.models import Task, preferences, routing, studio
 
 
 def _art_count(details, category):
@@ -159,7 +159,13 @@ async def assess(home, db, batch):
         }
         for key in state["stories"]
     }
-    async with routing.decision(task=Task.EDITORIAL, state=state, questions=questions) as answers:
+    options = preferences.resolve(db, Task.EDITORIAL)
+    async with routing.decision(
+        task=Task.EDITORIAL,
+        state=state,
+        questions=questions,
+        timeout_seconds=options.timeout_seconds,
+    ) as answers:
         boosts = {}
         for i, row in enumerate(batch):
             probability = float(answers[f"s{i}"]["probabilities"]["timely"])
@@ -175,7 +181,7 @@ async def curate(home, db):
         items = [
             db.unpack(row)
             for row in conn.execute(
-                """SELECT * FROM records WHERE kind='discovery'
+                """SELECT * FROM discovery_items WHERE 1
                 AND json_extract(meta,'$.state') IS NOT 'dismissed'
                 AND coalesce(json_extract(meta,'$.reading'),'unread')='unread'
                 AND NOT coalesce(json_extract(meta,'$.restricted'),0)

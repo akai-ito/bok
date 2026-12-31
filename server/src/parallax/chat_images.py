@@ -1,10 +1,8 @@
 """Small, private previews. Message lookups never fetch from a remote service."""
 
 import asyncio
-import base64
 import hashlib
 import io
-import json
 import logging
 import time
 
@@ -52,35 +50,26 @@ def message_image(db, key):
     return preview(data, 1200)
 
 
-def picture_key(source, chat):
-    return "profile." + source.lower() + "." + chat
-
-
 def picture(db, chat):
     with db.db() as conn:
         row = conn.execute(
-            """SELECT value FROM preferences WHERE key IN (?,?)
-               AND json_extract(value,'$.until') > ?""",
-            (picture_key("WhatsApp", chat), picture_key("Telegram", chat), time.time()),
+            "SELECT jpeg FROM profile_photos WHERE chat_id=? AND expires>?", (chat, time.time())
         ).fetchone()
-    if row and (content := json.loads(row[0])["jpeg"]):
-        return base64.b64decode(content)
+        return row[0] if row else None
 
 
 async def collect(db, source, peers, fetch):
     """One bounded pass on the owning watcher. Never create another session."""
-    prefix = picture_key(source, "")
     with db.db() as conn:
         conn.execute(
-            "DELETE FROM preferences WHERE key GLOB ? AND json_extract(value,'$.until')<=?",
-            (prefix + "*", time.time()),
+            "DELETE FROM profile_photos WHERE source=? AND expires<=?", (source, time.time())
         )
         known = {
-            row[0][len(prefix) :]
-            for row in conn.execute("SELECT key FROM preferences WHERE key GLOB ?", (prefix + "*",))
+            row[0]
+            for row in conn.execute("SELECT chat_id FROM profile_photos WHERE source=?", (source,))
         }
         recent = conn.execute(
-            """SELECT json_extract(meta,'$.chat') AS chat FROM records
+            """SELECT chat_id AS chat FROM messages
                WHERE source=? AND kind='message' AND NOT coalesce(json_extract(meta,'$.self_chat'),0)
                GROUP BY chat ORDER BY max(date) DESC LIMIT ?""",
             (source, MAX_CHATS),
@@ -95,16 +84,11 @@ async def collect(db, source, peers, fetch):
             image = None
             if data and len(data) <= MAX_PICTURE:
                 image = await asyncio.to_thread(preview, data, 144)
-            entry = {
-                "until": time.time() + DAY,
-                "jpeg": base64.b64encode(image).decode() if image else None,
-            }
             with db.db() as conn:
                 conn.execute(
-                    """INSERT OR REPLACE INTO preferences(key,value)
-                       SELECT ?,? WHERE EXISTS (SELECT 1 FROM records
-                       WHERE source=? AND kind='message' AND json_extract(meta,'$.chat')=?)""",
-                    (picture_key(source, chat), json.dumps(entry), source, chat),
+                    """INSERT OR REPLACE INTO profile_photos(source,chat_id,expires,jpeg)
+                       SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM messages WHERE source=? AND chat_id=?)""",
+                    (source, chat, time.time() + DAY, image, source, chat),
                 )
         except Exception as exc:  # noqa: BLE001 - different provider errors cannot interrupt delivery
             log.info("Profile picture unavailable on %s (%s)", source, type(exc).__name__)

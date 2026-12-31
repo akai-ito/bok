@@ -10,7 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from parallax import models
-from parallax.models import Model, ModelError, Task
+from parallax.models import ModelError, Task, preferences
 from parallax.prompts import TASK, json_input, render
 
 from . import jsx
@@ -47,7 +47,7 @@ class Edits(BaseModel):
 
 def context(db, thread, edits=None):
     """A client may select a view but never supply code for another thread."""
-    for row in reversed(db.history(thread)):
+    for row in reversed(db.chats.history(thread)):
         view = row["result"].get("canvas")
         if view and (not edits or view["id"] == str(edits.id)):
             return {
@@ -256,8 +256,8 @@ TOOLS = [
 ]
 
 
-async def voice_program(model, request, owner, prior, update):
-    """The selected live model draws without any account tools, shell or web access."""
+async def voice_program(options: preferences.Effective, request, owner, prior, update):
+    """The selected visual model draws without any account tools, shell or web access."""
     query = {"request": request}
     if update and prior:
         query["current_view"] = prior
@@ -268,7 +268,8 @@ async def voice_program(model, request, owner, prior, update):
     async with aclosing(
         models.stream(
             task=Task.INTERACTIVE_ANSWER,
-            model=Model.codex(model),
+            model=options.selected(),
+            timeout_seconds=options.timeout_seconds,
             input=json_input(query),
             instructions=render("interactive/voice.md.j2", components=jsx.COMPONENTS),
             base_instructions=TASK,

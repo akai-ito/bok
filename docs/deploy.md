@@ -5,6 +5,9 @@ The bearer key grants access to the owner's records. Never expose the API throug
 
 ## Server
 
+**Existing installations** need the [one-time database transition](database.md#first-installation-over-an-existing-store)
+before starting this version. Pause automatic releases before merging the transition.
+
 Install uv, Python 3.12 or 3.13, Node.js, npm and libmagic (`libmagic1` on Debian, `libmagic` on Homebrew).
 In a fresh checkout, run the following once, then use just the last command to restart.
 
@@ -14,11 +17,10 @@ cd server
 uv sync --frozen --python 3.12
 umask 077
 uv run --frozen parallax init
-( set -C && printf '%s\n' '{"complete":false}' > "${PARALLAX_HOME:-$HOME/.local/share/parallax}/setup.json" )
 uv run --frozen parallax serve
 ```
 
-The initial `setup.json` blocks chat and account actions until onboarding. Never replace an existing file.
+Bok blocks chat and account actions until the owner finishes onboarding.
 The default data directory is `~/.local/share/parallax`. Set `PARALLAX_HOME` consistently to change it.
 Keep the directory at 0700 and secrets at 0600. It contains `access.token`, readable history,
 credentials and account sessions. Transfer the key privately. The phone stores it in Keychain.
@@ -49,7 +51,7 @@ For Studio, expose Ollama privately, for example through an SSH forward bound to
 | `PARALLAX_LOCAL` | Installed chat model, default `qwen4:35b-a3b-nvfp4` |
 | `PARALLAX_DECIDER` | Installed decision model, default `pplx-decider-flash:4b` |
 
-**Settings → Model defaults** sets chat, mail and discovery separately. For price estimates,
+**Settings → Model defaults** chooses defaults per task. For price estimates,
 `PARALLAX_{CODEX,STUDIO,DECIDER}_USD_PER_MILLION` each take three comma-separated prices for
 input, cached input and output. Omit unknown rates. Authenticate `/metrics` with the owner key.
 
@@ -99,6 +101,7 @@ for idle. It skips the restart when the server and service files are unchanged. 
 `~/parallax` with an atomic symlink replacement, reloads the units and restarts only the active
 API, attention and source workers. A failed health or fresh-sync check restores the old code
 and units. The database stays in place. Keep schema changes compatible with the previous release.
+Follow the [storage guide](database.md) for changes that require a supervised switch.
 
 ### Operator setup
 
@@ -201,7 +204,7 @@ increments before a restart. These measurements are for operations and estimates
   exporter. Leave that port off Tailscale Serve. The worker target is down when the
   attention service is disabled.
 - Model metrics cover requests served by the API and the background worker.
-  Standalone `audit` and `research` commands do not export metrics.
+  The standalone `research` command does not export metrics.
 - Intelligence shows final request results separately from attempts. Rejected
   candidates still contribute to token and cost estimates. Cached input already
   contributes to total input. Cost is absent without a valid price and usage data.

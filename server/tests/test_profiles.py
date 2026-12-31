@@ -3,8 +3,9 @@ from copy import deepcopy
 
 import pytest
 
-from parallax import discoveries, profile_media, setup_auth
+from parallax import discoveries, profile_media
 from parallax import profile_research as profiles
+from parallax.database.settings import save as save_settings
 from parallax.discovery_context import consider
 from parallax.mail import identifier
 from parallax.store import Store, stamp
@@ -21,7 +22,7 @@ TECH = {**ABOUT, "name": "Elm Recorder", "maker": MAKER}
 @pytest.mark.parametrize(("kind", "data"), [("company", COMPANY), ("technology", TECH)])
 async def test_profiles_from_requests_and_context(tmp_path, monkeypatch, kind, data, fake_model):
     db = Store(tmp_path)
-    setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
+    save_settings(tmp_path, {"complete": True, "background": True})
 
     async def runner(mode, query, payload, **opts):
         if mode == "studio":

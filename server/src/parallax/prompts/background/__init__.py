@@ -18,13 +18,6 @@ def review(
     )
 
 
-def audit(examples: list[dict], *, first_number: int) -> Prompt:
-    return Prompt(
-        instructions=render("background/audit.md"),
-        input=json_input({str(i): entry for i, entry in enumerate(examples, first_number)}),
-    )
-
-
 def learning(*, provider: str, previous_reference: str, history: list[list]) -> Prompt:
     return Prompt(
         instructions=render("background/learning.md"),

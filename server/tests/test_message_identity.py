@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from neonize.proto import Neonize_pb2 as wa
 from PIL import Image
 
-from parallax import api, attention, setup, setup_workers, sources, tools
+from parallax import api, attention, setup_workers, sources, tools
 from parallax.store import Store
 
 GROUP = "team@g.us"
@@ -185,8 +185,9 @@ def test_quote_does_not_transfer_an_interest_to_another_speaker(tmp_path, servic
     assert last["speaker"] == "me" and last["in_reply_to"]["speaker"] == "Morgan"
 
 
-def test_attachment_separates_quotes_and_rejects_another_chats_reply_id(tmp_path, fake_model):
-    setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
+def test_attachment_separates_quotes_and_rejects_another_chats_reply_id(
+    tmp_path, fake_model, onboarded
+):
     docs = []
 
     async def respond(mode, task, prompt, **kwargs):

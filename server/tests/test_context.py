@@ -22,7 +22,7 @@ def test_studio_values():
     assert not studio.studio_choice({})["efforts"]
 
 
-def test_search_history_and_management(tmp_path, fake_model):
+def test_search_history_and_management(tmp_path, fake_model, onboarded):
     async def runner(*args, **kwargs):
         yield {"type": "title", "label": "Tea research"}
         yield public_event(

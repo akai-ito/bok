@@ -62,12 +62,9 @@ class Wire:
 
 
 @pytest.fixture
-async def wire(tmp_path, monkeypatch):
+async def wire(tmp_path, monkeypatch, onboarded):
     key = "x" * 44
     app = make_app(tmp_path, key)
-    path = tmp_path / "setup.json"
-    path.write_text('{"complete":true}')
-    path.chmod(0o600)
     wire = Wire()
     monkeypatch.setattr(codex, "app_server", wire.server)
     wire.db = app.state.store
@@ -97,7 +94,7 @@ async def test_mixed_input_one_exchange_and_idempotent_retry(wire, echo):
         assert request["method"] == "thread/realtime/appendText"
         assert request["params"] == {"threadId": "live", "role": "user", "text": message["text"]}
         assert not post.done()
-        assert wire.db.existing(message["turn"]) is None
+        assert wire.db.chats.existing(message["turn"]) is None
         retry = wire.post()
         if echo == "before":
             wire.final("user", message["text"])
@@ -106,7 +103,7 @@ async def test_mixed_input_one_exchange_and_idempotent_retry(wire, echo):
             wire.final("user", message["text"])
         for task in (post, retry, wire.post()):
             assert (await task).json() == {"turn": message["turn"]}
-            assert wire.db.existing(message["turn"])["question"] == message["text"]
+            assert wire.db.chats.existing(message["turn"])["question"] == message["text"]
         assert wire.sent.empty()
         conflict = await wire.client.post(TEXT, json=dict(message, text="New"))
         assert conflict.status_code == 409
@@ -115,7 +112,7 @@ async def test_mixed_input_one_exchange_and_idempotent_retry(wire, echo):
         wire.event("transcript/delta", role="user", delta="Make")
         wire.final("user", message["text"])
         events = await wire.finish()
-        rows = wire.db.history(message["thread"])
+        rows = wire.db.chats.history(message["thread"])
         assert [row["result"]["voiceInput"] for row in rows] == ["speech", "liveText", "speech"]
         assert rows[0]["answer"] == "Incomplete"
         assert rows[1]["answer"] == "All right."
@@ -153,7 +150,7 @@ async def test_reject_cross_thread_invalid_and_unacknowledged_text(wire):
         await wire.sent.get()
         await wire.finish()
         assert (await second).status_code == 502
-        assert not wire.db.history(m["thread"])
+        assert not wire.db.chats.history(m["thread"])
         wire.event("closed")
         again = await c.post(LIVE, json=wire.offer)
         assert again.status_code == 200
@@ -163,7 +160,7 @@ async def test_stream_cancel_releases_the_thread_and_does_not_commit_partial_spe
     async with asyncio.timeout(5):
         wire.final("user", "Keep the run.")
         wire.event("transcript/delta", role="user", delta="Maybe")
-        while not wire.db.history(wire.message["thread"]):
+        while not wire.db.chats.history(wire.message["thread"]):
             await asyncio.sleep(0.005)
         wire.stream.cancel()
         await asyncio.gather(wire.stream, return_exceptions=True)
@@ -232,22 +229,22 @@ async def test_late_tool_updates_only_the_original_turn(wire, monkeypatch, hangu
             )
             assert await asyncio.to_thread(started.wait, 2)
             wire.final("user", "Wait a minute")
-            while len(wire.db.history(thread)) < 2:
+            while len(wire.db.chats.history(thread)) < 2:
                 await asyncio.sleep(0.005)
-            first, second = wire.db.history(thread)
+            first, second = wire.db.chats.history(thread)
             assert first["result"]["tools"][0]["state"] == "started"
             if hangup:
                 await wire.finish()
-                assert "Check the source" in wire.db.conversation_history(thread)[0]["answer"]
+                assert "Check the source" in wire.db.chats.conversation_history(thread)[0]["answer"]
         finally:
             release.set()
-        while wire.db.history(thread)[0]["result"]["tools"][0]["state"] != "finished":
+        while wire.db.chats.history(thread)[0]["result"]["tools"][0]["state"] != "finished":
             await asyncio.sleep(0.005)
         assert calls == [first["id"]]
-        a, b = wire.db.history(thread)
+        a, b = wire.db.chats.history(thread)
         assert a["result"]["files"][0]["name"] == "day.txt"
         assert a["result"]["tools"][0]["outcome"] == "Ready"
-        assert "Open item returned Ready" in wire.db.conversation_history(thread)[0]["answer"]
+        assert "Open item returned Ready" in wire.db.chats.conversation_history(thread)[0]["answer"]
         assert b == second and not b["result"]["tools"]
         if not hangup:
             assert (await wire.sent.get())["id"] == "tool"
@@ -258,21 +255,23 @@ async def test_late_tool_updates_only_the_original_turn(wire, monkeypatch, hangu
             assert wire.sent.empty()
 
 
-def test_chat_and_call_retain_corrections_without_unfinished_answers(tmp_path, fake_model):
+def test_chat_and_call_retain_corrections_without_unfinished_answers(
+    tmp_path, fake_model, onboarded
+):
     db = Store(tmp_path)
     thread = str(uuid4())
-    db.begin("initial", thread, "Plan a run")
-    db.finish("initial", "Ready", {"steers": [{"text": "Outside please"}]})
-    db.begin("old", thread, "Actually, thirty")
-    db.finish("old", "Misleading", {"status": "interrupted", "tools": [], "model": "test"})
-    db.begin("cancelled", thread, "Discarded")
-    db.interrupt("cancelled")
+    db.chats.begin("initial", thread, "Plan a run")
+    db.chats.finish("initial", "Ready", {"steers": [{"text": "Outside please"}]})
+    db.chats.begin("old", thread, "Actually, thirty")
+    db.chats.finish("old", "Misleading", {"status": "interrupted", "tools": [], "model": "test"})
+    db.chats.begin("cancelled", thread, "Discarded")
+    db.chats.interrupt("cancelled")
     log = live_voice.Transcript(db, thread, "test")
     log.spoken("user", "Keep it easy.")
     log.partial = "Never trust this"
     log.interrupted()
     for index in range(7):
-        db.begin(str(index), thread, "Pending")
+        db.chats.begin(str(index), thread, "Pending")
     assert [item["text"] for item in live_voice.recent_items(db, thread)] == [
         "Plan a run\nOutside please",
         "Ready",
@@ -333,4 +332,4 @@ async def test_typed_handoff_only_for_confirmed_empty_transcript(wire, case):
             assert task["params"]["input"][0]["text"] == wire.message["text"]
         assert wire.sent.get_nowait()["method"] == "thread/realtime/stop"
         assert wire.sent.empty()
-        assert len(wire.db.history(wire.offer["thread"])) == 1
+        assert len(wire.db.chats.history(wire.offer["thread"])) == 1

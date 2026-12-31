@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
+from parallax.database import files as catalogue
 from parallax.prompts import render
 
 from . import agent, tools_files
@@ -111,35 +112,30 @@ def decode(uploads):
     return decoded
 
 
-def remove_snapshot(home, item):
-    folder = home / "exports" / item["id"]
-    if not folder.parent.is_symlink() and folder.exists() and not folder.is_symlink():
-        (folder / item["name"]).unlink(missing_ok=True)
-        folder.rmdir()
+def remove_snapshot(db, item):
+    with db.db() as conn:
+        catalogue.discard(conn, [item["id"]])
+    tools_files.collect(db)
 
 
-def save(home, decoded, cleanup: ExitStack):
+def save(db, decoded, cleanup: ExitStack):
+    home = db.path.parent
     files = []
     for name, data in decoded:
         path = tools_files.export(home, data, name, "application/octet-stream")["path"]
         cleanup.callback(tools_files.remove_export, home, path)
-        item = agent.snapshot(home, path, data, name)
-        cleanup.callback(remove_snapshot, home, item)
+        item = agent.snapshot(db, path, data, name, role="upload")
+        cleanup.callback(remove_snapshot, db, item)
         files.append(item)
     return files
 
 
 def remove_thread(home, db, thread):
+    # Remove mutable workspace copies only. Turn/saved links own immutable originals.
     with db.db() as conn:
-        rows = conn.execute(
-            """SELECT u.value FROM turns t, json_each(t.result, '$.uploads') u
-               WHERE t.thread=?""",
-            (thread,),
-        )
-        for row in rows:
-            item = json.loads(row[0])
-            remove_snapshot(home, item)
-            tools_files.remove_export(home, item["path"])
+        paths = catalogue.workspace_uploads(conn, thread)
+    for path in paths:
+        tools_files.remove_export(home, path)
 
 
 class Reader:

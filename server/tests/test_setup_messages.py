@@ -12,6 +12,7 @@ from neonize.proto import Neonize_pb2 as wa
 from telethon import events, types
 
 from parallax import mail, pair, setup_auth, setup_workers, sources, tools_files
+from parallax.database.settings import save as save_settings
 from parallax.store import Store
 
 
@@ -64,7 +65,7 @@ class Telegram:
     ("choice", "expected"), [("all", 304), ("365", 303), ("90", 302), ("none", 0)]
 )
 async def test_telegram_history_range_and_resume(tmp_path, monkeypatch, choice, expected):
-    setup_auth.save(tmp_path / "setup.json", {"history": choice})
+    save_settings(tmp_path, {"history": choice})
     db = Store(tmp_path)
     setup_workers.queue_changes(db, True)
     history = [message(i) for i in range(305, 5, -1)]
@@ -248,7 +249,7 @@ async def test_whatsapp_live_photo_historical_document_and_failures(tmp_path, mo
 
 def test_pairing_history_filtered_on_activation(tmp_path):
     db = Store(tmp_path)
-    setup_auth.save(tmp_path / "setup.json", {"history": "90"})
+    save_settings(tmp_path, {"history": "90"})
     rows = [
         sources.record(
             "WhatsApp",
@@ -268,13 +269,12 @@ def test_pairing_history_filtered_on_activation(tmp_path):
 
 def activate(db, source, linked, background):
     with db.db() as conn:
-        conn.executemany(
-            "INSERT INTO preferences VALUES (?,?)",
-            [
-                ("history.start." + source, linked.isoformat()),
-                ("attention.start", background.isoformat()),
-            ],
+        from parallax.database.settings import set_attention
+
+        conn.execute(
+            "INSERT INTO accounts(provider,linked_at) VALUES (?,?)", (source, linked.isoformat())
         )
+        set_attention(conn, True, since=background.isoformat())
 
 
 @pytest.mark.parametrize(("choice", "size"), [("none", 3), ("all", 4)])
@@ -282,7 +282,7 @@ async def test_telegram_resume_only_wakes_once_after_both_grants(
     tmp_path, monkeypatch, choice, size
 ):
     db = Store(tmp_path)
-    setup_auth.save(tmp_path / "setup.json", {"history": choice})
+    save_settings(tmp_path, {"history": choice})
     start = datetime.now(UTC) - timedelta(days=4)
     activate(db, "telegram", start, start + timedelta(days=1))
     fake = Telegram([message(2, days=4), message(1, days=5)])
@@ -297,7 +297,7 @@ async def test_telegram_resume_only_wakes_once_after_both_grants(
     assert db.statuses()[0]["count"] == size
     # Simulate an interrupted history scan and a replay after the last watermark.
     with db.db() as conn:
-        conn.execute("DELETE FROM preferences WHERE key GLOB 'telegram.history.*'")
+        conn.execute("DELETE FROM telegram_history")
     fake.history[0].message = "Older version of already stored row"
     await sources.read_telegram(db)
     assert db.get(mail.identifier("Telegram", 10, 4))["body"] == "Message"

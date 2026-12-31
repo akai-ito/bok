@@ -12,7 +12,8 @@ struct SetupState: Decodable, Sendable {
     let signature: String
     let roles: [String: String]
 
-    var title: String {
+    var title: String { Self.title(for: id) }
+    static func title(for id: String) -> String {
       switch id {
       case "icloud": "iCloud"
       case "gmail": "Gmail"
@@ -35,8 +36,8 @@ struct SetupState: Decodable, Sendable {
   }
   let complete, background, chatFull, backgroundFull: Bool
   let autoCalendar, autoExternal, autoContacts: Bool
-  let chatModel, mailModel, messagingModel: String
-  let mailShadow, messagingShadow, telegramRegistered: Bool
+  let preferredName, assistantName: String
+  let telegramRegistered: Bool
   let history, timezone: String
   let calendar, assistantCalendar, addressbook, workerError: String?
   let calendars, addressbooks: [Destination]
@@ -81,7 +82,6 @@ struct SetupState: Decodable, Sendable {
       let decoder = JSONDecoder()
       decoder.keyDecodingStrategy = .convertFromSnakeCase
       let updated = try decoder.decode(SetupState.self, from: data)
-      if updated.complete { UserDefaults.standard.set(updated.mailModel, forKey: "mailRouting") }
       state = updated
       return true
     } catch {
@@ -277,7 +277,6 @@ struct SetupPreferences: View {
 private struct SetupPage: View {
   let step: SetupStep
   let setup: BokSetup
-  @Environment(Session.self) private var session
 
   var body: some View {
     Form {
@@ -313,12 +312,7 @@ private struct SetupPage: View {
             }
           } else {
             Button {
-              Task {
-                guard await setup.request("setup/finish", "POST"),
-                  let state = setup.state, state.complete, session.connection == setup.connection
-                else { return }
-                if let mode = AnswerMode(rawValue: state.chatModel) { session.setChatDefault(mode) }
-              }
+              Task { await setup.request("setup/finish", "POST") }
             } label: {
               ContinueLabel(setup.saving ? "Saving…" : "Start Bok")
             }
@@ -411,9 +405,7 @@ private struct ModelSections: View {
   @State private var grant: String?
   var body: some View {
     Section {
-      provider("Chats", key: "chat_model", selection: state.chatModel)
-      provider("Mail", key: "mail_model", selection: state.mailModel)
-      provider("WhatsApp & Telegram", key: "messaging_model", selection: state.messagingModel)
+      NavigationLink("Model defaults") { ModelDefaults() }
     } header: {
       Text("Models")
     } footer: {
@@ -436,7 +428,7 @@ private struct ModelSections: View {
       isPresented: Binding(get: { grant != nil }, set: { if !$0 { grant = nil } }),
       titleVisibility: .visible, presenting: grant
     ) { key in
-      Button("Allow full access", role: .destructive) { setup.set(key, true) }
+      Button("Allow full access", role: .destructive) { setAccess(key, true) }
       Button("Cancel", role: .cancel) {}
     } message: { key in
       Text(
@@ -445,35 +437,13 @@ private struct ModelSections: View {
           : "Messages and attachments can influence commands while you’re away. Commands can change files or send messages without asking you."
       )
     }
-    Section {
-      Toggle("Mail", isOn: setup.binding("mail_shadow", state.mailShadow))
-      Toggle("WhatsApp & Telegram", isOn: setup.binding("messaging_shadow", state.messagingShadow))
-    } header: {
-      Text("Compare with the classifier")
-    } footer: {
-      Text(
-        "Mac Studio records a second opinion for review. The model above still handles every turn.")
-    }
   }
 
-  private func provider(_ title: String, key: String, selection: String) -> some View {
-    Picker(
-      title,
-      selection: Binding(
-        get: { selection },
-        set: { choice in
-          Task {
-            guard await setup.request("setup", "PUT", [key: choice]),
-              session.connection == setup.connection
-            else { return }
-            if key == "chat_model", state.complete, let mode = AnswerMode(rawValue: choice) {
-              session.setChatDefault(mode)
-            }
-          }
-        })
-    ) {
-      Text("Codex").tag("codex")
-      Text("Qwen · Studio").tag("studio")
+  private func setAccess(_ key: String, _ allowed: Bool) {
+    Task {
+      if await setup.request("setup", "PUT", [key: allowed]) {
+        await session.loadModels()
+      }
     }
   }
 
@@ -483,7 +453,7 @@ private struct ModelSections: View {
       isOn: Binding(
         get: { enabled },
         set: { value in
-          if value { grant = key } else { setup.set(key, false) }
+          if value { grant = key } else { setAccess(key, false) }
         }))
   }
 }

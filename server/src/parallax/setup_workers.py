@@ -3,8 +3,9 @@
 import os
 import subprocess
 
+from parallax.database.settings import set_attention
+
 from . import mailbox, setup_auth, tools_files
-from .mail import identifier
 from .store import stamp
 
 ATTEND = "parallax-attention.service"
@@ -53,12 +54,8 @@ def manage(enable, units):
 
 def queue_changes(db, enabled):
     with db.db() as conn:
-        if enabled:
-            conn.execute(
-                "INSERT OR IGNORE INTO preferences VALUES('attention.start',?)", (stamp(),)
-            )
-        else:
-            conn.execute("DELETE FROM preferences WHERE key='attention.start'")
+        set_attention(conn, enabled)
+        if not enabled:
             conn.execute(
                 "UPDATE attention SET status='paused', finished=? WHERE status='pending'",
                 (stamp(),),
@@ -93,42 +90,42 @@ def forget_cache(db, provider, cfg):
     # Drafts, saved records, chat history and memory are independent of the sync cache.
     with db.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("DELETE FROM preferences WHERE key=?", ("history.start." + provider,))
+        from .database import files
+
+        conn.execute("DELETE FROM accounts WHERE provider=?", (provider,))
+        conn.execute("DELETE FROM history_scopes WHERE provider=?", (provider,))
+        files.forget(conn, provider)
         if provider == "whatsapp":
-            conn.execute(
-                "DELETE FROM preferences WHERE key IN ('whatsapp.history','whatsapp.last_pass') OR key GLOB 'whatsapp.cursor.*'"
-            )
+            conn.execute("DELETE FROM whatsapp_history")
+            conn.execute("DELETE FROM whatsapp_cursors")
             conn.execute("DELETE FROM sync WHERE source='WhatsApp history'")
         if provider == "telegram":
-            conn.execute("DELETE FROM preferences WHERE key GLOB 'telegram.history.*'")
+            conn.execute("DELETE FROM telegram_history")
+        paths = []
         if provider in setup_auth.SESSIONS:
-            conn.execute(
-                "DELETE FROM preferences WHERE key GLOB ?", ("profile." + provider + ".*",)
-            )
-            files = conn.execute(
-                """SELECT json_extract(meta,'$.media.path') FROM records
-                WHERE source=? AND kind='message' AND json_extract(meta,'$.media.path') IS NOT NULL""",
-                (sources(provider)[0],),
+            source = sources(provider)[0]
+            conn.execute("DELETE FROM conversation_state WHERE source=?", (source,))
+            conn.execute("DELETE FROM profile_photos WHERE source=?", (source,))
+            paths = conn.execute(
+                """SELECT json_extract(meta,'$.media.path') FROM messages
+                WHERE source=? AND json_extract(meta,'$.media.path') IS NOT NULL""",
+                (source,),
             ).fetchall()
-            for (path,) in files:
-                tools_files.remove_export(db.path.parent, path)
         for name in sources(provider):
             conn.execute("DELETE FROM sync WHERE source=?", (name,))
             conn.execute(
                 """UPDATE attention SET status='disconnected',finished=?
-                 WHERE status='pending' AND record IN (SELECT id FROM records WHERE source=?)""",
+                 WHERE status='pending' AND record IN (SELECT id FROM library WHERE source=?)""",
                 (stamp(), name),
             )
-            conn.execute(
-                "DELETE FROM records WHERE source=? AND kind IN ('event','mail','message')", (name,)
-            )
+            for table in ("events", "mail", "messages", "contacts"):
+                conn.execute(f"DELETE FROM {table} WHERE source=?", (name,))
         if provider in mailbox.HOSTS:
             conn.execute(
-                """DELETE FROM preferences WHERE key GLOB 'source.*' AND
-                (json_extract(value,'$.meta.provider')=? OR
-                 (?='icloud' AND json_extract(value,'$.kind') IN ('event','contact')))""",
+                """DELETE FROM source_references WHERE
+                json_extract(locator,'$.provider')=? OR (?='icloud' AND kind IN ('event','contact'))""",
                 (provider, provider),
             )
-            for folder in ["INBOX", *cfg.get("available_folders", [])]:
-                key = "mail.cursor." + identifier(cfg["key"], folder)
-                conn.execute("DELETE FROM preferences WHERE key=?", (key,))
+            conn.execute("DELETE FROM mailbox_sync WHERE account_id=?", (cfg["key"],))
+    for (path,) in paths:
+        tools_files.remove_export(db.path.parent, path)

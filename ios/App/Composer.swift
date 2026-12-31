@@ -199,7 +199,8 @@ private struct ComposerField: View {
   }
 
   private func modelMenu(inEditor: Bool) -> some View {
-    let title = m.mode == .codex ? (m.selectedModel?.name ?? m.mode.name) : m.mode.name
+    let provider = m.modelTask == nil && !m.hasModelOverride ? "Default" : m.mode.name
+    let title = m.mode == .codex ? (m.selectedModel?.name ?? provider) : provider
     return Button {
       restoreKeyboard = focus || editorFocus
       picker = true
@@ -208,12 +209,12 @@ private struct ComposerField: View {
         ViewThatFits(in: .horizontal) {
           Text(title + (m.pickedEffort.map { " · " + effortLabel($0) } ?? "")).fixedSize()
           Text(title).fixedSize()
-          Text(m.mode.name).minimumScaleFactor(0.72)
+          Text(provider).minimumScaleFactor(0.72)
         }.font(TypeStyle.filter).lineLimit(1)
         Image(systemName: "chevron.down").glyph(10).foregroundStyle(Ink.secondary)
       }.frame(minHeight: Measure.hit).padding(.horizontal, 4)
     }.accessibilityLabel("Answer with").accessibilityValue(
-      [m.mode.name, title, m.pickedEffort.map(effortLabel)].compactMap { $0 }.joined(
+      [provider == title ? nil : provider, title, m.pickedEffort.map(effortLabel)].compactMap { $0 }.joined(
         separator: ", ")
     ).accessibilityIdentifier("Model")
       .sheet(

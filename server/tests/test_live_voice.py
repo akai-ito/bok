@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from parallax import agent
 from parallax.api import make_app
+from parallax.database.settings import save as save_settings
 from parallax.models import codex
 from parallax.prompts import VOICE, render
 
@@ -18,9 +19,7 @@ def voice(tmp_path, monkeypatch, request):
     interactive = getattr(request, "param", False)
     key = "x" * 44
     app = make_app(tmp_path, key)
-    setup = tmp_path / "setup.json"
-    setup.write_text('{"complete":true,"chat_full":true}')
-    setup.chmod(0o600)
+    save_settings(tmp_path, {"complete": True, "chat_full": True})
     sent = []
     account = {"type": "chatgpt", "planType": "prolite"}
 
@@ -98,9 +97,9 @@ def test_requires_pro(voice, account):
 def test_live_session(voice):
     client, _, sent, db = voice
     thread = str(uuid4())
-    db.begin("done", thread, "French lesson")
-    db.finish("done", "Ready", {})
-    db.begin("unfinished", thread, "Pending")
+    db.chats.begin("done", thread, "French lesson")
+    db.chats.finish("done", "Ready", {})
+    db.chats.begin("unfinished", thread, "Pending")
     response = client.post("/v1/voice/live", json={**OFFER, "thread": thread})
     answer, partial, question, activity, transcript, error = map(
         json.loads, response.text.splitlines()
@@ -139,8 +138,8 @@ def test_live_interactive_tools_and_existing_view(voice):
     client, _, sent, db = voice
     thread = str(uuid4())
     view = {"id": str(uuid4()), "source": "private view source"}
-    db.begin("done", thread, "Show me a list")
-    db.finish("done", "Ready", {"canvas": view})
+    db.chats.begin("done", thread, "Show me a list")
+    db.chats.finish("done", "Ready", {"canvas": view})
     client.post("/v1/voice/live", json={**OFFER, "thread": thread, "native_answers": True})
     instructions = sent[0]["params"]["initialItems"][0]["text"]
     assert "show_answer" in instructions and "read_answer" in instructions
@@ -159,9 +158,7 @@ def test_rejects_overrides(voice):
 
 def test_background_access_does_not_grant_voice_shell(voice, tmp_path):
     client, _, sent, _ = voice
-    (tmp_path / "setup.json").write_text(
-        '{"complete":true,"chat_full":false,"background_full":true}'
-    )
+    save_settings(tmp_path, {"complete": True, "background_full": True})
     client.post("/v1/voice/live", json=OFFER)
     assert "shell access is off" in sent[0]["params"]["initialItems"][0]["text"]
 
@@ -178,7 +175,7 @@ def test_spoken_turns_and_interruption(voice):
     log.spoken("assistant", "Papillon.")
     second = log.spoken("user", "And now?")
     assert first["turn"]["id"] != second["turn"]["id"]
-    a, b = db.history(log.thread)
+    a, b = db.chats.history(log.thread)
     assert a["answer"] == "I will check.\n\nPapillon."
     assert a["result"]["tools"][0]["state"] == "finished"
     assert b["result"]["status"] == "interrupted"
@@ -196,6 +193,6 @@ def test_hang_up_preserves_partial_reply_without_duplicating_final(voice):
     log.partial = "Ça va"
     log.interrupted()
     log.interrupted()
-    (saved,) = db.history(log.thread)
+    (saved,) = db.chats.history(log.thread)
     assert saved["answer"] == "Bonjour\n\nÇa va"
     assert saved["result"]["status"] == "interrupted"

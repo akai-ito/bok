@@ -9,7 +9,6 @@ import SwiftUI
   let startedNewThread: Bool
   private weak var session: Session?
   private let server: Connection
-  private let model: String?
   private let account: UUID
   private var transcript: CallTranscript
   var turn: UUID? { transcript.turn }
@@ -63,7 +62,6 @@ import SwiftUI
   init(in session: Session, server: Connection) {
     self.session = session
     self.server = server
-    model = session.pickedModel
     account = session.account
     startedNewThread = session.thread == nil
     transcript = CallTranscript(thread: session.reserveCallThread())
@@ -205,7 +203,8 @@ import SwiftUI
     let exchange = Exchange(
       id: id, question: saved.question, answer: saved.answer, canvas: saved.result.canvas,
       files: saved.result.files ?? [], tools: saved.result.tools ?? [], model: saved.result.model,
-      notice: saved.result.notice, interrupted: saved.result.status == "interrupted")
+      notice: saved.result.notice, stored: saved.result.status == "complete",
+      interrupted: saved.result.status == "interrupted")
     // A typed correction can arrive while the user is still speaking.
     let spokenRole = saved.result.voiceInput == "liveText" && role == "user" ? nil : role
     let isNew = m.withCallHistory(thread) {
@@ -279,7 +278,6 @@ import SwiftUI
         let history = m.withCallHistory(thread) { $0 }
         body["edits"] = m.edits.payload(thread, history: history)
       }
-      body["model"] = model
       let request = try server.request(
         "voice/live", "POST", JSONSerialization.data(withJSONObject: body))
       let (bytes, response) = try await Connection.session.bytes(for: request)

@@ -70,7 +70,9 @@ class Lookup:
 
     instructions = prompts.render("search/studio.md")
 
-    def __init__(self, model, question, topics):
+    def __init__(self, model, question, topics, *, reasoning=None, timeout_seconds=None):
+        self.reasoning = reasoning
+        self.timeout_seconds = timeout_seconds or TIMEOUT
         self.model = model
         self.question = question
         self.topics = topics
@@ -115,14 +117,14 @@ class Lookup:
             try:
                 stream = models.stream(
                     task=Task.PUBLIC_LOOKUP,
-                    model=Model.codex(self.model),
+                    model=Model.codex(self.model, reasoning=self.reasoning),
                     base_instructions=prompts.RESEARCH,
                     instructions=prompts.render("search/lookup.md"),
                     input=prompts.json_input(query),
                     web_search=True,
-                    timeout_seconds=TIMEOUT,
+                    timeout_seconds=self.timeout_seconds,
                 )
-                async with asyncio.timeout(TIMEOUT), aclosing(stream):
+                async with asyncio.timeout(self.timeout_seconds), aclosing(stream):
                     async for step in stream:
                         if step["type"] == "tool" and step.get("label") == "Web search":
                             key = ref + "-" + step["ref"]

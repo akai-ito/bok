@@ -8,7 +8,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import api, learning, setup, sources, steps, tools
+from parallax import api, learning, sources, steps, tools
+from parallax.database.settings import save as save_settings
 from parallax.models import studio
 
 
@@ -28,8 +29,7 @@ def test_collection_is_not_an_event(tmp_path, monkeypatch):
         list(learning.calendar(cfg, None))
 
 
-def test_search_and_pair_cancel(tmp_path, monkeypatch, fake_model):
-    setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
+def test_search_and_pair_cancel(tmp_path, monkeypatch, fake_model, onboarded):
     prompts = []
 
     async def respond(mode, task, prompt, **kwargs):
@@ -142,10 +142,10 @@ def test_personal_quote_daily_and_manual(tmp_path, fake_model):
     with TestClient(svc, headers={"Authorization": "Bearer " + "x" * 40}) as client:
         assert client.get("/v1/quote").status_code == 409
         assert not prompts
-        setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
+        save_settings(tmp_path, {"complete": True})
         db = svc.state.store
-        db.begin("test", "thread", "I like fieldwork")
-        db.finish("test", "Great", {"status": "complete"})
+        db.chats.begin("test", "thread", "I like fieldwork")
+        db.chats.finish("test", "Great", {"status": "complete"})
         before = client.get("/v1/quote").json()
         assert client.get("/v1/quote").json() == before and len(prompts) == 1
         assert "fieldwork" in prompts[0]
@@ -161,19 +161,21 @@ def test_keep_first_topic_and_respect_rename(tmp_path):
     other = "Can you also look in my notebook?"
     for item in [question, other]:
         turn = str(uuid4())
-        db.begin(turn, thread, item)
-        db.finish(turn, "Here it is.", {"status": "complete"}, title=item)
-    assert db.recent_chats(1)[0]["title"] == "Film archives"
-    db.edit_chat(thread, title=other)
-    db.edit_chat(thread, title=question)
-    assert api.Store(tmp_path).recent_chats(1)[0]["title"] == question
+        db.chats.begin(turn, thread, item)
+        db.chats.finish(turn, "Here it is.", {"status": "complete"}, title=item)
+    assert db.chats.recent(1)[0]["title"] == "Film archives"
+    db.chats.edit(thread, title=other)
+    db.chats.edit(thread, title=question)
+    assert api.Store(tmp_path).chats.recent(1)[0]["title"] == question
 
 
-def test_mail_review_only_shows_owner_outcomes(tmp_path):
+def test_mail_review_only_shows_owner_outcomes(tmp_path, onboarded):
     svc = api.make_app(tmp_path, "x" * 40)
     db = svc.state.store
     with db.db() as conn:
-        conn.execute("INSERT INTO preferences VALUES('attention.start','now')")
+        from parallax.database.settings import set_attention
+
+        set_attention(conn, True, since="now")
         log = {
             "exchange": {
                 "new": [
@@ -227,16 +229,16 @@ def test_home_preview_shows_the_update_not_a_follow_up(tmp_path):
     svc = api.make_app(tmp_path, "x" * 40)
     db = svc.state.store
     with db.db() as conn:
-        conn.execute("INSERT INTO preferences VALUES('updates.thread','news')")
-    db.begin("first", "news", "Assistant Updates")
-    db.finish("first", "A draft is ready", {"status": "complete", "update": True})
-    db.begin("second", "news", "Another question")
-    db.finish("second", "Private answer", {"status": "complete"})
+        conn.execute("INSERT INTO chats(id,kind) VALUES('news','updates')")
+    db.chats.begin("first", "news", "Assistant Updates")
+    db.chats.finish("first", "A draft is ready", {"status": "complete", "update": True})
+    db.chats.begin("second", "news", "Another question")
+    db.chats.finish("second", "Private answer", {"status": "complete"})
     with TestClient(svc, headers={"Authorization": "Bearer " + "x" * 40}) as client:
         assert client.get("/v1/home").json()["update"]["body"] == "A draft is ready"
 
 
-def test_invalid_daily_selection_retries_once_and_preserves_prior(tmp_path, fake_model):
+def test_invalid_daily_selection_retries_once_and_preserves_prior(tmp_path, fake_model, onboarded):
     calls = []
 
     async def choose(*args, **kwargs):
@@ -252,7 +254,6 @@ def test_invalid_daily_selection_retries_once_and_preserves_prior(tmp_path, fake
 
     fake_model(choose)
     svc = api.make_app(tmp_path, "x" * 40)
-    setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
     with TestClient(svc, headers={"Authorization": "Bearer " + "x" * 40}) as client:
         first = client.get("/v1/quote").json()
         assert first["text"] == "First choice"

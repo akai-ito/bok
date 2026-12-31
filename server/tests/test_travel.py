@@ -2,8 +2,9 @@ import json
 
 import pytest
 
-from parallax import discoveries, setup_auth, travel
+from parallax import discoveries, travel
 from parallax import travel_assets as assets
+from parallax.database.settings import save as save_settings
 from parallax.discovery_context import consider
 from parallax.mail import identifier
 from parallax.store import Store, stamp
@@ -71,7 +72,7 @@ def test_namesakes_are_never_selected_on_name_alone():
 
 async def test_automatic_requested_and_backfill_keep_choices(tmp_path, monkeypatch, fake_model):
     db = Store(tmp_path)
-    setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
+    save_settings(tmp_path, {"complete": True, "background": True})
 
     async def runner(mode, query, payload, **opts):
         if mode == "studio":
