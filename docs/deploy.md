@@ -72,7 +72,7 @@ Check the user bus and login lingering policy.
 
 ```sh
 mkdir -p ~/.config/systemd/user
-cp ~/parallax/deploy/*.service ~/.config/systemd/user/
+cp ~/parallax/deploy/parallax*.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now parallax.service
 systemctl --user status parallax.service
@@ -80,6 +80,71 @@ systemctl --user status parallax.service
 
 Leave source and attention units disabled until activation on the phone.
 Check `/v1/status` and the last successful sync separately.
+
+## Checked releases
+
+Develop on the Mac and push to GitHub. On a push to `main`, [Checks](../.github/workflows/checks.yml)
+runs Python and Swift tests and builds both iOS targets. With the repository variable
+`BOK_DEPLOY=true`, a final job connects over Tailscale and sends only the SHA, run ID and
+attempt. Phone installation remains a separate, signed build on the Mac.
+
+The [receiver](../deploy/release/release.py) runs on demand through a private systemd socket.
+It checks the peer's tag, GitHub's push, both successful jobs and the current `main` SHA.
+It clones that commit in `~/.local/share/bok-releases`, installs locked dependencies and waits
+for idle. It skips the restart when the server and service files are unchanged. It switches
+`~/parallax` with an atomic symlink replacement, reloads the units and restarts only the active
+API, attention and source workers. A failed health or fresh-sync check restores the old code
+and units. The database stays in place. Keep schema changes compatible with the previous release.
+
+### Operator setup
+
+This optional receiver assumes the default data path, the public repository in the script,
+systemd user units, Git, Python 3.12, uv, npm, ss and Tailscale. Put an initial verified checkout
+under its full SHA inside the release directory. Use a symlink from `~/parallax` to that directory.
+Keep data and local settings outside all release directories. The receiver prunes clean checkouts
+except the active and previous versions. Install the receiver separately from a reviewed commit.
+Repeat this install when its code or units change.
+
+```sh
+umask 077
+install -Dm700 deploy/release/release.py ~/.local/lib/bok-release/release.py
+install -Dm600 deploy/release/bok-release@.service ~/.config/systemd/user/bok-release@.service
+sed "s/TAILNET_IP/$(tailscale ip -4)/" deploy/release/bok-release.socket > ~/.config/systemd/user/bok-release.socket
+systemctl --user daemon-reload
+systemctl --user enable --now bok-release.socket
+```
+
+Grant `tag:bok-deploy` only TCP 18746 to the server. Check for overlapping wildcard grants.
+Restrict the federated identity to the owner, repository, actor, workflow, push event and main
+branch. Store its ID, audience and server IP as `BOK_TS_CLIENT_ID`, `BOK_TS_AUDIENCE` and
+`BOK_RELEASE_IP` in Actions. Enable the variable last. Anyone able to change the code that
+ships on main could read service data. Protect the account and review changes before pushing.
+
+### Check and recover
+
+- On the server, run `readlink -f ~/parallax`, `systemctl --user list-units 'parallax*'`
+  and `journalctl --user-unit='bok-release@*' -n 30`. Check the authenticated status and sync
+  timestamps as well. The private metrics endpoint reports active chats, background tasks,
+  pending and working attention items and stopped sources. No user content is needed.
+- A busy server leaves the current version running. Rerun the failed GitHub job once idle.
+  A superseded run leaves the newer push to finish. A stopped login needs account repair
+  before restart. Repeated crashes are rate limited.
+- Pause new deployments with `gh variable set BOK_DEPLOY --body false` from the repository.
+  To revert after a successful deployment, revert the offending commit on main and push
+  through checks. To roll back locally while the API is still responsive, pause deployments,
+  verify no work is active and inspect
+  `~/.local/share/bok-releases/previous` before using the local recovery command below.
+
+```sh
+cd ~/.local/lib/bok-release
+flock -n ~/.local/share/bok-releases/.lock python3 - <<'PYTHON'
+import release as r
+previous = (r.ROOT / "previous").resolve(strict=True)
+r.require(previous.parent == r.ROOT and previous != r.LIVE.resolve())
+r.require(r.idle())
+r.activate(previous, r.services())
+PYTHON
+```
 
 ## Backups
 
