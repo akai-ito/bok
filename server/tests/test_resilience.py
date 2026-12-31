@@ -361,3 +361,28 @@ def test_worker_crash_is_retryable_and_redacted(tmp_path, monkeypatch, source):
     with pytest.raises(SystemExit) as stopped:
         sources.watch(tmp_path, source)
     assert stopped.value.code == "Sync stopped · RuntimeError"
+
+
+async def test_metrics_show_stops_and_work_without_source_data(phone):
+    client, db, _, paused = phone
+    db.stopped("Private name", "private reason")
+    with db.db() as conn:
+        conn.execute(
+            "INSERT INTO attention(id,record,created,status) VALUES('a','b','c','pending')"
+        )
+    request = asyncio.create_task(client.post("/v1/chat", json={"question": "Private Wait"}))
+    try:
+        await asyncio.wait_for(paused.wait(), timeout=3)
+        report = (await client.get("/metrics")).text
+        assert "parallax_active_chats 1.0" in report
+        assert 'parallax_attention{state="pending"} 1.0' in report
+        assert "parallax_stopped_sources 1.0" in report
+        assert "private" not in report.lower()
+    finally:
+        turn = db.history(db.recent_chats(1)[0]["id"])[-1]
+        await client.delete("/v1/turns/" + turn["id"] + "/generation")
+        await request
+    db.status("Private name", 1, "Synced")
+    report = (await client.get("/metrics")).text
+    assert "parallax_active_chats 0.0" in report
+    assert "parallax_stopped_sources 0.0" in report

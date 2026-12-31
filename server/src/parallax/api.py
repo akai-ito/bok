@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Gauge, generate_latest
 from pydantic import BaseModel, Field, ValidationError
 
 from . import (
@@ -328,8 +328,28 @@ def make_app(home, key, *, runner=routing.run):
 
     @app.get("/metrics")
     def metrics():
+        # Read the shared database at scrape time. Workers run in separate processes.
+        health = CollectorRegistry()
+        with db.db() as conn:
+            counts = dict(
+                conn.execute(
+                    "SELECT status,count(*) FROM attention WHERE status IN ('pending','working') GROUP BY status"
+                )
+            )
+            stopped = conn.execute(
+                "SELECT count(*) FROM sync WHERE status LIKE 'Stopped%'"
+            ).fetchone()[0]
+        queue = Gauge("parallax_attention", "Background items", ["state"], registry=health)
+        for state in ("pending", "working"):
+            queue.labels(state).set(counts.get(state, 0))
+        Gauge("parallax_stopped_sources", "Stopped sync entries", registry=health).set(stopped)
+        Gauge("parallax_active_chats", "Active chats and calls", registry=health).set(len(active))
+        Gauge("parallax_background_tasks", "API background work", registry=health).set(
+            len(background) + int(research_lock.locked())
+        )
         return Response(
-            generate_latest(routing.registry), headers={"Content-Type": CONTENT_TYPE_LATEST}
+            generate_latest(routing.registry) + generate_latest(health),
+            headers={"Content-Type": CONTENT_TYPE_LATEST},
         )
 
     @app.get("/v1/search")
