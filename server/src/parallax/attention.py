@@ -372,7 +372,7 @@ def recover(db):
 
 
 async def work(home, db):
-    from . import discoveries, discovery_media, practice_daily
+    from . import discoveries, discovery_media, magazine, practice_daily
     from .learning import learn
 
     if not setup.load(home)["complete"]:
@@ -382,6 +382,7 @@ async def work(home, db):
     queue = asyncio.Queue(maxsize=16)
     research = asyncio.create_task(discoveries.worker(home, db, queue))
     media = asyncio.create_task(discovery_media.worker(home, db))
+    editorial = asyncio.create_task(magazine.worker(home, db))
     practice = asyncio.create_task(practice_daily.worker(db))
     try:
         while True:
@@ -397,5 +398,6 @@ async def work(home, db):
         learning.cancel()
         research.cancel()
         media.cancel()
+        editorial.cancel()
         practice.cancel()
-        await asyncio.gather(learning, research, media, practice, return_exceptions=True)
+        await asyncio.gather(learning, research, media, editorial, practice, return_exceptions=True)

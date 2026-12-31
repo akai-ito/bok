@@ -312,7 +312,10 @@ def shelf(db, origins=None):
     if origins is None:
         profile_research.connect(result["items"])
         guides.connect(result["items"])
-        result["opening"] = magazine.opening(result["items"], date.today())
+        today = date.today()
+        result["opening"] = magazine.opening(
+            result["items"], today, magazine.interest(db.path.parent, result["items"], today)
+        )
     return result
 
 

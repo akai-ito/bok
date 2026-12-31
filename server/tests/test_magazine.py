@@ -52,3 +52,35 @@ def test_no_ineligible_or_invented_opening():
     rows[-1]["meta"]["discovery"]["festival"]["edition"] = {"start": "2025-12-31"}
     assert not opening(rows, TODAY)
     assert opening(rows + [article("eight", "book")], TODAY) == [["eight"], ["six"]]
+
+
+def test_studio_boosts_are_bounded_and_never_carry_over(tmp_path):
+    import json
+
+    from parallax.magazine import interest
+
+    rows = [
+        {**article("one", "restaurant", 3), "date": "old"},
+        {**article("two", "travel", 3), "date": "latest"},
+    ]
+    assert opening(rows, TODAY)[0] == ["one"]
+    cache = tmp_path / "magazine.json"
+    cache.write_text(
+        json.dumps(
+            {
+                "day": TODAY.isoformat(),
+                "articles": {
+                    "one": ["old", 23],
+                    "two": ["latest", 9],
+                },
+            }
+        )
+    )
+    boost = interest(tmp_path, rows, TODAY)
+    assert boost == {"two": 9}
+    assert opening(rows, TODAY, boost)[0] == ["two"]
+    assert interest(tmp_path, rows, date(2026, 1, 2)) == {}
+    rows[1]["date"] = "new"
+    assert interest(tmp_path, rows, TODAY) == {}
+    cache.write_text("incomplete")
+    assert interest(tmp_path, rows, TODAY) == {}
