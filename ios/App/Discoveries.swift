@@ -83,9 +83,9 @@ private enum ReadingState: String, CaseIterable {
     switch self {
     case .unread: "Unread"
     case .read: "Read"
-    case .later: "Later"
+    case .later: "Read later"
     case .loved: "Loved"
-    case .hidden: "Hidden"
+    case .hidden: "Muted"
     case .all: "All articles"
     }
   }
@@ -102,14 +102,12 @@ private enum ReadingState: String, CaseIterable {
 
   // Reading status changes only on an explicit action.
   var options: [Self] { [.unread, .later, .hidden].filter { $0 != self } }
-  var leading: Self { self == .unread ? .later : .unread }
-  var trailing: Self { self == .hidden ? .later : .hidden }
 
   func action(from state: Self) -> (label: String, symbol: String) {
     switch self {
     case .unread: (state == .hidden ? "Restore to Unread" : "Mark as unread", "envelope")
     case .later: ("Read later", "clock")
-    case .hidden: ("Hide from feed", "eye.slash")
+    case .hidden: ("Mute article", "bell.slash")
     case .read: ("Mark as read", "checkmark.circle")
     case .loved: ("Love", "heart")
     case .all: ("All articles", "books.vertical")
@@ -125,8 +123,10 @@ private enum ReadingState: String, CaseIterable {
   @ViewBuilder var options: some View {
     ForEach(state.options, id: \.self) { next in
       let action = next.action(from: state)
-      Button(action.label, systemImage: action.symbol) { change(next) }
-        .disabled(updating)
+      Button { change(next) } label: {
+        Label(action.label, systemImage: action.symbol)
+        if next == .hidden { Text("Hide from the feed and pause updates") }
+      }.disabled(updating)
     }
   }
 
@@ -187,51 +187,11 @@ private struct ReadingControls<Content: View>: View {
   }
 }
 
-/// A row can contain two independent articles. Accept horizontal intent only, so a
-/// vertical gesture anywhere on either cover still belongs to the surrounding scroll view.
-private struct CardSwipe: UIGestureRecognizerRepresentable {
-  let moved: (CGFloat) -> Void
-  let ended: (CGFloat) -> Void
-
-  final class Direction: NSObject, UIGestureRecognizerDelegate {
-    func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-      guard let pan = gesture as? UIPanGestureRecognizer else { return false }
-      let velocity = pan.velocity(in: nil)
-      return abs(velocity.x) > 1.6 * abs(velocity.y)
-    }
-  }
-
-  func makeCoordinator(converter: CoordinateSpaceConverter) -> Direction { Direction() }
-
-  func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-    let pan = UIPanGestureRecognizer()
-    pan.maximumNumberOfTouches = 1
-    pan.delegate = context.coordinator
-    return pan
-  }
-
-  func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
-    let x = pan.translation(in: nil).x
-    switch pan.state {
-    case .began, .changed: moved(x)
-    case .ended: ended(x)
-    case .cancelled, .failed: ended(0)
-    default: break
-    }
-  }
-}
-
 private struct FeedCard: View {
-  @Environment(\.reducedMotion) private var reduce
-  @Environment(\.layoutDirection) private var direction
   @Environment(\.solidControls) private var solid
-  @State private var offset: CGFloat = 0
   let item: Item
   let format: MagazineStory.Format
   let open: () -> Void
-
-  private let threshold: CGFloat = 68
-  private var leading: Bool { (offset > 0) == (direction == .leftToRight) }
 
   var body: some View {
     ReadingControls(item: item) { actions in
@@ -244,33 +204,6 @@ private struct FeedCard: View {
             .background((solid ? Ink.canvas : Ink.canvas.opacity(0.82)), in: Circle().inset(by: 6))
             .padding(Measure.tight)
         }
-        .offset(x: reduce ? 0 : offset)
-        .overlay(alignment: leading ? .leading : .trailing) {
-          if offset != 0 {
-            let next = leading ? actions.state.leading : actions.state.trailing
-            let color = next == .hidden ? Ink.Figure.rose : Ink.Data.water
-            VStack(spacing: Measure.tight) {
-              Image(systemName: next.action(from: actions.state).symbol)
-              Text(next == .hidden ? "Hide" : next.label).font(TypeStyle.caption)
-                .lineLimit(1).minimumScaleFactor(0.7)
-            }
-            .frame(width: threshold).frame(maxHeight: .infinity)
-            .foregroundStyle(abs(offset) >= threshold ? Ink.canvas : color)
-            .background(abs(offset) >= threshold ? color : Ink.surface)
-            .opacity(min(1, abs(offset) / threshold))
-            .accessibilityHidden(true).allowsHitTesting(false)
-          }
-        }
-        .clipped()
-        .gesture(CardSwipe { x in
-          guard !actions.updating else { return }
-          offset = min(threshold, max(-threshold, x))
-        } ended: { x in
-          if abs(x) >= threshold && offset != 0 {
-            actions.change(leading ? actions.state.leading : actions.state.trailing)
-          }
-          withAnimation(Rhythm.tap(reduce)) { offset = 0 }
-        })
     }
   }
 }
@@ -292,15 +225,13 @@ private struct DiscoveryPhotos: View {
 private enum ReadingOrder: String, CaseIterable {
   case magazine = "Magazine"
   case newest = "Newest"
-  case priority = "For you"
   case oldest = "Oldest"
 
   func articles(_ items: [Item]) -> [Item] {
-    // The server orders by latest activity. A stable sort preserves this order on ties.
+    // Magazine uses the server’s opening above the newest-first list.
     switch self {
     case .magazine, .newest: items
     case .oldest: Array(items.reversed())
-    case .priority: items.sorted { ($0.meta?.priority ?? 0) > ($1.meta?.priority ?? 0) }
     }
   }
 }
@@ -418,7 +349,7 @@ struct DiscoveryFeed: View {
           sortMenu
         }.padding(.bottom, Measure.gap)
         if scope == .hidden {
-          Text("Hidden articles stay out of the feed and All articles. Restore one to move it back to Unread.")
+          Text("Muted articles stay out of the feed and stop receiving updates. Use the article menu to restore one to Unread.")
             .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
         }
         if visible.isEmpty { empty }
@@ -594,12 +525,9 @@ struct DiscoveryFeed: View {
         ForEach(ReadingOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
       }
     } label: {
-      HStack(spacing: Measure.tight) {
-        Image(systemName: "arrow.up.arrow.down")
-
-      }
-      .font(TypeStyle.filter).foregroundStyle(Ink.secondary)
-      .frame(minWidth: Measure.hit, minHeight: Measure.hit)
+      Image(systemName: "arrow.up.arrow.down")
+        .font(TypeStyle.filter).foregroundStyle(Ink.secondary)
+        .frame(minWidth: Measure.hit, minHeight: Measure.hit)
     }.buttonStyle(.plain).accessibilityLabel("Sort discoveries")
       .accessibilityIdentifier("Sort discoveries").accessibilityValue(order.rawValue)
   }
@@ -633,7 +561,7 @@ struct DiscoveryFeed: View {
         Label(scope == .unread ? "You’re caught up" : "No articles here", systemImage: "books.vertical")
       } actions: {
         if selection.isEmpty && !m.findings.contains(where: ReadingState.all.includes) {
-          Button("View hidden articles") { scope = .hidden }
+          Button("View muted articles") { scope = .hidden }
         } else {
           Button("Browse all articles") { scope = .all; selection = "" }
         }
