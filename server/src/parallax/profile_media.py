@@ -160,6 +160,26 @@ async def illustrate(row, previous=None):
         cover = next((obj["art"] for obj in products if "art" in obj), lead.get("art"))
         if cover:
             images.append(cover)
-        elif preview := await art.publisher_art(row, kind):
-            images.append(preview)
+        else:
+            # Prefer another checked description of this exact subject, e.g.
+            # a launch page, before relying on an official masthead preview.
+            more = [
+                {"title": row["title"], "url": obj["url"]}
+                for obj in [
+                    profile.get("maker"),
+                    profile.get("finding"),
+                    *profile.get("news", []),
+                    *profile.get("work", []),
+                ]
+                if obj and obj["url"] != meta["link"]
+            ][:5]
+            try:
+                async with asyncio.timeout(10):
+                    await asyncio.gather(*(picture(obj) for obj in more))
+            except TimeoutError:
+                pass
+            if cover := next((obj["art"] for obj in more if "art" in obj), None):
+                images.append(cover)
+            elif preview := await art.publisher_art(row, kind):
+                images.append(preview)
     return row

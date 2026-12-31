@@ -167,3 +167,12 @@ def test_cited_mentions_do_not_imply_ownership():
     c["meta"]["discovery"]["company"]["finding"]["title"] += "s"
     profiles.connect([c, t])
     assert not c["meta"]["discovery"]["relatedProfiles"]
+
+
+def test_heading_in_same_document_preserves_anchor_without_matching_another_page():
+    evidence = profiles.ProfileEvidence([{"url": SOURCE + "report.pdf#page=1"}, *LINKS])
+    assert evidence.cite(SOURCE + "report.pdf", "Report")
+    assert evidence.cite(SOURCE + "#start", "Heading") == SOURCE + "#start"
+    assert not evidence.cite(SOURCE + "missing#start", "Other")
+    assert not evidence.cite(SOURCE + "#/other", "Route")
+    assert not evidence.cite(SOURCE + "?token=abc#start", "Private")

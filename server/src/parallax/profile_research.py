@@ -222,8 +222,26 @@ def entry(raw, evidence, group):
     return result
 
 
+class ProfileEvidence(Evidence):
+    """A heading or PDF page is part of the document we opened. Keep the deep link."""
+
+    @staticmethod
+    def document(raw):
+        if not isinstance(raw, str):
+            return None
+        return re.sub(r"#(?:[a-zA-Z0-9_.:-]{1,100}|page=[0-9]{1,4})$", "", raw)
+
+    def cite(self, raw, title, gap=None):
+        from .discovery_context import checked_link
+
+        url = checked_link(raw) if isinstance(raw, str) else None
+        if url and any(self.document(link) == self.document(url) for link in self.seen):
+            self.seen.add(url)
+        return super().cite(raw, title, gap)
+
+
 def profile(kind, data, links, groups, singles):
-    evidence = Evidence(links)
+    evidence = ProfileEvidence(links)
     fields = {"label": text(data.get("label"), 145)}
     for group in (*groups, "connections"):
         items = fields[group] = []
