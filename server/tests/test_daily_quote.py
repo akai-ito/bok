@@ -3,6 +3,19 @@ import json
 from fastapi.testclient import TestClient
 
 from parallax import api, setup
+from parallax.models import metrics
+
+
+def rejected_quotes(reason):
+    return sum(
+        sample.value
+        for family in metrics.registry.collect()
+        for sample in family.samples
+        if sample.name == "bok_model_attempts_total"
+        and sample.labels["task"] == "daily_quote"
+        and sample.labels["outcome"] == "rejected"
+        and sample.labels["reason"] == reason
+    )
 
 
 def test_quote_context_avoids_assuming_interests_and_another_changes_direction(
@@ -43,7 +56,9 @@ def test_quote_context_avoids_assuming_interests_and_another_changes_direction(
         context = json.loads(prompts[0].splitlines()[-1])
         assert context["questions"] == ["I love fables"]
         assert not context["another"]
+        before = rejected_quotes("repeated_passage")
         assert client.post("/v1/quote", json={}).json()["text"] == choices[2]
+        assert rejected_quotes("repeated_passage") == before + 1
         assert len(prompts) == 3
         second = json.loads(prompts[1].splitlines()[-1])
         assert second["another"]
@@ -82,5 +97,7 @@ def test_daily_reading_uses_current_guide_and_rotates_authors(tmp_path, fake_mod
         assert prompts[0]["reading_preferences"] == "Wit and surprise"
         assert not prompts[0]["questions"]
         guide.write_text("Short observations")
+        before = rejected_quotes("repeated_author")
         assert client.post("/v1/quote", json={}).json()["author"] == "J. Stone"
+        assert rejected_quotes("repeated_author") == before + 1
         assert prompts[2]["reading_preferences"] == "Short observations"

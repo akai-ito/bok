@@ -10,7 +10,7 @@ import pytest
 from prometheus_client import generate_latest
 
 from parallax import monitoring
-from parallax.models import metrics
+from parallax.models import RejectedResponse, metrics
 
 
 class Task(StrEnum):
@@ -22,8 +22,8 @@ def sample(metric, **labels):
 
 
 def test_one_request_two_attempts_count_usage_even_on_rejection(monkeypatch, capsys):
-    class Rejected(Exception):
-        reason = "repeated_author"
+    class ExampleReason(StrEnum):
+        DUPLICATE = "duplicate"
 
     labels = {"task": "example", "provider": "codex", "model": "sample", "web_search": "true"}
     monkeypatch.setenv("PARALLAX_CODEX_USD_PER_MILLION", "10,2,20")
@@ -33,11 +33,11 @@ def test_one_request_two_attempts_count_usage_even_on_rejection(monkeypatch, cap
         task=Task.EXAMPLE, provider="codex", model="sample", web_search=True
     ) as run:
         assert sample("requests_in_progress", task="example") == 1
-        with pytest.raises(Rejected), run.attempt() as first:
+        with pytest.raises(RejectedResponse), run.attempt() as first:
             first.first_output()
             first.first_output()
             first.usage({"input": 1200, "cached": 100, "output": 180, "private": "redact me"})
-            raise Rejected("redact me")
+            raise RejectedResponse(ExampleReason.DUPLICATE, message="redact me")
         with run.attempt() as second:
             second.first_output()
             second.usage({"input": 600, "output": 100})
@@ -46,7 +46,7 @@ def test_one_request_two_attempts_count_usage_even_on_rejection(monkeypatch, cap
     assert sample("requests_in_progress", task="example") == 0
     assert sample("requests_total", **labels, outcome="success") == 1
     assert sample("attempts_per_request_sum", **labels, outcome="success") == 2
-    assert sample("attempts_total", **labels, outcome="rejected", reason="repeated_author") == 1
+    assert sample("attempts_total", **labels, outcome="rejected", reason="duplicate") == 1
     assert sample("attempts_total", **labels, outcome="success", reason="none") == 1
     assert sample("first_token_seconds_count", **labels) == 2
     assert sample("tokens_total", **labels, outcome="success", kind="input") == 1200
@@ -97,6 +97,9 @@ def test_cancel_or_timeout_releases_request(error, outcome, reason, monkeypatch)
 
 
 def test_untrusted_values_never_become_labels_or_logs(capsys):
+    with pytest.raises(TypeError, match="named rejection reason"):
+        RejectedResponse("secret")
+
     class Failed(Exception):
         reason = "secret"
 

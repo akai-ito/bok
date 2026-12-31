@@ -18,9 +18,6 @@ class ModelTimeout(ModelError):
 class Reason(StrEnum):
     INVALID_OUTPUT = "invalid_output"
     INVALID_JSON = "invalid_json"
-    REPEATED_AUTHOR = "repeated_author"
-    REPEATED_PASSAGE = "repeated_passage"
-    OVERLONG = "overlong"
 
 
 class RejectedResponse(ModelError):
@@ -28,9 +25,12 @@ class RejectedResponse(ModelError):
 
     def __init__(
         self,
-        reason: Reason = Reason.INVALID_OUTPUT,
+        reason: StrEnum = Reason.INVALID_OUTPUT,
         *,
         message: str = "The model returned an unusable answer.",
     ):
+        # The reason is a metric label. Free-form details belong in the message.
+        if not isinstance(reason, StrEnum):
+            raise TypeError("Use a named rejection reason.")
         super().__init__(message)
         self.reason = reason

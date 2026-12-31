@@ -3,6 +3,7 @@
 import asyncio
 import json
 from datetime import date, datetime
+from enum import StrEnum
 from http import HTTPStatus
 from zoneinfo import ZoneInfo
 
@@ -10,12 +11,18 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from parallax import memory, models, personal, setup
-from parallax.models import Model, Provider, Reason, RejectedResponse, Task, routing
+from parallax.models import Model, Provider, RejectedResponse, Task, routing
 
 HISTORY_LIMIT = 30
 AUTHOR_WINDOW = 7
 MAX_WORDS = 24
 SELECTION_TIMEOUT_SECONDS = 80
+
+
+class QuoteRejection(StrEnum):
+    REPEATED_AUTHOR = "repeated_author"
+    REPEATED_PASSAGE = "repeated_passage"
+    OVERLONG = "overlong"
 
 
 class Passage(BaseModel):
@@ -115,13 +122,13 @@ def save_quote(db, quote: DailyQuote, history: list[DailyQuote]) -> None:
 async def choose(db, *, model: Model, today: date, history: list[DailyQuote]) -> DailyQuote:
     def validate(candidate: Passage) -> None:
         if len(candidate.text.split()) > MAX_WORDS:
-            raise RejectedResponse(Reason.OVERLONG)
+            raise RejectedResponse(QuoteRejection.OVERLONG)
         if any(wording(item.text) == wording(candidate.text) for item in history):
-            raise RejectedResponse(Reason.REPEATED_PASSAGE)
+            raise RejectedResponse(QuoteRejection.REPEATED_PASSAGE)
         if any(
             wording(item.author) == wording(candidate.author) for item in history[:AUTHOR_WINDOW]
         ):
-            raise RejectedResponse(Reason.REPEATED_AUTHOR)
+            raise RejectedResponse(QuoteRejection.REPEATED_AUTHOR)
 
     data = {
         **context(db, today),

@@ -22,6 +22,8 @@ from prometheus_client import (
 
 from parallax import monitoring
 
+from .errors import RejectedResponse
+
 registry = CollectorRegistry()
 _LABELS = ("task", "provider", "model", "web_search")
 _SECONDS = (0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 1200)
@@ -53,14 +55,6 @@ _count = Histogram(
 )
 _active = Gauge("bok_model_requests_in_progress", "Active requests", ("task",), registry=registry)
 
-_REJECTIONS = {
-    "invalid_json",
-    "invalid_output",
-    "rejected",
-    "repeated_author",
-    "repeated_passage",
-    "overlong",
-}
 _models: set[str] = set()
 
 
@@ -80,11 +74,11 @@ def _identity(provider: str, model: str | None) -> dict[str, str]:
 def _outcome(error: BaseException) -> tuple[str, str]:
     if isinstance(error, (asyncio.CancelledError, GeneratorExit)):
         return "cancelled", "cancelled"
+    if isinstance(error, RejectedResponse):
+        return "rejected", error.reason.value
     reason = str(getattr(error, "reason", ""))
     if isinstance(error, TimeoutError) or reason == "timeout":
         return "error", "timeout"
-    if reason in _REJECTIONS:
-        return "rejected", reason
     if reason in {"unavailable", "provider_error"}:
         return "error", reason
     return "error", "other"
