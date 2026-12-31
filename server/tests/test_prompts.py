@@ -23,13 +23,15 @@ def test_each_base_has_one_set_of_shared_boundaries():
     boundaries = prompts.render("shared/boundaries.md")
     for base in (
         prompts.TASK,
+        prompts.QUOTE,
         prompts.RESEARCH,
         prompts.ASSISTANT,
         prompts.VOICE,
         prompts.BACKGROUND,
     ):
         assert base.count(boundaries) == 1
-        assert ("phone screen" in base) == (base == prompts.ASSISTANT)
+        assert base.count(prompts.render("shared/requirements.md")) == 1
+        assert "phone screen" not in base
         assert "Markdown links" not in base
 
 

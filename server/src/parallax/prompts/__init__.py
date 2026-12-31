@@ -53,7 +53,9 @@ _templates.filters["json_input"] = json_input
 
 
 def _base(name: str) -> str:
-    return sections(render(f"base/{name}.md"), render("shared/boundaries.md"))
+    return sections(
+        render(f"base/{name}.md"), render("shared/boundaries.md"), render("shared/requirements.md")
+    )
 
 
 ASSISTANT = _base("assistant")
@@ -61,3 +63,4 @@ VOICE = _base("voice")
 BACKGROUND = _base("background")
 RESEARCH = _base("research")
 TASK = _base("task")
+QUOTE = _base("quote")

@@ -407,7 +407,6 @@ async def conversation(offer, home, db, call, finishing):
             shell=shell,
             search=call.options.web_search,
             instructions=sections(
-                render("shared/requirements.md"),
                 render("voice/interactive.md") if interactive else None,
             ),
             base_instructions=VOICE,

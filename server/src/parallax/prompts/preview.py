@@ -5,6 +5,7 @@ from datetime import date
 from parallax.prompts import (
     ASSISTANT,
     BACKGROUND,
+    QUOTE,
     RESEARCH,
     TASK,
     VOICE,
@@ -57,14 +58,21 @@ def preview(example: str) -> str:
                 questions=[],
             ),
             another=another,
-            avoid=[{"text": "A tide pool keeps a little sky.", "author": "A. Reed"}]
+            avoid=[
+                {
+                    "day": "2026-05-04",
+                    "text": "A tide pool keeps a little sky.",
+                    "author": "A. Reed",
+                    "source": "Journal",
+                }
+            ]
             if another
             else [],
             web_search=search,
             max_words=MAX_WORDS,
             author_window=AUTHOR_WINDOW,
         )
-        return _codex(TASK, prompt)
+        return _codex(QUOTE, prompt)
     if example == "title":
         return _codex(TASK, chat.title(question="What about Sunday?", answer="Pottery at noon."))
     if example == "chat":
@@ -95,7 +103,6 @@ def preview(example: str) -> str:
             "Codex · baseInstructions",
             VOICE,
             "Codex · developerInstructions",
-            render("shared/requirements.md"),
             render("voice/interactive.md"),
             _account(),
             "Realtime · initial developer message",

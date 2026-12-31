@@ -34,7 +34,7 @@ def test_quote_context_avoids_assuming_interests_and_another_changes_direction(
                 {
                     "text": choices[len(prompts) - 1],
                     "author": "Other writer" if len(prompts) == 3 else "Example author",
-                    "source": "Sample book",
+                    "source": "[Sample book](https://example.org/work)",
                     "reason": "A crisp image.",
                 }
             ),
@@ -63,7 +63,15 @@ def test_quote_context_avoids_assuming_interests_and_another_changes_direction(
         assert len(prompts) == 3
         second = json.loads(prompts[1].splitlines()[-1])
         assert "asked for another quote" in instructions[1]
-        assert second == [{"text": choices[0], "author": "Example author"}]
+        assert second == [
+            {
+                "day": prompts[0].splitlines()[0].split()[-1],
+                "text": choices[0],
+                "author": "Example author",
+                "source": "Sample book",
+            }
+        ]
+        assert "example.org" not in prompts[1]
         assert "A crisp image" not in prompts[1]
 
 

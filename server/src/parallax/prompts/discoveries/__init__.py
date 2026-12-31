@@ -22,7 +22,6 @@ def _research(instructions: str, public: dict, *, focus: str = "") -> Prompt:
         public = {**public, "public_question": question}
     return Prompt(
         instructions=sections(
-            render("shared/requirements.md"),
             instructions,
             render("discoveries/focus.md") if question else None,
         ),

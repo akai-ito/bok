@@ -61,7 +61,7 @@ async def test_research_requires_tool_and_deduplicates(tmp_path, fake_model):
         )
         instructions = options["instructions"]
         assert RESEARCH not in instructions and "phone screen" not in instructions
-        assert instructions.count(render("shared/requirements.md")) == 1
+        assert (RESEARCH + instructions).count(render("shared/requirements.md")) == 1
         assert "Use web search" in instructions
         data = json.loads(payload)
         assert data["public_topic"] == topic

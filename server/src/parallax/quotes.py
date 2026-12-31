@@ -1,6 +1,7 @@
 """One personal reading per local day, with an explicit request for another."""
 
 import asyncio
+import re
 from datetime import date, datetime
 from enum import StrEnum
 from http import HTTPStatus
@@ -10,7 +11,7 @@ from fastapi import HTTPException
 
 from parallax import memory, models, personal, setup
 from parallax.models import RejectedResponse, Task, preferences
-from parallax.prompts import TASK
+from parallax.prompts import QUOTE
 from parallax.prompts.quotes import ReadingContext, daily_quote
 
 from .database import quotes as selections
@@ -63,7 +64,16 @@ async def choose(db, *, today: date, history: list[DailyQuote]) -> DailyQuote:
         today=today,
         context=reading_context(db),
         another=bool(history and history[0].day == today),
-        avoid=[{"text": item.text, "author": item.author} for item in history],
+        avoid=[
+            {
+                "day": item.day.isoformat(),
+                "text": item.text,
+                "author": item.author,
+                # Show the recent mix of works without replaying links or commentary.
+                "source": re.sub(r"\[([^]]+)\]\(https?://\S+\)", r"\1", item.source),
+            }
+            for item in history
+        ],
         web_search=options.web_search,
         max_words=MAX_WORDS,
         author_window=AUTHOR_WINDOW,
@@ -71,7 +81,7 @@ async def choose(db, *, today: date, history: list[DailyQuote]) -> DailyQuote:
     passage = await models.generate(
         task=Task.DAILY_QUOTE,
         model=options.selected(),
-        base_instructions=TASK,
+        base_instructions=QUOTE,
         instructions=prompt.instructions,
         input=prompt.input,
         response_type=Passage,

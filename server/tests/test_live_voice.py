@@ -38,7 +38,7 @@ def voice(tmp_path, monkeypatch, request):
             assert params["config"]["web_search"] == "live"
             assert params["ephemeral"] and params["baseInstructions"] == VOICE
             instructions = params["developerInstructions"]
-            assert render("shared/requirements.md") in instructions
+            assert (VOICE + instructions).count(render("shared/requirements.md")) == 1
             expected = {tool["name"] for tool in actor.catalog()}
             if interactive:
                 expected.update({"read_answer", "show_answer"})
