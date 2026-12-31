@@ -63,7 +63,7 @@ struct Item: Decodable, Identifiable, Sendable {
     var hook, link, why, state, topic, publisher, match, from: String?
     var people: [String]?
     var location, notes, status, category, reading: String?
-    var restricted, complete: Bool?
+    var restricted, complete, loved: Bool?
     var provider, folder, movedTo: String?
     var seen, flagged, outgoing, blocked, unsubscribeRequested, truncated, isDraft: Bool?
   }
@@ -172,7 +172,7 @@ struct Connection: Codable, Sendable, Equatable {
     case 502 where r.url?.lastPathComponent == "studio": throw Failure("Studio is unavailable.")
     case 502 where r.url?.pathComponents.contains("models") == true:
       throw Failure("The server couldn’t read the Codex account.")
-    case 502 where r.url?.lastPathComponent == "discoveries":
+    case 502 where r.url?.pathComponents.contains("discoveries") == true:
       throw Failure("Research couldn’t finish. Try again in a moment.")
     case 502: throw Failure("Bok’s server is temporarily unavailable. Try again in a moment.")
     default: throw Failure("Request failed (\(r.statusCode)).")

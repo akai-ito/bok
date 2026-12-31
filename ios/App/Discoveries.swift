@@ -77,12 +77,13 @@ private struct ExploreTopics: View {
 }
 
 private enum ReadingState: String, CaseIterable {
-  case unread, later, read, hidden, all
+  case unread, later, read, loved, hidden, all
   var label: String {
     switch self {
     case .unread: "Unread"
     case .read: "Read"
     case .later: "Later"
+    case .loved: "Loved"
     case .hidden: "Hidden"
     case .all: "All articles"
     }
@@ -94,6 +95,7 @@ private enum ReadingState: String, CaseIterable {
 
   func includes(_ item: Item) -> Bool {
     let state = Self.current(item)
+    if self == .loved { return item.meta?.loved == true && state != .hidden }
     return self == .all ? state != .hidden : state == self
   }
 
@@ -108,6 +110,7 @@ private enum ReadingState: String, CaseIterable {
     case .later: ("Read later", "clock")
     case .hidden: ("Hide from feed", "eye.slash")
     case .read: ("Mark as read", "checkmark.circle")
+    case .loved: ("Love", "heart")
     case .all: ("All articles", "books.vertical")
     }
   }
@@ -149,6 +152,7 @@ private enum ReadingState: String, CaseIterable {
 private struct ReadingControls<Content: View>: View {
   @Environment(Session.self) private var m
   let item: Item
+  var didRead: (() -> Void)? = nil
   @ViewBuilder let content: (ReadingActions) -> Content
   @State private var updating = false
   @State private var failed = false
@@ -163,7 +167,7 @@ private struct ReadingControls<Content: View>: View {
   }
 
   private func change(_ next: ReadingState) {
-    guard !updating, next != .all else { return }
+    guard !updating, next != .all, next != .loved else { return }
     guard let c = m.connection else { failed = true; return }
     updating = true
     Task {
@@ -176,6 +180,7 @@ private struct ReadingControls<Content: View>: View {
         if let index = m.findings.firstIndex(where: { $0.id == item.id }) {
           m.findings[index].meta?.reading = next.rawValue
         }
+        if next == .read { didRead?() }
       } catch { if c == m.connection { failed = true } }
     }
   }
@@ -327,6 +332,7 @@ struct DiscoveryFeed: View {
   @State private var order = ReadingOrder.newest
   @State private var wide = true
   @State private var opened: String?
+  @State private var sequence: [String] = []
 
   private let categories = [
     ("book", "Books"), ("company", "Companies"), ("restaurant", "Restaurants"),
@@ -355,28 +361,27 @@ struct DiscoveryFeed: View {
       ForEach(FeedRow.arrange(visible, pairs: pairs)) { row in
         if let second = row.second {
           HStack(alignment: .top, spacing: Measure.inset) {
-            card(row.first, format: row.format)
-            card(second, format: row.format)
+            card(row.first, format: row.format, visible: visible)
+            card(second, format: row.format, visible: visible)
           }.fixedSize(horizontal: false, vertical: true)
         } else {
-          card(row.first, format: row.format)
+          card(row.first, format: row.format, visible: visible)
         }
       }
     }
     .onGeometryChange(for: Bool.self) { $0.size.width >= 328 } action: { wide = $0 }
     .navigationDestination(item: $opened) { id in
-      if let item = m.findings.first(where: { $0.id == id }) {
-        FindingPage(item: item).navigationTitle(item.meta?.discovery?.hasReader != true ? "Discovery" : "").navigationBarTitleDisplayMode(.inline)
-      } else {
-        ContentUnavailableView("Discovery unavailable", systemImage: "book.closed")
-      }
+      ReadingSequence(start: id, order: sequence, scope: scope)
     }
     .sensoryFeedback(Feedback.selection, trigger: scope)
     .sensoryFeedback(Feedback.selection, trigger: order)
   }
 
-  private func card(_ item: Item, format: ShelfCard.Format) -> some View {
-    FeedCard(item: item, format: format) { opened = item.id }
+  private func card(_ item: Item, format: ShelfCard.Format, visible: [Item]) -> some View {
+    FeedCard(item: item, format: format) {
+      sequence = visible.map(\.id)
+      opened = item.id
+    }
       .id(item.id)
       .frame(maxWidth: .infinity, alignment: .topLeading)
   }
@@ -494,11 +499,85 @@ struct DiscoveriesPage: View {
   }
 }
 
+/// Keep a stable order while new arrivals and changes to the current scope update the shelf.
+private struct ReadingSequence: View {
+  @Environment(Session.self) private var m
+  @Environment(\.dismiss) private var dismiss
+  let start: String
+  let order: [String]
+  let scope: ReadingState
+  @State private var current: String?
+
+  var body: some View {
+    let id = current ?? start
+    if let item = m.findings.first(where: { $0.id == id }) {
+      let available = Set(m.findings.filter(scope.includes).map(\.id))
+      let next = order.drop(while: { $0 != id }).dropFirst().first(where: available.contains)
+      FindingPage(item: item, hasNext: next != nil, advance: {
+        if let next { current = next } else { dismiss() }
+      })
+      .id(id)
+      .navigationTitle(item.meta?.discovery?.hasReader != true ? "Discovery" : "")
+      .navigationBarTitleDisplayMode(.inline)
+    } else {
+      ContentUnavailableView("Discovery unavailable", systemImage: "book.closed")
+    }
+  }
+}
+
+private extension ScrollGeometry {
+  var pastArticleEnd: CGFloat {
+    contentOffset.y - max(-contentInsets.top, contentSize.height + contentInsets.bottom - containerSize.height)
+  }
+}
+
+private struct DiscoveryLove: View {
+  @Environment(Session.self) private var m
+  let item: Item
+  @State private var loving = false
+  @State private var loved: Bool?
+  @State private var failed = false
+  private var isLoved: Bool { loved ?? item.meta?.loved ?? false }
+
+  var body: some View {
+    Button(isLoved ? "Remove love" : "Love", systemImage: isLoved ? "heart.fill" : "heart") {
+      toggleLove()
+    }.disabled(loving).tint(isLoved ? .pink : Ink.primary)
+      .accessibilityIdentifier("Love discovery")
+      .sensoryFeedback(Feedback.confirm, trigger: loved)
+      .alert("Couldn’t update Love", isPresented: $failed) { Button("OK") {} }
+  }
+
+  private func toggleLove() {
+    guard let c = m.connection, !loving else { return }
+    let next = !isLoved
+    loving = true
+    Task {
+      defer { loving = false }
+      do {
+        let _: [String: String] = try await c.fetch(
+          "discoveries/" + item.id + (next ? "/love" : "/unlove"), method: "POST", json: Data("{}".utf8))
+        guard c == m.connection else { return }
+        loved = next
+        if let index = m.findings.firstIndex(where: { $0.id == item.id }) {
+          m.findings[index].meta?.loved = next
+        }
+      } catch { if c == m.connection { failed = true } }
+    }
+  }
+}
+
 struct FindingPage: View {
   @Environment(Session.self) var m
   @Environment(\.dismiss) var dismiss
   let item: Item
   var changed: ((String) -> Void)? = nil
+  var hasNext = false
+  var advance: (() -> Void)? = nil
+  @State private var pull = ReadingPull()
+  @State private var visible = false
+  @State private var checking = false
+  @State private var outcome = ""
   @State private var saving = false
   @State private var saved = false
   @State private var note = ""
@@ -506,9 +585,11 @@ struct FindingPage: View {
   private var hasReader: Bool { item.meta?.discovery?.hasReader == true }
   private var kept: Bool { saved || item.meta?.state == "saved" }
   private var updated: Bool { item.meta?.updates?.isEmpty == false }
+  private var latest: Item { m.findings.first(where: { $0.id == item.id }) ?? item }
 
   var body: some View {
-    ReadingControls(item: item) { actions in
+    ReadingControls(item: item, didRead: { if visible { advance?() } }) { actions in
+      let canFinish = advance != nil && (actions.state == .unread || actions.state == .later)
       ScrollView {
         VStack(alignment: .leading, spacing: Measure.gutter) {
           if !hasReader || updated {
@@ -521,27 +602,61 @@ struct FindingPage: View {
                     .foregroundStyle(Ink.secondary)
                 }
               }.font(TypeStyle.caption)
-              item.readingTitle.font(.system(.largeTitle, design: .serif).weight(.medium))
+              latest.readingTitle.font(.system(.largeTitle, design: .serif).weight(.medium))
                 .tracking(-0.5).accessibilityAddTraits(.isHeader)
-              if !updated { item.discoveryHook }
+              if !updated { latest.discoveryHook }
             }
           }
-          DiscoveryReading(item: item)
+          DiscoveryReading(item: latest)
           if !note.isEmpty { Text(note).font(TypeStyle.caption) }
-          if !hasReader { actions.finish }
+          if canFinish {
+            finishButton(actions)
+          } else if !hasReader { actions.finish }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(Measure.gutter)
       }
+      .scrollBounceBehavior(.always, axes: .vertical)
+      .onAppear { visible = true }
+      .onDisappear { visible = false; pull = ReadingPull() }
+      .onScrollGeometryChange(for: Int.self) { Int($0.pastArticleEnd) } action: { _, distance in
+        if canFinish { pull.move(distancePastEnd: Double(distance)) }
+      }
+      .onScrollPhaseChange { old, phase, context in
+        guard canFinish, !actions.updating else { pull = ReadingPull(); return }
+        if phase == .tracking || (phase == .interacting && old != .tracking) {
+          pull.begin(distancePastEnd: context.geometry.pastArticleEnd)
+        } else if old == .interacting && (phase == .decelerating || phase == .idle) {
+          if pull.release(), visible { actions.change(.read) }
+        }
+      }
+      .sensoryFeedback(Feedback.selection, trigger: pull.armed) { _, ready in ready }
+      .overlay(alignment: .top) {
+        if checking {
+          WorkingLabel(title: "Checking sources…").padding(10).background(.regularMaterial, in: Capsule())
+        }
+      }
+      .alert("Research", isPresented: Binding(get: { !outcome.isEmpty }, set: { if !$0 { outcome = "" } })) {
+        Button("OK") {}
+      } message: { Text(verbatim: outcome) }
       .toolbar {
         ToolbarItem(placement: .topBarTrailing) {
-          if hasReader {
-            Menu("Reading options", systemImage: "ellipsis") {
-              if actions.state != .read && actions.state != .hidden {
-                Button("Mark as read", systemImage: "checkmark.circle") { actions.change(.read) }
-              }
-              actions.options
-              Button("Remind me", systemImage: "bell") { reminder = true }
-            }.disabled(actions.updating).accessibilityIdentifier("Reading options")
-          } else { actions.menu }
+          Menu("Reading options", systemImage: "ellipsis") {
+            if actions.state != .read && actions.state != .hidden {
+              Button("Mark as read", systemImage: "checkmark.circle") { actions.change(.read) }
+            }
+            actions.options
+            if hasReader { Button("Remind me", systemImage: "bell") { reminder = true } }
+            if actions.state != .hidden {
+              Section {
+                if latest.meta?.discovery?.photos.isEmpty != false {
+                  Button("Find missing artwork", systemImage: "photo.badge.magnifyingglass") { research("artwork") }
+                }
+                Button("Research again", systemImage: "arrow.clockwise") { research("article") }
+              }.disabled(m.researching)
+            }
+          }.disabled(actions.updating).accessibilityIdentifier("Reading options")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          DiscoveryLove(item: latest)
         }
         ToolbarItem(placement: .topBarTrailing) {
           Button(kept ? "Saved" : "Save", systemImage: kept ? "bookmark.fill" : "bookmark") {
@@ -555,6 +670,46 @@ struct FindingPage: View {
           .presentationDragIndicator(.visible)
       }
       .sensoryFeedback(Feedback.confirm, trigger: saved)
+    }
+  }
+
+  private func finishButton(_ actions: ReadingActions) -> some View {
+    let title = hasNext ? "Read & next" : "Mark as read"
+    return Button { actions.change(.read) } label: {
+      HStack(spacing: Measure.gap) {
+        Image(systemName: pull.armed ? "checkmark.circle.fill" : "chevron.up")
+        Text(pull.armed ? "Release to mark as read" : title)
+      }
+      .font(TypeStyle.filter).frame(maxWidth: .infinity, minHeight: Measure.hit)
+      .contentShape(Rectangle())
+    }.buttonStyle(.plain).foregroundStyle(pull.armed ? Ink.Data.water : Ink.secondary)
+      .disabled(actions.updating).accessibilityIdentifier(title)
+      .accessibilityHint(hasNext ? "Marks this article as read and opens the next one." : "Returns to the feed.")
+  }
+
+  private func research(_ scope: String) {
+    guard let c = m.connection, !m.researching else { return }
+    checking = true
+    m.researching = true
+    m.researchNote = ""
+    let account = m.account
+    Task {
+      defer {
+        checking = false
+        if account == m.account { m.researching = false }
+      }
+      do {
+        struct Result: Decodable, Sendable { let found: Bool }
+        let result: Result = try await c.fetch("discoveries/" + item.id + "/research",
+          params: ["scope": scope], method: "POST", json: Data("{}".utf8))
+        guard m.account == account else { return }
+        await m.refresh()
+        guard m.account == account else { return }
+        if !result.found {
+          outcome = scope == "artwork" ? "No matching artwork could be verified." : "Bok kept the original article."
+        }
+      } catch { if m.account == account { outcome = error.localizedDescription } }
+      if !visible && account == m.account { m.researchNote = outcome }
     }
   }
 
@@ -747,6 +902,9 @@ struct DiscoveryReading: View {
     }
     if let savedOrigin {
       ReadingControls(item: savedOrigin) { $0.finish }
+        .toolbar {
+          ToolbarItem(placement: .topBarTrailing) { DiscoveryLove(item: savedOrigin) }
+        }
     }
   }
 
