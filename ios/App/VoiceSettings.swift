@@ -86,13 +86,12 @@ struct VoiceChoice: View {
 }
 
 struct VoiceSettings: View {
-  @AppStorage("refineDictation") private var refine = false
   var prefs = SpokenPreferences()
   @State private var sample = "English"
 
   private static let examples = [
     ("English", "Let’s take a moment. You have time to find the words, and I’m listening."),
-    ("French", "Le mot juste. Elle cherchait le mot juste pour exprimer cette idée."),
+    ("French", "Excusez-moi, à quelle heure commence le film ?"),
     ("Spanish", "Perdona, ¿a qué hora empieza la película?"),
     ("German", "Entschuldigung, wann beginnt der Film?"),
     ("Italian", "A che ora inizia il film?"),
@@ -136,28 +135,13 @@ struct VoiceSettings: View {
           HearPhrase(label: "Preview voice", text: phrase.1, language: sample)
         }
       } footer: {
-        Text(
-          "Read aloud and Mot juste use this Studio voice.")
-      }
-      Section {
-        Toggle("Review with Mot juste", isOn: $refine)
-      } header: {
-        Text("Dictation")
-      } footer: {
-        Text(
-          "Review stops recording and asks Studio to refine your words. Resolve any important questions, then send or copy the result. With review off, Finish sends directly. Edit is always available."
-        )
-      }
-      Section {
-        Text(
-          "Tap the microphone to dictate. Audio goes to your private Studio for transcription. Mute pauses the microphone. A pause in speech never sends a question."
-        ).font(.subheadline).foregroundStyle(Ink.passage)
+        Text("Read aloud uses this voice on your Mac Studio.")
       }
     }.onChange(of: prefs.engine) {
       if !prefs.voxtral && !Self.examples.prefix(3).contains(where: { $0.0 == sample }) {
         sample = "English"
       }
-    }.navigationTitle("Voice & dictation").navigationBarTitleDisplayMode(.inline).tint(
+    }.navigationTitle("Voice").navigationBarTitleDisplayMode(.inline).tint(
       VoiceStyle.mint)
   }
 }

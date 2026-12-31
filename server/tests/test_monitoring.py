@@ -63,8 +63,10 @@ async def test_supervisor_sees_a_dead_task_without_dumping_its_error(tmp_path, c
     try:
         await asyncio.gather(failed, return_exceptions=True)
         monitoring.finished("media", failed)
-        monitoring.heartbeat(db, {"media": failed, "research": running})
+        # An upgraded store may retain a last heartbeat for the retired practice worker.
+        monitoring.heartbeat(db, {"media": failed, "research": running, "practice": running})
         report = monitoring.metrics(db, 0, 0).decode()
+        assert 'worker="practice"' not in report
         assert 'bok_worker_running{worker="media"} 0.0' in report
         assert 'bok_worker_running{worker="research"} 1.0' in report
         line = capsys.readouterr().err

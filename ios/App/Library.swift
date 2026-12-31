@@ -993,7 +993,7 @@ struct SettingsView: View {
       Section("Appearance") { AppIconLink() }
       Section {
         NavigationLink { VoiceSettings() } label: {
-          Label("Voice & dictation", systemImage: "waveform")
+          Label("Voice", systemImage: "waveform")
         }
       }
       Section("Health") {

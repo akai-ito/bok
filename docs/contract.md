@@ -100,18 +100,6 @@ a queued draft is idempotent. Only the system mail composer sends it.
   the profile and up to four recent opening questions. Attribution can be wrong. The server
   retains 30 choices. Only the text, author and expiry reach the widget.
 
-## Practice
-
-POST `/v1/practice` with a `thought` of 3–400 characters or `sources` from questions,
-messages, mail and reading. Optional `avoid` excludes up to 50 phrases. Studio receives up to
-five excerpts per selected source and returns a source and a card or null.
-POST `/v1/practice/check` with phrase, meaning, challenge and sentence for `fits` and `note`.
-
-GET `/v1/practice/suggestions` for `enabled`, `day`, `status` and `suggestions`. POST a boolean
-`enabled` to the same path. With background work enabled, Studio prepares up to ten exercises
-daily from saved chat questions and reading only. Suggestions last three local days.
-Review history stays on the phone.
-
 ## Discoveries
 
 GET `/v1/discoveries` returns `items` newest first. Filter with `origin=id` or up to 60
@@ -186,10 +174,6 @@ the source and values. See [Interactive answers](interactive-answers.md) for con
 
 ## Voice
 
-- POST `/v1/voice/listen` with base64 `pcm` (16 kHz, signed little-endian 16-bit mono,
-  0.1–30 seconds). Silence returns empty text. Set `dictated` when submitting a transcript.
-- POST `/v1/voice/refine` with `text`, `recipient` (Bok, Another AI or A person) and optional
-  earlier `answers`. Studio returns up to three clarifying questions or an editable draft.
 - POST `/v1/voice/speak` with `text` (1–300 characters), `voice`, `language` and Qwen `tone`
   or Voxtral `match_language`. Returns base64 WAV. See [presets](../deploy/voice_studio.py).
 - POST `/v1/voice/live` with WebRTC offer `sdp`, a fresh `call` UUID, the originating

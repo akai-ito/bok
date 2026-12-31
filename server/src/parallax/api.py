@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field, ValidationError
 from . import (
     agent,
     conversations,
-    dictation,
     discoveries,
     discovery_media,
     live_voice,
@@ -24,7 +23,6 @@ from . import (
     mailbox,
     monitoring,
     personal,
-    practice,
     quotes,
     routing,
     setup,
@@ -99,8 +97,6 @@ def make_app(home, key, *, runner=routing.run):
 
     conversations.install(app, db)
     quotes.install(app, home, db, runner)
-    practice.install(app, db, runner)
-    dictation.install(app, db, runner)
     active = set()
     live_voice.install(app, home, db, active)
     voice.install(app, home)
@@ -161,7 +157,6 @@ def make_app(home, key, *, runner=routing.run):
                     "/v1/mail/",
                     "/v1/chat",
                     "/v1/discoveries",
-                    "/v1/practice",
                     "/v1/voice/",
                 )
             )

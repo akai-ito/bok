@@ -173,12 +173,6 @@ struct Exchange: CallTurn {
       editor.text = newValue
     }
   }
-  func acceptDictation(_ text: String) {
-    input = text
-    editor.markDictated()
-    editEpoch += 1
-  }
-
   var thread: String?
   var searchTurn: UUID?
   var turns: [Exchange] = []
@@ -373,7 +367,6 @@ struct Exchange: CallTurn {
     busy && turns.last?.steerable == true && turns.last?.draftSource == nil
       && followUps.steering == nil && !followUps.paused
   }
-  var editEpoch = 0
   var account = UUID()
   var composerFocused = false
   var composerBoundary: CGFloat = 0
@@ -387,6 +380,7 @@ struct Exchange: CallTurn {
     liveVoice?.stop(source: "account reset")
     callSubmissions.removeAll()
     notebookLinks.clear()
+    // Clear private decks left by earlier app versions when the owner resets their account.
     UserDefaults.standard.removeObject(forKey: "motJuste")
     UserDefaults.standard.removeObject(forKey: "motJusteSkips")
     for task in recovery.values { task.cancel() }
@@ -1001,7 +995,6 @@ struct Exchange: CallTurn {
         payload["temporary_view"] = edits.payload(nil, history: history)
       }
     }
-    if draft.dictated { payload["dictated"] = true }
     if draft.temporary {
       payload["previous"] = history.filter { !$0.interrupted }.suffix(6).map {
         [

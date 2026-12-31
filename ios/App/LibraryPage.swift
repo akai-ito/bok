@@ -8,7 +8,6 @@ enum LibrarySection: String, Hashable {
   case notebook = "Notebook"
   case saved = "Saved"
   case drafts = "Drafts"
-  case practice = "Mot juste"
 
   @MainActor @ViewBuilder func page(for session: Session) -> some View {
     switch self {
@@ -19,7 +18,6 @@ enum LibrarySection: String, Hashable {
       if let connection = session.connection { MemoryPages(connection: connection) }
       else { ContentUnavailableView("Connect to open Notebook", systemImage: "wifi.slash") }
     case .saved: IndexPage(page: .saved)
-    case .practice: MotJuste()
     case .drafts: IndexPage(page: .draft)
     }
   }
@@ -48,19 +46,6 @@ struct LibraryPage: View {
           if !m.drafts.isEmpty { drafts }
         }
         saved
-        Button { section = .practice } label: {
-          HStack(spacing: Measure.inset) {
-            Image(systemName: "text.quote").font(.title3).foregroundStyle(Ink.Data.water)
-            VStack(alignment: .leading, spacing: Measure.tight) {
-              Text("Mot juste").font(.system(.title3, design: .serif))
-              Text("A minute with words").font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-            }
-            Spacer()
-            arrow
-          }.padding(Measure.content).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Ink.Data.water.opacity(0.10), in: .rect(cornerRadius: Measure.cardRadius))
-            .contentShape(Rectangle())
-        }.accessibilityLabel("Mot juste")
         diagnostics
       }
       .padding(.horizontal, Measure.gutter).padding(.top, 76).padding(.bottom, Measure.gutter)

@@ -374,21 +374,19 @@ def recover(db):
 
 
 async def work(home, db):
-    from . import discoveries, discovery_media, magazine, practice_daily
+    from . import discoveries, discovery_media, magazine
     from .learning import learn
 
     if not setup.load(home)["complete"]:
         raise ModelError("Finish setup first.")
     recover(db)
-    learning = asyncio.create_task(learn(home, db))
     queue = asyncio.Queue(maxsize=16)
-    research = asyncio.create_task(discoveries.worker(home, db, queue))
-    media = asyncio.create_task(discovery_media.worker(home, db))
-    editorial = asyncio.create_task(magazine.worker(home, db))
-    practice = asyncio.create_task(practice_daily.worker(db))
-    tasks = dict(
-        zip(monitoring.TASKS, (learning, research, media, editorial, practice), strict=True)
-    )
+    tasks = {
+        "learning": asyncio.create_task(learn(home, db)),
+        "research": asyncio.create_task(discoveries.worker(home, db, queue)),
+        "media": asyncio.create_task(discovery_media.worker(home, db)),
+        "editorial": asyncio.create_task(magazine.worker(home, db)),
+    }
     for name, task in tasks.items():
         task.add_done_callback(lambda task, name=name: monitoring.finished(name, task))
     observer = asyncio.create_task(monitoring.supervise(db, tasks))
@@ -403,10 +401,7 @@ async def work(home, db):
                 continue
             await asyncio.sleep(2)
     finally:
-        observer.cancel()
-        learning.cancel()
-        research.cancel()
-        media.cancel()
-        editorial.cancel()
-        practice.cancel()
-        await asyncio.gather(observer, *tasks.values(), return_exceptions=True)
+        running = (observer, *tasks.values())
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
