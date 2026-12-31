@@ -1,0 +1,11 @@
+[Unit]
+Description=Verify and apply a Bok release
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/.local/lib/bok-release/release.py
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes

@@ -1,0 +1,11 @@
+[Unit]
+Description=Checked Bok releases over Tailscale
+
+[Socket]
+ListenStream=TAILNET_IP:18746
+FreeBind=yes
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

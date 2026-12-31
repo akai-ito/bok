@@ -7,6 +7,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s deploy/release
       - uses: astral-sh/setup-uv@v6
       - run: sudo apt-get update && sudo apt-get install -y libmagic1
       - working-directory: server/visual-lab
@@ -32,3 +33,36 @@ jobs:
           xcodebuild -project Parallax.xcodeproj -scheme DesignLab \
             -destination 'generic/platform=iOS Simulator' -configuration Debug \
             CODE_SIGNING_ALLOWED=NO build
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.BOK_DEPLOY == 'true'
+    needs: [service, iphone]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      id-token: write
+    steps:
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.BOK_TS_CLIENT_ID }}
+          audience: ${{ secrets.BOK_TS_AUDIENCE }}
+          tags: tag:bok-deploy
+          use-cache: 'false'
+          log-mode: quiet
+          args: --accept-dns=false --shields-up
+      - name: Request checked release
+        env:
+          HOST: ${{ secrets.BOK_RELEASE_IP }}
+        run: |
+          python3 - <<'PY'
+          import os, socket
+          message = " ".join(os.environ[key] for key in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+          with socket.create_connection((os.environ["HOST"], 18746), timeout=20) as conn:
+              conn.settimeout(600)
+              conn.sendall((message + "\n").encode())
+              result = conn.makefile("rb").readline(32).strip()
+          if result in (b"busy", b"rolled-back"):
+              raise SystemExit(result.decode())
+          if result not in (b"deployed", b"unchanged", b"current", b"superseded"):
+              raise SystemExit("Check the private release journal")
+          print(result.decode())
+          PY
