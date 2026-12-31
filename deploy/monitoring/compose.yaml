@@ -29,11 +29,8 @@ services:
       - --collector.netdev
       - --collector.stat
       - --collector.time
-      - --collector.textfile
-      - --collector.textfile.directory=/textfile
     volumes:
       - /:/host:ro,rslave
-      - ./textfile:/textfile:ro
 
   prometheus:
     <<: *private

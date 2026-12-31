@@ -39,13 +39,15 @@ class Dashboards(unittest.TestCase):
             self.assertNotIn("bok_paired_", q)
             self.assertNotIn("increase(sum", q)
 
-    def test_worker_and_batch_targets_stay_local(self):
+    def test_worker_scrape_matches_the_loopback_service(self):
         root = Path(__file__).parent
         config = (root / "prometheus.yml").read_text()
-        self.assertIn("127.0.0.1:18747", config)
+        service = (root.parent / "parallax-attention.service").read_text()
+        port = 18748
+        self.assertIn(f"Environment=BOK_WORKER_METRICS_PORT={port}", service.splitlines())
+        worker = config.split("  - job_name: bok-worker\n", 1)[1].split("  - job_name:", 1)[0]
+        self.assertIn(f"targets: ['127.0.0.1:{port}']", worker)
         self.assertEqual(config.count("credentials_file:"), 1)
         compose = (root / "compose.yaml").read_text()
-        self.assertIn("./textfile:/textfile:ro", compose)
-        self.assertIn("--collector.textfile.directory=/textfile", compose)
         self.assertIn("--storage.tsdb.retention.time=365d", compose)
         self.assertIn("--storage.tsdb.retention.size=15GB", compose)

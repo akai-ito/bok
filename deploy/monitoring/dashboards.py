@@ -68,8 +68,8 @@ def panel(
     }
 
 
-def stat(title, query, unit="short", limits=None, **kwargs):
-    return panel(title, query, unit, kind="stat", size=(6, 4), limits=limits, **kwargs)
+def stat(title, query, unit="short", limits=None, *, width=6, **kwargs):
+    return panel(title, query, unit, kind="stat", size=(width, 4), limits=limits, **kwargs)
 
 
 def hourly(name, by="task,provider,model"):
@@ -88,7 +88,7 @@ def dashboards():
     stages = "sum by(stage)(increase(bok_codex_stage_seconds_sum[1h])) / sum by(stage)(increase(bok_codex_stage_seconds_count[1h]))"
     by_model = "{{task}} · {{provider}} · {{model}}"
     timings = "Hourly mean across processes. Empty until samples span a measured operation."
-    totals = "Current process counters restart with the API or worker. CLI totals persist between commands."
+    totals = "Each process resets its counters when the API or worker restarts."
     storage = 'node_filesystem_avail_bytes{mountpoint="/home"}'
     pages = {
         "overview": [
@@ -124,19 +124,17 @@ def dashboards():
             panel("Linux utilisation", [(cpu, "CPU"), (memory, "Memory")], "percent"),
         ],
         "intelligence": [
-            stat("Model requests in progress", "sum(bok_model_requests_in_progress) or vector(0)"),
+            stat(
+                "Model requests in progress",
+                "sum(bok_model_requests_in_progress) or vector(0)",
+                width=12,
+            ),
             stat(
                 "Background exporter",
                 'up{job="bok-worker"}',
                 limits=HEALTH,
                 note="Expected when background reviews are enabled.",
-            ),
-            stat("CLI export errors", "node_textfile_scrape_error", limits=ZERO),
-            stat(
-                "CLI snapshot age",
-                'time() - node_textfile_mtime_seconds{file=~".*models[.]prom"}',
-                "s",
-                note="Updates on monitored audit and research commands only.",
+                width=12,
             ),
             panel(
                 "Requests by result",

@@ -1,4 +1,4 @@
-"""Model telemetry shared by the HTTP server, background worker and one-off commands."""
+"""Model telemetry for the HTTP server and background worker."""
 
 import asyncio
 import math
@@ -10,9 +10,6 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
-from fcntl import LOCK_EX, flock
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 from time import monotonic
 
 from prometheus_client import (
@@ -20,11 +17,8 @@ from prometheus_client import (
     Counter,
     Gauge,
     Histogram,
-    generate_latest,
     start_http_server,
 )
-from prometheus_client.core import Sample
-from prometheus_client.parser import text_string_to_metric_families
 
 from parallax import monitoring
 
@@ -211,65 +205,3 @@ def start_worker():
     if port := os.getenv("BOK_WORKER_METRICS_PORT"):
         return start_http_server(int(port), addr="127.0.0.1", registry=registry)
     return None
-
-
-def _snapshot(families):
-    # Histogram buckets, counts and sums are additive. Skip gauges and process start dates.
-    return {
-        (family.name, sample.name, tuple(sorted(sample.labels.items()))): sample.value
-        for family in families
-        if family.type in ("counter", "histogram")
-        for sample in family.samples
-        if not sample.name.endswith("_created")
-    }
-
-
-class _Batch:
-    """Merge a short-lived process's increments into the Node exporter textfile."""
-
-    def __init__(self, path: Path, before: dict):
-        self.totals = Totals()
-        if path.exists():
-            self.totals.update(_snapshot(text_string_to_metric_families(path.read_text())))
-        for key, value in _snapshot(registry.collect()).items():
-            if key not in before or value != before[key]:
-                self.totals[key] += value - before.get(key, 0)
-
-    def collect(self):
-        for family in registry.collect():
-            family.samples = [
-                Sample(name, dict(labels), value)
-                for (metric, name, labels), value in self.totals.items()
-                if metric == family.name
-            ]
-            if family.samples:
-                yield family
-
-
-@contextmanager
-def cli_reporting(home: Path) -> Iterator[None]:
-    """Export only on the monitored host, never for disposable data directories."""
-    data = Path.home() / ".local/share"
-    directory = data / "bok-monitoring/textfile"
-    if home != data / "parallax" or not directory.is_dir():
-        yield
-        return
-    before = _snapshot(registry.collect())
-    try:
-        yield
-    finally:
-        path = directory / "models.prom"
-        # Hold the lock only while merging. Node exporter always sees a complete file.
-        try:
-            with (directory / "models.lock").open("a") as lock:
-                flock(lock, LOCK_EX)
-                body = generate_latest(_Batch(path, before))
-                with NamedTemporaryFile(dir=directory, delete_on_close=False) as tmp:
-                    tmp.write(body)
-                    tmp.close()
-                    result = Path(tmp.name)
-                    result.chmod(0o644)
-                    result.replace(path)
-        except (ValueError, OSError) as error:
-            # Preserve the actual command result and leave the last published totals intact.
-            monitoring.event("metrics_publish_failed", error=type(error).__name__)

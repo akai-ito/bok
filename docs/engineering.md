@@ -55,7 +55,7 @@ supplies instructions and context, and validates the result. Follow `models.gene
 attempt per candidate, including rejected answers. A second attempt that succeeds adds
 one success to the request count and two attempts to the same task. Use Grafana to see
 the reason for the rejection and the tokens reported on both attempts. See
-[deployment](deploy.md) for the API, worker and command-line collectors.
+[deployment](deploy.md#private-linux-monitoring) for the API and worker exporters.
 
 ## Chat lifecycle
 

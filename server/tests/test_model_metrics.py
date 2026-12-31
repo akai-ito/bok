@@ -2,17 +2,12 @@
 
 import asyncio
 import json
-import os
-import subprocess
-import sys
 from contextvars import ContextVar
 from enum import StrEnum
-from stat import S_IMODE
 from urllib.request import urlopen
 
 import pytest
 from prometheus_client import generate_latest
-from prometheus_client.parser import text_string_to_metric_families
 
 from parallax import monitoring
 from parallax.models import metrics
@@ -131,69 +126,3 @@ def test_worker_exposes_only_model_metrics_on_loopback(monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
-
-
-def test_cli_increments_survive_separate_commands_and_failures(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(metrics, "_models", set())
-    data = tmp_path / ".local/share"
-    path = data / "bok-monitoring/textfile/models.prom"
-    path.parent.mkdir(parents=True)
-    home = data / "parallax"
-
-    def execute(store, error=False):
-        with (
-            metrics.cli_reporting(store),
-            metrics.request(task=Task.EXAMPLE, provider="studio", model="cli") as run,
-            run.attempt() as attempt,
-        ):
-            attempt.usage({"input": 75})
-            if error:
-                raise TimeoutError
-
-    execute(tmp_path)
-    assert not path.exists()
-    execute(home)
-    with pytest.raises(TimeoutError):
-        execute(home, error=True)
-    execute(home)
-    assert S_IMODE(path.stat().st_mode) == 0o644
-    text = path.read_text()
-    assert "_created" not in text and "_in_progress" not in text
-    assert 'model="sample"' not in text
-    samples = [s for family in text_string_to_metric_families(text) for s in family.samples]
-    assert sum(s.value for s in samples if s.name == "bok_model_requests_total") == 3
-    assert sum(s.value for s in samples if s.name == "bok_model_tokens_total") == 225
-    assert (
-        sum(s.value for s in samples if s.name == "bok_model_attempt_duration_seconds_count") == 3
-    )
-    assert any(
-        s.name == "bok_model_attempts_total" and s.labels["reason"] == "timeout" for s in samples
-    )
-
-
-def test_simultaneous_cli_runs_publish_both_results(tmp_path):
-    path = tmp_path / ".local/share/bok-monitoring/textfile/models.prom"
-    path.parent.mkdir(parents=True)
-    program = """
-from enum import StrEnum
-from pathlib import Path
-from parallax.models import metrics
-class Task(StrEnum):
-    AUDIT = "audit"
-with metrics.cli_reporting(Path.home() / ".local/share/parallax"):
-    with metrics.request(task=Task.AUDIT,provider="codex",model="example") as run, run.attempt():
-        pass
-"""
-    processes = [
-        subprocess.Popen([sys.executable, "-c", program], env={**os.environ, "HOME": str(tmp_path)})
-        for _ in range(2)
-    ]
-    assert [process.wait(timeout=30) for process in processes] == [0, 0]
-    totals = [
-        sample.value
-        for family in text_string_to_metric_families(path.read_text())
-        for sample in family.samples
-        if sample.name == "bok_model_requests_total"
-    ]
-    assert totals == [2]

@@ -109,8 +109,6 @@ def research(
     """Research a public topic and save a new finding if available."""
     from pydantic import ValidationError
 
-    from parallax.models import metrics
-
     from . import discoveries
     from .store import Store
 
@@ -118,9 +116,7 @@ def research(
         brief = discoveries.Brief(topic=topic.strip())
     except ValidationError:
         raise typer.BadParameter("Use 2 to 300 characters.", param_hint="--topic") from None
-    home = _home()
-    with metrics.cli_reporting(home):
-        row = asyncio.run(discoveries.research(Store(home), brief.topic))
+    row = asyncio.run(discoveries.research(Store(_home()), brief.topic))
     print("Added one finding." if row else "No new finding.")
 
 
@@ -159,13 +155,11 @@ def audit(
     days: Annotated[int, typer.Option(ge=1, le=30, help="Days of decisions to review.")] = 7,
 ) -> None:
     """Send eligible background records to hosted Codex for a private audit."""
-    from parallax.models import metrics
-
     from .audit import review
     from .store import Store
 
     home = _home()
-    with _exclusive(home, "audit"), metrics.cli_reporting(home):
+    with _exclusive(home, "audit"):
         path = asyncio.run(review(home, Store(home), days))
         print(path or "No eligible decisions. No model called.")
 

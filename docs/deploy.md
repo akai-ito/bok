@@ -193,14 +193,11 @@ model series and leave space for compaction. A missed scrape can lose the last
 increments before a restart. These measurements are for operations and estimates.
 
 - The API exports its model counters and service health at the authenticated endpoint.
-  The attention unit sets `BOK_WORKER_METRICS_PORT=18747` for its own loopback model
+  The attention unit sets `BOK_WORKER_METRICS_PORT=18748` for its own loopback model
   exporter. Leave that port off Tailscale Serve. The worker target is down when the
   attention service is disabled.
-- One-off `audit` and `research` commands with the default data directory merge
-  their counters and histogram totals into `textfile/models.prom` at exit. The
-  snapshot is locked during updates and replaced atomically. Node Exporter gets a
-  read-only mount of the dedicated textfile directory. Keep the enclosing monitoring
-  directory private (mode 0700). Check the CLI log for `metrics_publish_failed`.
+- Model metrics cover requests served by the API and the background worker.
+  Standalone `audit` and `research` commands do not export metrics.
 - Intelligence shows final request results separately from attempts. Rejected
   candidates still contribute to token and cost estimates. Cached input already
   contributes to total input. Cost is absent without a valid price and usage data.
@@ -213,8 +210,8 @@ increments before a restart. These measurements are for operations and estimates
 
 Monitor changes are operator-installed. After deploying the matching Bok release,
 copy the tracked monitoring files again and repeat the setup through Compose.
-Recreate the Node Exporter and Prometheus containers when changing mounts, scrape
-targets or retention (`docker compose up -d --force-recreate node prometheus`).
+Recreate Prometheus when changing scrape targets or retention
+(`docker compose up -d --force-recreate prometheus`).
 Verify the `bok`, `bok-worker` and `linux` targets on Linux and check both the
 Intelligence and Background dashboards. For rollback redeploy the previous files
 and repeat the same steps, preserving data and credentials. To stop monitoring,
