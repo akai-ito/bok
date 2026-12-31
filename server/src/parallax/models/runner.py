@@ -168,6 +168,44 @@ async def stream(
             raise ModelTimeout("The model took too long to respond.") from exc
 
 
+async def _collect(events: AsyncIterator[Event]) -> tuple[str, Evidence]:
+    chunks = []
+    evidence = Evidence()
+    async for event in events:
+        if event["type"] == "revision":
+            chunks.clear()
+        elif event["type"] == "delta":
+            chunks.append(event["text"])
+        elif (
+            event["type"] == "tool"
+            and event["label"] == "Web search"
+            and event["state"] == "finished"
+            and not event.get("failed")
+        ):
+            evidence.searched = True
+            evidence.links.extend(event.get("links", []))
+    return "".join(chunks), evidence
+
+
+def _decode(text, evidence, response_type, parse):
+    if not text.strip():
+        raise RejectedResponse()
+    if response_type is str and parse is None:
+        return text
+    raw = text.strip().removeprefix("```json").removesuffix("```").strip()
+    if parse:
+        return parse(raw, evidence)
+    try:
+        return response_type.model_validate_json(raw)
+    except ValidationError as exc:
+        reason = (
+            Reason.INVALID_JSON
+            if exc.errors()[0]["type"] == "json_invalid"
+            else Reason.INVALID_OUTPUT
+        )
+        raise RejectedResponse(reason) from exc
+
+
 class _GenerationOptions(TypedDict, total=False):
     model: Model | None
     system_prompt: str | None
@@ -210,44 +248,6 @@ async def generate(
     validate: Callable[[str], None] | None = None,
     **options: Unpack[_GenerationOptions],
 ) -> str: ...
-
-
-async def _collect(events: AsyncIterator[Event]) -> tuple[str, Evidence]:
-    chunks = []
-    evidence = Evidence()
-    async for event in events:
-        if event["type"] == "revision":
-            chunks.clear()
-        elif event["type"] == "delta":
-            chunks.append(event["text"])
-        elif (
-            event["type"] == "tool"
-            and event["label"] == "Web search"
-            and event["state"] == "finished"
-            and not event.get("failed")
-        ):
-            evidence.searched = True
-            evidence.links.extend(event.get("links", []))
-    return "".join(chunks), evidence
-
-
-def _decode(text, evidence, response_type, parse):
-    if not text.strip():
-        raise RejectedResponse()
-    if response_type is str and parse is None:
-        return text
-    raw = text.strip().removeprefix("```json").removesuffix("```").strip()
-    if parse:
-        return parse(raw, evidence)
-    try:
-        return response_type.model_validate_json(raw)
-    except ValidationError as exc:
-        reason = (
-            Reason.INVALID_JSON
-            if exc.errors()[0]["type"] == "json_invalid"
-            else Reason.INVALID_OUTPUT
-        )
-        raise RejectedResponse(reason) from exc
 
 
 async def generate(
