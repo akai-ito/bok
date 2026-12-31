@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -75,6 +76,76 @@ async def test_cancel_releases_thread_without_polluting_next_prompt(phone):
     assert response.status_code == 200
     assert json.loads(response.text.splitlines()[-1])["type"] == "done"
     assert json.loads(prompts[-1].splitlines()[-1])["prior"] == []
+
+
+async def test_retry_finishes_while_first_request_loads_an_attachment(phone, monkeypatch):
+    client, db, prompts, _ = phone
+    db.put([letter("one")])
+    turn = str(uuid4())
+    request = {"turn": turn, "question": "Summarise", "attach": ["one"]}
+    loading, release = threading.Event(), threading.Event()
+    get = db.get
+
+    def slow_read(key):
+        if not loading.is_set():
+            loading.set()
+            assert release.wait(timeout=5)
+        return get(key)
+
+    monkeypatch.setattr(db, "get", slow_read)
+    first = asyncio.create_task(client.post("/v1/chat", json=request))
+    try:
+        assert await asyncio.to_thread(loading.wait, 3)
+        retry = await client.post("/v1/chat", json=request)
+        assert retry.status_code == 200
+    finally:
+        release.set()
+    assert (await first).status_code == 409
+    assert len(prompts) == 1
+    assert db.existing(turn)["answer"] == "Ready"
+    assert (await client.post("/v1/chat", json=request)).status_code == 200
+    assert len(prompts) == 1
+
+
+async def test_stop_keeps_only_revised_text_and_acknowledged_followups(tmp_path):
+    ready, resume, revised = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def run(*args, steering, **options):
+        steering.start()
+        yield {"type": "delta", "text": "Discarded"}
+        ready.set()
+        await resume.wait()
+        yield {"type": "revision"}
+        yield {"type": "delta", "text": "New fragment"}
+        revised.set()
+        await asyncio.Event().wait()
+
+    key = "test" * 10
+    app = make_app(tmp_path, key, runner=run)
+    thread, turn = str(uuid4()), str(uuid4())
+    path = f"/v1/turns/{turn}"
+    follow = {"id": str(uuid4()), "text": "Only the morning"}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer " + key},
+    ) as client:
+        data = {"thread": thread, "turn": turn, "question": "Plan the day"}
+        pending = asyncio.create_task(client.post("/v1/chat", json=data))
+        try:
+            await asyncio.wait_for(ready.wait(), 3)
+            assert (await client.delete(f"/v1/threads/{thread}")).status_code == 409
+            assert (await client.post(path + "/steer", json=follow)).json() == {"steers": [follow]}
+            resume.set()
+            await asyncio.wait_for(revised.wait(), 3)
+        finally:
+            assert (await client.delete(path + "/generation")).status_code == 204
+            await pending
+        assert (await client.get(path + "/stream")).status_code == 409
+        (saved,) = (await client.get(f"/v1/threads/{thread}")).json()
+        assert saved["answer"] == "New fragment"
+        assert saved["result"] == {"status": "interrupted", "steers": [follow]}
+        assert (await client.delete(f"/v1/threads/{thread}")).status_code == 200
 
 
 async def test_disconnect_then_resume_same_generation(tmp_path):
