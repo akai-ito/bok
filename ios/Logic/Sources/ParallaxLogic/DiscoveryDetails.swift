@@ -31,8 +31,11 @@ public struct DiscoveryDetails: Decodable, Sendable {
   public let travel: TravelDetails?
   public let festival: FestivalDetails?
   public let film: FilmDetails?
+  public let company: CompanyDetails?
+  public let technology: TechnologyDetails?
+  public let relatedProfiles: [ProfileLink]?
   public var hasReader: Bool {
-    festival != nil || film != nil || book != nil || restaurant?.branches.isEmpty == false || travel?.experiences.isEmpty == false
+    company != nil || technology != nil || festival != nil || film != nil || book != nil || restaurant?.branches.isEmpty == false || travel?.experiences.isEmpty == false
   }
   public let book: Book?
   public let origins: [String]

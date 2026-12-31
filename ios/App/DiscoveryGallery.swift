@@ -9,6 +9,7 @@ struct DiscoveryGallery: View {
   @Binding var current: URL?
   let identifier: String
   var showExpand = false
+  var fit = false
   private struct Selection: Identifiable {
     let art: AnswerMedia
     let image: UIImage
@@ -55,7 +56,7 @@ struct DiscoveryGallery: View {
   private func card(_ item: AnswerMedia) -> some View {
     WebPhoto(item: item, compact: !showExpand, open: { image in
       selected = Selection(art: item, image: image)
-    })
+    }, uncropped: fit)
     .background(Ink.underlay)
     .clipShape(.rect(cornerRadius: Measure.artRadius))
     .accessibilityValue("Photo \((photos.firstIndex(of: item) ?? 0) + 1) of \(photos.count)")
