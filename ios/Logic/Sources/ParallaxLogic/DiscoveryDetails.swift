@@ -1,6 +1,8 @@
 import Foundation
 
-public struct DiscoveryDetails: Decodable, Sendable {
+// Share the immutable payload. Embedding every reader inline in Item exhausts the
+// iPhone stack when SwiftUI composes the conditional branches of the article.
+public final class DiscoveryDetails: Decodable, Sendable {
   public struct Reference: Decodable, Sendable {
     public let title, url: String
     public let source, credit: String?

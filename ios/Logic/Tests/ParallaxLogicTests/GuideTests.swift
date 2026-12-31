@@ -2,6 +2,10 @@ import Foundation
 import ParallaxLogic
 import Testing
 
+@Test func discoveriesKeepOneReferenceToTheReaderPayload() {
+  #expect(MemoryLayout<DiscoveryDetails>.size == MemoryLayout<UnsafeRawPointer>.size)
+}
+
 @Test func sessionKeepsVenueDayAndWallClock() throws {
   for kind in ["event", "activity", "workshop", "venue", "service", "essay"] {
     let data = """
