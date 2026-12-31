@@ -21,7 +21,6 @@ See [setup](setup.md#setup-api) for activation and [access](tools.md) for grants
 | PUT /v1/receipts?enabled=true | Opt in for future complete requests, or pass false to disable |
 | POST /v1/drafts/{id}/queued | Acknowledge an explicit queue result from the system mail composer |
 | GET /v1/status | Service version, Studio availability and the last state of each source |
-| GET /v1/usage?days=7 | Per-engine UTC aggregates, between 1 and 365 days |
 | GET /metrics | API histograms, aggregate worker and model counters, sync freshness and worker health |
 | GET /v1/search?q=paper&kind=mail | Literal substring search. Omit kind for all sources. Use limit and offset |
 | GET /v1/calendar?start=2030-05-01&end=2030-06-01 | Start inclusive, end exclusive. Up to 370 days, including events spanning the start |
@@ -145,7 +144,7 @@ reaches the selected model and aggregate usage still counts.
 ### Streaming and retries
 
 - Read newline-delimited JSON without proxy buffering. Ignore blank heartbeats. `start` gives
-  thread and turn UUIDs. Expect model, tool, delta, notice, usage and canvas events before
+  thread and turn UUIDs. Expect model, tool, delta, notice and canvas events before
   `done` or `error`. After `steerable`, POST a unique `id` and `text` to
   `/v1/turns/{turn}/steer`. Completed actions remain in effect.
 - Disconnecting leaves generation running for up to 20 minutes. Rejoin with `after=N` where
@@ -198,12 +197,7 @@ The generic alert uses `bok_thread` or `bok_updates: true`. The service extensio
 AES-GCM ciphertext and tag, with the thread ID or `updates` as authenticated data.
 Temporary chats, drafts and quiet updates send no alert.
 
+## Model metrics
 
-## Usage timing
-
-`GET /v1/usage` groups by engine over UTC days. `calls` and `all_seconds` describe all
-metered calls and their mean duration. `timed_calls` counts calls with a known first output and
-completion time. `first` and `seconds` are averages over that same group. With no paired timings,
-`first` is null and `seconds` is the overall mean. Only historical groups with complete timing
-coverage enter the comparison. Token and error totals include all recorded calls. The dashboard
-filters paired timings to successful calls.
+The [monitoring stack](deploy.md) collects aggregate timings, attempts and reported tokens.
+Chat streams, saved replies and history omit usage details, including those on older turns.

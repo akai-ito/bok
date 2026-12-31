@@ -32,6 +32,31 @@ From `server/`, create a disposable store with
 - **Pending mail archive** consumes the sample draft. Run it last. **App icon** starts and ends on Listening.
 - Live reply, stop, history and model selection tests require their configured models. Reinstall tests belong on a disposable simulator.
 
+## Following a model call
+
+Start with [daily quotes](../server/src/parallax/quotes.py). The feature chooses the model,
+supplies instructions and context, and validates the result. Follow `models.generate` into
+[runner.py](../server/src/parallax/models/runner.py) to see the provider call and retry rule.
+
+- Use `await models.generate(task=Task.CHAT_TITLE, prompt=prompt)` for plain text.
+  The defaults are Codex (`PARALLAX_MODEL`), one attempt, a 120-second timeout,
+  no extra system prompt, no web search and no account tools. Pass `model=` explicitly
+  to follow a user's saved selection. The task labels telemetry only.
+- Pass a Pydantic class as `response_type` to send its schema and validate the answer.
+  Raise `RejectedResponse` for a feature rule that makes an answer unusable. Only a
+  rejection can trigger another attempt. Each attempt gets its own timeout. Never retry
+  automatically with account tools or after streaming output.
+- Use `models.stream` for live text and tool events. [Chat](../server/src/parallax/chat.py)
+  supplies its own phone and web presentation rules. The adapters in
+  [models](../server/src/parallax/models/) translate provider events. Realtime voice
+  keeps its own connection and shares the metrics recorder.
+
+[Metrics](../server/src/parallax/models/metrics.py) count one request per call and one
+attempt per candidate, including rejected answers. A second attempt that succeeds adds
+one success to the request count and two attempts to the same task. Use Grafana to see
+the reason for the rejection and the tokens reported on both attempts. See
+[deployment](deploy.md) for the API, worker and command-line collectors.
+
 ## Chat lifecycle
 
 [api.py](../server/src/parallax/api.py) bounds and validates requests and sends newline-delimited
