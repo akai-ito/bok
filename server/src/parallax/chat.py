@@ -10,7 +10,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from parallax import models
 from parallax.models import Model, ModelError, Provider, Task, preferences, routing, studio
@@ -295,12 +295,18 @@ class LiveReply:
         return "".join(chunks)
 
 
+class ChatTitle(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str
+
+
 async def name_chat(db, thread, provisional, question, answer):
     try:
         prompt = prompts.title(question=question, answer=answer)
         options = preferences.resolve(db, Task.CHAT_TITLE)
-        text = await models.generate(
+        result = await models.generate(
             task=Task.CHAT_TITLE,
+            response_type=ChatTitle,
             model=options.selected(),
             instructions=prompt.instructions,
             base_instructions=TASK,
@@ -308,7 +314,7 @@ async def name_chat(db, thread, provisional, question, answer):
             timeout_seconds=options.timeout_seconds,
             max_attempts=options.max_attempts,
         )
-        title = text.strip(' \t\n"“”.')
+        title = result.title.strip(' \t\n"“”.')
         if (
             2 <= len(title) <= 64
             and len(title.split()) <= 8

@@ -17,7 +17,8 @@ async def test_subject_after_vague_question_and_preserve_user_rename(tmp_path, f
         assert "sidebar title" in kwargs["instructions"]
         assert "small museum" not in kwargs["instructions"]
         assert json.loads(prompt) == {"question": "What is this?", "answer": "A small museum"}
-        yield {"type": "delta", "text": "Museum of History"}
+        assert kwargs["schema"] == chat.ChatTitle.model_json_schema()
+        yield {"type": "delta", "text": json.dumps({"title": "Museum of History"})}
 
     fake_model(respond)
     for expected in ["Museum of History", "Mine"]:
@@ -25,6 +26,20 @@ async def test_subject_after_vague_question_and_preserve_user_rename(tmp_path, f
         with db.db() as conn:
             assert conn.execute("SELECT title FROM chats WHERE id='c'").fetchone()[0] == expected
             conn.execute("UPDATE chats SET title='Mine' WHERE id='c'")
+
+
+async def test_unstructured_title_cannot_leak_progress_into_sidebar(tmp_path, fake_model):
+    db = Store(tmp_path)
+    db.chats.begin("a", "c", "What is this?")
+    provisional = db.chats.finish("a", "A museum.", {"status": "complete"})
+
+    async def respond(*args, **kwargs):
+        yield {"type": "delta", "text": "Checking files.Museum of History"}
+
+    fake_model(respond)
+    await chat.name_chat(db, "c", provisional, "What is this?", "A museum.")
+    with db.db() as conn:
+        assert conn.execute("SELECT title FROM chats WHERE id='c'").fetchone()[0] == provisional
 
 
 def test_public_progress_only():
