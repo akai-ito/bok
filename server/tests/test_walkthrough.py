@@ -8,7 +8,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import api, learning, routing, setup, sources, steps, tools
+from parallax import api, learning, setup, sources, steps, tools
+from parallax.models import studio
 
 
 def test_collection_is_not_an_event(tmp_path, monkeypatch):
@@ -27,7 +28,7 @@ def test_collection_is_not_an_event(tmp_path, monkeypatch):
         list(learning.calendar(cfg, None))
 
 
-def test_search_and_pair_cancel(tmp_path, monkeypatch):
+def test_search_and_pair_cancel(tmp_path, monkeypatch, fake_model):
     setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
     prompts = []
 
@@ -35,7 +36,8 @@ def test_search_and_pair_cancel(tmp_path, monkeypatch):
         prompts.append(prompt)
         yield {"type": "delta", "text": "Test only."}
 
-    svc = api.make_app(tmp_path, "x" * 40, runner=respond)
+    fake_model(respond)
+    svc = api.make_app(tmp_path, "x" * 40)
     db = svc.state.store
     with TestClient(svc, headers={"Authorization": "Bearer " + "x" * 40}) as client:
         row = sources.record("WhatsApp", "group", 123, datetime.now(UTC), "Group", "Party", False)
@@ -112,12 +114,13 @@ async def test_ends_studio_empty_pagination(monkeypatch):
         yield Stream("tools" in json)
 
     monkeypatch.setattr(httpx.AsyncClient, "stream", stream)
-    events = [e async for e in routing.local("query", assistant=Actor())]
+    monkeypatch.setattr(studio, "STUDIO", "https://studio.example")
+    events = [e async for e in studio.stream("query", assistant=Actor())]
     assert calls == ["search_sources"]
     assert events[-1]["text"] == "Done" and any(e.get("ref") == "limit" for e in events)
 
 
-def test_personal_quote_daily_and_manual(tmp_path):
+def test_personal_quote_daily_and_manual(tmp_path, fake_model):
     prompts = []
 
     async def choose(mode, query, prompt, **options):
@@ -134,7 +137,8 @@ def test_personal_quote_daily_and_manual(tmp_path):
             ),
         }
 
-    svc = api.make_app(tmp_path, "x" * 40, runner=choose)
+    fake_model(choose)
+    svc = api.make_app(tmp_path, "x" * 40)
     with TestClient(svc, headers={"Authorization": "Bearer " + "x" * 40}) as client:
         assert client.get("/v1/quote").status_code == 409
         assert not prompts
@@ -232,7 +236,7 @@ def test_home_preview_shows_the_update_not_a_follow_up(tmp_path):
         assert client.get("/v1/home").json()["update"]["body"] == "A draft is ready"
 
 
-def test_invalid_daily_selection_retries_once_and_preserves_prior(tmp_path):
+def test_invalid_daily_selection_retries_once_and_preserves_prior(tmp_path, fake_model):
     calls = []
 
     async def choose(*args, **kwargs):
@@ -246,7 +250,8 @@ def test_invalid_daily_selection_retries_once_and_preserves_prior(tmp_path):
             ),
         }
 
-    svc = api.make_app(tmp_path, "x" * 40, runner=choose)
+    fake_model(choose)
+    svc = api.make_app(tmp_path, "x" * 40)
     setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
     with TestClient(svc, headers={"Authorization": "Bearer " + "x" * 40}) as client:
         first = client.get("/v1/quote").json()

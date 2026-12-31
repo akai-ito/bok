@@ -5,8 +5,9 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import agent, engine
+from parallax import agent
 from parallax.api import make_app
+from parallax.models import codex
 
 OFFER = {"sdp": "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}
 
@@ -70,7 +71,7 @@ def voice(tmp_path, monkeypatch):
 
         yield ".", rpc, send, events
 
-    monkeypatch.setattr(engine, "app_server", server)
+    monkeypatch.setattr(codex, "app_server", server)
     with TestClient(app, headers={"Authorization": "Bearer " + key}) as client:
         yield client, account, sent, app.state.store
 

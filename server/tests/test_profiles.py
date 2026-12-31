@@ -19,7 +19,7 @@ TECH = {**ABOUT, "name": "Elm Recorder", "maker": MAKER}
 
 
 @pytest.mark.parametrize(("kind", "data"), [("company", COMPANY), ("technology", TECH)])
-async def test_profiles_from_requests_and_context(tmp_path, monkeypatch, kind, data):
+async def test_profiles_from_requests_and_context(tmp_path, monkeypatch, kind, data, fake_model):
     db = Store(tmp_path)
     setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
 
@@ -45,6 +45,8 @@ async def test_profiles_from_requests_and_context(tmp_path, monkeypatch, kind, d
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({kind: data})}
 
+    fake_model(runner)
+
     async def missing(*args, **kwargs):
         return None
 
@@ -60,14 +62,14 @@ async def test_profiles_from_requests_and_context(tmp_path, monkeypatch, kind, d
         "source": "Example",
     }
     db.put([msg])
-    await consider(tmp_path, db, {"new": [dict(msg, text=msg["body"])]}, runner)
-    manual = await discoveries.research(Store(tmp_path / "request"), data["name"], runner)
+    await consider(tmp_path, db, {"new": [dict(msg, text=msg["body"])]})
+    manual = await discoveries.research(Store(tmp_path / "request"), data["name"])
     key = manual["id"]
     assert kind in db.get(key)["meta"]["discovery"] and kind in manual["meta"]["discovery"]
     discoveries.respond(db, key, "saved")
     discoveries.respond(db, key, "later")
     before = db.get(key)
-    new = await profiles.research(db, data["name"], runner, kind, before)
+    new = await profiles.research(db, data["name"], kind, previous=before)
     assert discoveries.backfill(db, before, new, kind)
     after = db.get(key)
     assert after["meta"]["reading"] == "later" and after["meta"]["discovery"]["origins"] == ["one"]

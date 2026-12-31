@@ -74,7 +74,7 @@ def test_delivery_never_supplies_visit_hours_or_prices():
     assert "price" not in branch["dishes"][0] and branch["service"] == ["Delivery"]
 
 
-async def test_both_paths_and_refresh_use_local_clue_only(tmp_path, monkeypatch):
+async def test_both_paths_and_refresh_use_local_clue_only(tmp_path, monkeypatch, fake_model):
     db = Store(tmp_path)
     setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
 
@@ -101,6 +101,8 @@ async def test_both_paths_and_refresh_use_local_clue_only(tmp_path, monkeypatch)
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({"restaurant": DATA})}
 
+    fake_model(runner)
+
     async def no_photo(*args, **kwargs):
         return None
 
@@ -115,15 +117,15 @@ async def test_both_paths_and_refresh_use_local_clue_only(tmp_path, monkeypatch)
         "meta": {},
     }
     db.put([msg])
-    await consider(tmp_path, db, {"new": [dict(msg, text=msg["body"])]}, runner)
-    manual = await discoveries.research(Store(tmp_path / "manual"), "Birch Bakery", runner)
+    await consider(tmp_path, db, {"new": [dict(msg, text=msg["body"])]})
+    manual = await discoveries.research(Store(tmp_path / "manual"), "Birch Bakery")
     auto = db.get(manual["id"])
     info = auto["meta"]["discovery"]["restaurant"]
     assert info["preferred"] == info["branches"][1]["id"]
     assert "preferred" not in manual["meta"]["discovery"]["restaurant"]
     discoveries.respond(db, auto["id"], "saved")
     discoveries.respond(db, auto["id"], "read")
-    assert await restaurants.refresh(db, auto, runner)
+    assert await restaurants.refresh(db, auto)
     refreshed = db.get(auto["id"])
     assert refreshed["date"] == auto["date"] and refreshed["meta"]["reading"] == "read"
     assert (
@@ -220,7 +222,7 @@ async def test_responsive_listing_gallery_requires_observed_page_name_and_pixels
             assert images[0]["source"] == page
 
 
-async def test_corrected_article_reuses_id_and_repeated_mail_without_web(tmp_path):
+async def test_corrected_article_reuses_id_and_repeated_mail_without_web(tmp_path, fake_model):
     from parallax import discovery_context as ctx
 
     db = Store(tmp_path)
@@ -279,7 +281,8 @@ async def test_corrected_article_reuses_id_and_repeated_mail_without_web(tmp_pat
             ),
         }
 
-    await consider(tmp_path, db, {"new": [msg]}, runner)
+    fake_model(runner)
+    await consider(tmp_path, db, {"new": [msg]})
     assert len(discoveries.shelf(db)["items"]) == 1
     m = db.get(key)["meta"]
     assert m["discovery"]["origins"] == ["first", "next"] and m["loved"] and m["reading"] == "read"
@@ -294,7 +297,7 @@ async def test_corrected_article_reuses_id_and_repeated_mail_without_web(tmp_pat
     ],
 )
 async def test_only_confirmed_contradiction_reopens_research(
-    tmp_path, monkeypatch, food, address, kind
+    tmp_path, monkeypatch, food, address, kind, fake_model
 ):
     from parallax import guides
 
@@ -316,11 +319,13 @@ async def test_only_confirmed_contradiction_reopens_research(
             "text": json.dumps({"venue": info} if len(turns) == 1 else {"restaurant": DATA}),
         }
 
+    fake_model(fake)
+
     async def no_photos(*args, **kwargs):
         return None
 
     monkeypatch.setattr(restaurants.art, "fetch", no_photos)
-    row = await guides.research(Store(tmp_path), "Birch Bakery", fake, "venue")
+    row = await guides.research(Store(tmp_path), "Birch Bakery", "venue")
     assert row["meta"]["category"] == kind
     assert len(turns) == (2 if food else 1)
 

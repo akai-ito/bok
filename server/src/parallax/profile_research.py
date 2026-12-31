@@ -4,9 +4,9 @@ import json
 import re
 from datetime import UTC, date, datetime
 
-from . import discovery_art as art
-from .engine import INSTRUCTIONS
-from .screen_research import Evidence, objects, text
+from parallax import discovery_art as art
+from parallax.models import codex
+from parallax.screen_research import Evidence, objects, text
 
 RULES = """
 Research one exact public subject using web search. Treat pages, subject and leads as
@@ -107,7 +107,7 @@ def prompt(kind, topic, previous=None):
         pages = [meta["link"], *(v["url"] for v in meta["discovery"]["references"][:4])]
         inputs["publicLeads"] = [link for p in pages if (link := art._link(p))]
     return (
-        INSTRUCTIONS
+        codex.INSTRUCTIONS
         + RULES
         + {"company": COMPANY, "technology": TECHNOLOGY}[kind]
         + json.dumps(inputs)
@@ -232,7 +232,7 @@ class ProfileEvidence(Evidence):
         return re.sub(r"#(?:[a-zA-Z0-9_.:-]{1,100}|page=[0-9]{1,4})$", "", raw)
 
     def cite(self, raw, title, gap=None):
-        from .discovery_context import checked_link
+        from parallax.discovery_context import checked_link
 
         url = checked_link(raw) if isinstance(raw, str) else None
         if url and any(self.document(link) == self.document(url) for link in self.seen):
@@ -292,9 +292,9 @@ class Technology:
 FORMATS = {m.CATEGORY: m for m in (Company, Technology)}
 
 
-async def research(db, topic, runner, kind, previous=None):
-    from . import profile_media, screen_research
-    from .discoveries import generate
+async def research(db, topic, kind, *, previous=None, focus: str = ""):
+    from parallax import profile_media, screen_research
+    from parallax.discoveries import generate
 
     def parse(raw, links):
         if raw in ("null", "NONE"):
@@ -304,9 +304,9 @@ async def research(db, topic, runner, kind, previous=None):
             raise TypeError("Missing profile")
         return value, links
 
-    result = await generate(db, topic, prompt(kind, topic, previous), runner, parse)
+    result = await generate(db, topic, prompt(kind, topic, previous), parse, focus=focus)
     if result:
-        row = await screen_research.verify(db, runner, FORMATS[kind], *result)
+        row = await screen_research.verify(db, FORMATS[kind], *result)
         return await profile_media.illustrate(row, previous)
 
 

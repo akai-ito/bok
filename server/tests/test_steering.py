@@ -7,7 +7,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import api, routing
+from parallax import api
+from parallax.models import studio
 from parallax.steering import Inactive, Steering
 
 
@@ -91,9 +92,10 @@ async def test_studio_inserts_after_tool_and_drops_unexecuted_calls(monkeypatch)
             assert history[-1] == {"role": "user", "content": item["text"]}
         yield Response()
 
+    monkeypatch.setattr(studio, "STUDIO", "https://studio.example")
     monkeypatch.setattr(httpx.AsyncClient, "stream", stream)
     events = []
-    async for event in routing.local("Read", assistant=Actor(), steering=channel):
+    async for event in studio.stream("Read", assistant=Actor(), steering=channel):
         if event.get("state") == "finished":
             await channel.send(item)
         events.append(event)
@@ -101,7 +103,7 @@ async def test_studio_inserts_after_tool_and_drops_unexecuted_calls(monkeypatch)
     assert not channel.active and not channel.changed
 
 
-def test_revision_replaces_answer_and_keeps_activity_and_history(tmp_path):
+def test_revision_replaces_answer_and_keeps_activity_and_history(tmp_path, fake_model):
     item = {"id": str(uuid4()), "text": "A revision"}
     turn = str(uuid4())
 
@@ -113,7 +115,8 @@ def test_revision_replaces_answer_and_keeps_activity_and_history(tmp_path):
         yield {"type": "revision"}
         yield {"type": "delta", "text": "Revised answer."}
 
-    app = api.make_app(tmp_path, "x" * 40, runner=runner)
+    fake_model(runner)
+    app = api.make_app(tmp_path, "x" * 40)
     with TestClient(app, headers={"Authorization": "Bearer " + "x" * 40}) as c:
         events = [
             json.loads(line)

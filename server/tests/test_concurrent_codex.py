@@ -7,8 +7,9 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from parallax import engine, setup_auth, tools
+from parallax import setup_auth, tools
 from parallax.agent import Assistant
+from parallax.models import ModelError, codex
 from parallax.steering import Steering
 from parallax.store import Store
 
@@ -75,7 +76,7 @@ class Wire:
             self.closed = True
 
     async def run(self, actor):
-        async for event in engine.codex(
+        async for event in codex.stream(
             "Question", "sample", assistant=actor, steering=self.steering
         ):
             self.visible.append(event)
@@ -94,7 +95,7 @@ async def turn(tmp_path, monkeypatch):
     setup_auth.save(tmp_path / "setup.json", {"complete": True})
     actor = Assistant(tmp_path, Store(tmp_path), "turn")
     wire = Wire()
-    monkeypatch.setattr(engine, "app_server", wire.server)
+    monkeypatch.setattr(codex, "app_server", wire.server)
     task = asyncio.create_task(wire.run(actor))
     try:
         async with asyncio.timeout(2):
@@ -231,7 +232,7 @@ async def test_interruption_drops_waiters_and_late_replies(turn, monkeypatch, st
         else:
             if stop == "server":
                 wire.event("turn/completed", turn={"status": "failed"})
-            with pytest.raises(engine.ModelError) as exc:
+            with pytest.raises(ModelError) as exc:
                 await asyncio.wait_for(task, 1)
             assert "private diagnostic" not in str(exc.value)
         assert wire.closed

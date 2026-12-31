@@ -1,7 +1,6 @@
 import json
 import subprocess
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -15,10 +14,8 @@ def ready(home, **choices):
     setup.auth.save(home / "setup.json", setup.DEFAULTS | {"complete": True} | choices)
 
 
-def client(home, **options):
-    return TestClient(
-        api.make_app(home, "x" * 40, **options), headers={"Authorization": "Bearer " + "x" * 40}
-    )
+def client(home):
+    return TestClient(api.make_app(home, "x" * 40), headers={"Authorization": "Bearer " + "x" * 40})
 
 
 def test_page_import_revision_private_git_and_conflicts(tmp_path):
@@ -67,7 +64,7 @@ def test_backup_refuses_public_destination(monkeypatch, tmp_path):
     assert not any("push" in call for call in calls)
 
 
-def test_real_chat_tools_and_immutable_file_result(tmp_path):
+def test_real_chat_tools_and_immutable_file_result(tmp_path, fake_model):
     ready(tmp_path)
 
     async def model(mode, query, prompt, assistant, **kwargs):
@@ -79,7 +76,8 @@ def test_real_chat_tools_and_immutable_file_result(tmp_path):
         file.write_text("Changed")
         yield {"type": "delta", "text": "Report attached."}
 
-    with client(tmp_path, runner=model) as c:
+    fake_model(model)
+    with client(tmp_path) as c:
         row = sources.record(
             "Telegram", 1, 1, datetime.now(UTC), "Alex", "Hello from a chat", False
         )
@@ -127,7 +125,7 @@ def test_open_real_image_and_scanned_pdf(tmp_path, fmt):
     assert chat.call("inspect_file", {"path": "sample"})[2]
 
 
-async def test_history_is_learning_only_and_resumes(tmp_path, monkeypatch):
+async def test_history_is_learning_only_and_resumes(tmp_path, monkeypatch, fake_model):
     db = store.Store(tmp_path)
     ready(tmp_path)
     cfg = setup.load(tmp_path)
@@ -140,14 +138,18 @@ async def test_history_is_learning_only_and_resumes(tmp_path, monkeypatch):
     with db.db() as c:
         c.execute("CREATE TABLE learned(source TEXT,id TEXT, PRIMARY KEY(source,id))")
     monkeypatch.setattr(learning, "available", lambda *a: {"Telegram"})
-    model = AsyncMock(return_value="Prefers brief greetings.")
-    monkeypatch.setattr(attention, "generate", model)
+    prompts = []
+
+    async def model(mode, query, prompt, **options):
+        assert mode == "studio" and "assistant" not in options
+        prompts.append(prompt)
+        yield {"type": "delta", "text": "Prefers brief greetings."}
+
+    fake_model(model)
     for _ in range(2):
         await learning.study(tmp_path, db, "Telegram", cfg)
-    assert model.await_count == 1
-    assert model.call_args.args[1] == "studio"
-    assert "Hello" in model.call_args.args[2] and "Private term" not in model.call_args.args[2]
-    assert len(model.call_args.args) == 3
+    [prompt] = prompts
+    assert "Hello" in prompt and "Private term" not in prompt
     assert not attention.claim(db)
     assert next(memory.listing(tmp_path / "memory"))["preview"].startswith("Prefers")
 

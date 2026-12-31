@@ -5,7 +5,9 @@ from fastapi.testclient import TestClient
 from parallax import api, setup
 
 
-def test_quote_context_avoids_assuming_interests_and_another_changes_direction(tmp_path):
+def test_quote_context_avoids_assuming_interests_and_another_changes_direction(
+    tmp_path, fake_model
+):
     prompts = []
     choices = ["A blue gate.", "“A BLUE gate!”", "The tide rose."]
 
@@ -23,7 +25,8 @@ def test_quote_context_avoids_assuming_interests_and_another_changes_direction(t
             ),
         }
 
-    svc = api.make_app(tmp_path, "x" * 40, runner=choose)
+    fake_model(choose)
+    svc = api.make_app(tmp_path, "x" * 40)
     setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
     db = svc.state.store
     for turn, thread, question in [
@@ -48,7 +51,7 @@ def test_quote_context_avoids_assuming_interests_and_another_changes_direction(t
         assert "A crisp image" not in prompts[1]
 
 
-def test_daily_reading_uses_current_guide_and_rotates_authors(tmp_path):
+def test_daily_reading_uses_current_guide_and_rotates_authors(tmp_path, fake_model):
     prompts = []
 
     async def choose(mode, query, prompt, **options):
@@ -65,7 +68,8 @@ def test_daily_reading_uses_current_guide_and_rotates_authors(tmp_path):
             ),
         }
 
-    svc = api.make_app(tmp_path, "x" * 40, runner=choose)
+    fake_model(choose)
+    svc = api.make_app(tmp_path, "x" * 40)
     setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True})
     db = svc.state.store
     db.begin("a", "one", "Routine test prompt")

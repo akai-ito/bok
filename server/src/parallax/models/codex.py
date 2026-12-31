@@ -10,8 +10,10 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager, suppress
 from urllib.parse import urlsplit
 
-from . import monitoring
-from .steps import activity
+from parallax import monitoring
+from parallax.steps import activity
+
+from .errors import ModelError, ModelUnavailable
 
 INSTRUCTIONS = (
     "Answer directly for a phone screen. Never send messages or buy anything. "
@@ -45,10 +47,6 @@ For visual subjects or picture requests, use real photos from search. Put consec
 Put Photo by [Name](URL) on the next line. Use [video title](URL) for a video.
 Never invent media URLs, use a webpage as an image, or claim to show absent images.
 Keep media in answer prose outside interactive code blocks."""
-
-
-class ModelError(Exception):
-    pass
 
 
 def public_link(url, title=""):
@@ -436,8 +434,8 @@ async def turn_events(stream, tid, assistant, *, bind_tool=None):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def thread_options(root, model, assistant, *, search=False, shell=False):
-    instructions = INSTRUCTIONS
+def thread_options(root, model, assistant, *, search=False, shell=False, system_prompt=None):
+    instructions = system_prompt or ""
     if assistant:
         instructions += assistant.instructions()
     options = {
@@ -445,7 +443,7 @@ def thread_options(root, model, assistant, *, search=False, shell=False):
         "approvalPolicy": "never",
         "sandbox": "danger-full-access" if shell else "read-only",
         "cwd": root,
-        "developerInstructions": instructions + (WEB_PRESENTATION if search else ""),
+        **({"developerInstructions": instructions} if instructions else {}),
         "config": {
             "web_search": "live" if search else "disabled",
             "features.shell_tool": shell,
@@ -468,8 +466,16 @@ def thread_options(root, model, assistant, *, search=False, shell=False):
     return options
 
 
-async def codex(
-    question: str, model: str, *, search=False, effort=None, assistant=None, steering=None
+async def stream(
+    prompt: str,
+    model: str,
+    *,
+    search=False,
+    effort=None,
+    assistant=None,
+    steering=None,
+    system_prompt=None,
+    schema=None,
 ) -> AsyncIterator[dict]:
     stage_start = time.monotonic()
     shell = bool(assistant and assistant.full)
@@ -487,10 +493,14 @@ async def codex(
         stage_start = monitoring.stage("catalogue", stage_start)
         choice = next((item for item in choices if item["id"] == model), None)
         if choice is None:
-            raise ModelError("The selected model is unavailable on this account. Check Models.")
+            raise ModelUnavailable(
+                "The selected model is unavailable on this account. Check Models."
+            )
         if effort is not None and effort not in choice["efforts"]:
             raise ModelError("That reasoning effort is unavailable for this model.")
-        options = thread_options(root, model, assistant, search=search, shell=shell)
+        options = thread_options(
+            root, model, assistant, search=search, shell=shell, system_prompt=system_prompt
+        )
         thread = await rpc(2, "thread/start", options)
         monitoring.stage("thread", stage_start)
         if thread["model"] != model:
@@ -505,7 +515,8 @@ async def codex(
                     "threadId": tid,
                     **({"sandboxPolicy": {"type": "dangerFullAccess"}} if shell else {}),
                     "effort": effort or choice["standard"],
-                    "input": [{"type": "text", "text": question, "text_elements": []}],
+                    "input": [{"type": "text", "text": prompt, "text_elements": []}],
+                    **({"outputSchema": schema} if schema else {}),
                 },
             }
         )

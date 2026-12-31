@@ -6,8 +6,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import attention, mail, mailbox, memory, setup, tools, tools_contacts
-from .store import stamp
+from parallax import mail, mailbox, memory, models, setup, tools, tools_contacts
+from parallax.models import Task, codex, routing
+from parallax.store import stamp
 
 
 def calendar(cfg, days):
@@ -154,7 +155,13 @@ Previous reference:
 {before}
 History:
 """ + "\n".join(batch.values())
-        answer = await attention.generate(db, mode, prompt)
+        answer = await models.generate(
+            task=Task.LEARNING,
+            model=routing.selected(provider=mode, hosted_model=routing.defaults(db)["chat"]),
+            system_prompt=codex.INSTRUCTIONS,
+            prompt=prompt,
+            timeout_seconds=20 * 60,
+        )
         if setup.load(home) != cfg or provider not in available(home, db):
             return False
         if answer.strip() != "UNCHANGED":

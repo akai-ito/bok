@@ -7,8 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from parallax.api import make_app
-from parallax.engine import public_event
-from parallax.routing import decision
+from parallax.models import metrics, routing, studio
+from parallax.models.codex import public_event
 
 KEY = "x" * 44
 
@@ -29,8 +29,9 @@ async def response(mode, q, p, **options):
 
 
 @pytest.fixture()
-def client(tmp_path):
-    app = make_app(tmp_path, KEY, runner=response)
+def client(tmp_path, fake_model):
+    fake_model(response)
+    app = make_app(tmp_path, KEY)
     with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as c:
         yield c
 
@@ -50,7 +51,7 @@ def test_api_key(client):
 
 def test_chat_search(client):
     e = events(client)
-    assert [x["type"] for x in e] == ["start", "model", "tool", "delta", "canvas", "usage", "done"]
+    assert [x["type"] for x in e] == ["start", "model", "tool", "delta", "canvas", "done"]
     assert e[3]["text"].strip() == "A clear trend"
     thread = e[0]["thread"]
     events(client, thread=thread)
@@ -182,7 +183,8 @@ async def test_routing(monkeypatch):
         )
 
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
-    assert (await decision("Question"))[0] == "codex"
+    monkeypatch.setattr(studio, "STUDIO", "https://studio.example")
+    assert (await routing.route("Question", []))[0] == "codex"
 
 
 def test_message_origin_survives_copy(client):
@@ -234,7 +236,7 @@ def test_interrupted_turn(tmp_path):
 
     db = Store(tmp_path)
     db.begin("id", "one", "Waiting")
-    make_app(tmp_path, KEY, runner=response)
+    make_app(tmp_path, KEY)
     assert db.existing("id")["result"]["status"] == "interrupted"
 
 
@@ -243,15 +245,18 @@ def test_mismatched_draft(client):
     assert r.status_code == 422
 
 
-def test_usage_excludes_content_and_unpriced_costs(client):
-    events(client, temporary=True, question="Example title withheld")
-    response = client.get("/v1/usage")
-    assert response.status_code == 200
-    assert "withheld" not in response.text
-    stats = response.json()[0]
-    assert stats["calls"] == 1 and stats["inputs"] == 32
-    assert stats["cost"] is None and stats["outputs"] == 10
-    assert client.get("/v1/usage?days=0").status_code == 422
+def test_model_usage_only_reaches_metrics(client):
+    reply = events(client, question="Example title withheld")
+    assert client.get("/v1/usage").status_code == 404
+    assert "usage" not in str(reply)
+    thread = reply[0]["thread"]
+    assert "usage" not in client.get(f"/v1/threads/{thread}").json()[0]["result"]
+    assert "usage" not in client.app.state.store.history(thread)[0]["result"]
+    with client.app.state.store.db() as db:
+        assert db.execute("SELECT count(*) FROM usage").fetchone()[0] == 0
+    body = client.get("/metrics").text
+    assert "withheld" not in body
+    assert "bok_model_tokens_total{" in body
 
 
 def test_queued_is_idempotent_and_leaves_review(client):
@@ -435,9 +440,7 @@ def test_restore_fictional_library_while_database_is_open(client, tmp_path):
     newer = client.post(
         "/v1/notes/saved", json={"title": "After snapshot", "body": "Later."}
     ).json()
-    with TestClient(
-        make_app(restored, KEY, runner=response), headers={"Authorization": "Bearer " + KEY}
-    ) as check:
+    with TestClient(make_app(restored, KEY), headers={"Authorization": "Bearer " + KEY}) as check:
         assert check.get("/v1/threads/" + thread).json() == expected
         for item in [ref, draft, workout]:
             assert check.get("/v1/records/" + item["id"]).json() == item
@@ -452,11 +455,12 @@ def test_restore_fictional_library_while_database_is_open(client, tmp_path):
         "```jsx\nfunction Answer(){}\n```",
     ],
 )
-def test_invalid_draft_stops_before_save(tmp_path, payload):
+def test_invalid_draft_stops_before_save(tmp_path, payload, fake_model):
     async def runner(mode, query, prompt, **options):
         yield {"type": "delta", "text": payload}
 
-    app = make_app(tmp_path, KEY, runner=runner)
+    fake_model(runner)
+    app = make_app(tmp_path, KEY)
     db = app.state.store
     db.put(
         [
@@ -478,7 +482,7 @@ def test_invalid_draft_stops_before_save(tmp_path, payload):
         assert not db.search("", "draft", 10, 0)
 
 
-def test_usage_counts_first_visible_canvas_and_routes_by_engine(tmp_path):
+def test_first_output_counts_canvas_and_uses_auto_provider(tmp_path, fake_model):
     async def runner(mode, query, prompt, **options):
         yield {
             "type": "tool",
@@ -487,21 +491,27 @@ def test_usage_counts_first_visible_canvas_and_routes_by_engine(tmp_path):
             "state": "finished",
             "engine": "studio",
         }
+        yield {"type": "model", "label": "local-example"}
         yield {
             "type": "delta",
             "text": "```bok\nfunction Answer(){return <Col><Text>Umbrella</Text></Col>}\n```",
         }
 
-    app = make_app(tmp_path, KEY, runner=runner)
+    fake_model(runner)
+    app = make_app(tmp_path, KEY)
     with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as client:
         assert events(client, mode="auto")[-1]["type"] == "done"
-        totals = {r["engine"]: r for r in client.get("/v1/usage").json()}
-        assert set(totals) == {"decider", "studio"}
-        assert totals["studio"]["first"] is not None
+        assert any(
+            s.name == "bok_model_first_token_seconds_count"
+            and s.labels["provider"] == "studio"
+            and s.value >= 1
+            for metric in metrics.registry.collect()
+            for s in metric.samples
+        )
 
 
-def test_model_defaults_and_one_off_override(tmp_path, monkeypatch):
-    from parallax import api, routing
+def test_model_defaults_and_one_off_override(tmp_path, monkeypatch, fake_model):
+    from parallax import api
 
     monkeypatch.setattr(routing, "DEFAULT_MODEL", "gpt-6.1-terra")
 
@@ -518,7 +528,8 @@ def test_model_defaults_and_one_off_override(tmp_path, monkeypatch):
         sent.append(options)
         yield {"type": "delta", "text": "Done."}
 
-    app = make_app(tmp_path, KEY, runner=runner)
+    fake_model(runner)
+    app = make_app(tmp_path, KEY)
     with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as client:
         original = client.get("/v1/models").json()["defaults"]
         assert set(original.values()) == {"gpt-6.1-terra"}
@@ -556,12 +567,12 @@ def test_model_defaults_and_one_off_override(tmp_path, monkeypatch):
                 ).status_code
                 == 422
             )
-    assert routing.defaults(make_app(tmp_path, KEY, runner=runner).state.store) == changed
+    assert routing.defaults(make_app(tmp_path, KEY).state.store) == changed
 
 
 @pytest.mark.asyncio
 async def test_codex_catalogue_handles_pages():
-    from parallax.engine import catalogue
+    from parallax.models.codex import catalogue
 
     async def rpc(_, method, params):
         assert method == "model/list" and params["includeHidden"] is False
@@ -587,7 +598,7 @@ async def test_codex_catalogue_handles_pages():
 
 
 def test_codex_diagnostics_are_specific_and_sanitized():
-    from parallax.engine import codex_error
+    from parallax.models.codex import codex_error
 
     for code, expected in [
         ("unauthorized", "sign-in"),
@@ -608,19 +619,33 @@ def test_codex_diagnostics_are_specific_and_sanitized():
         assert "private text" not in message
 
 
-def test_web_tools_in_ordinary_chat_have_separate_usage(tmp_path):
+def test_web_search_does_not_change_provider_or_leak_usage(tmp_path, fake_model, monkeypatch):
+    monkeypatch.setattr(metrics, "_models", set())
+
     async def runner(mode, question, prompt, **options):
         assert mode == "codex" and options["search"]
+        assert options["codex_web_instructions"]
+        yield {"type": "model", "label": "search-check"}
         if question.endswith("search"):
             yield {"type": "tool", "label": "Web search", "ref": "web", "state": "started"}
             yield {"type": "tool", "label": "Web search", "ref": "web", "state": "finished"}
         yield {"type": "delta", "text": "A result"}
+        yield {"type": "usage", "input": 7}
 
-    app = make_app(tmp_path, KEY, runner=runner)
+    fake_model(runner)
+    app = make_app(tmp_path, KEY)
     with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as client:
         for question in ["ordinary", "search"]:
-            assert events(client, question=question, temporary=True)[-1]["type"] == "done"
-        assert {r["engine"]: r["calls"] for r in client.get("/v1/usage").json()} == {
-            "codex": 1,
-            "web": 1,
-        }
+            reply = events(client, question=question, temporary=True)
+            assert reply[-1]["type"] == "done"
+            assert all(item["type"] != "usage" and "usage" not in item for item in reply)
+    labels = {
+        "task": "chat",
+        "provider": "codex",
+        "model": "search-check",
+        "web_search": "true",
+        "outcome": "success",
+    }
+    assert metrics.registry.get_sample_value("bok_model_requests_total", labels) == 2
+    labels["kind"] = "input"
+    assert metrics.registry.get_sample_value("bok_model_tokens_total", labels) == 14

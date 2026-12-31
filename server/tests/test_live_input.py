@@ -10,8 +10,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import agent, engine, live_voice
+from parallax import agent, live_voice
 from parallax.api import make_app
+from parallax.models import codex
 
 TEXT = "/v1/voice/live/text"
 LIVE = "/v1/voice/live"
@@ -66,7 +67,7 @@ async def wire(tmp_path, monkeypatch):
     path.write_text('{"complete":true}')
     path.chmod(0o600)
     wire = Wire()
-    monkeypatch.setattr(engine, "app_server", wire.server)
+    monkeypatch.setattr(codex, "app_server", wire.server)
     wire.db = app.state.store
     async with httpx.AsyncClient(
         base_url="http://offline",
@@ -230,7 +231,7 @@ async def test_late_tool_updates_only_the_original_turn(wire, monkeypatch, hangu
             assert wire.sent.empty()
 
 
-def test_chat_and_call_retain_corrections_without_unfinished_answers(tmp_path):
+def test_chat_and_call_retain_corrections_without_unfinished_answers(tmp_path, fake_model):
     from parallax.store import Store
 
     db = Store(tmp_path)
@@ -260,7 +261,8 @@ def test_chat_and_call_retain_corrections_without_unfinished_answers(tmp_path):
         yield {"type": "delta", "text": "Okay"}
 
     key = "x" * 44
-    with TestClient(make_app(tmp_path, key, runner=runner)) as client:
+    fake_model(runner)
+    with TestClient(make_app(tmp_path, key)) as client:
         response = client.post(
             "/v1/chat",
             headers={"Authorization": "Bearer " + key},

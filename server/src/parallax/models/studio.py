@@ -1,97 +1,18 @@
+"""Local Studio chat, tool execution and model capabilities."""
+
 import asyncio
 import json
 import os
 from contextlib import aclosing
-from time import monotonic
 
 import httpx
-from prometheus_client import CollectorRegistry, Counter, Histogram
 
-from . import public_search
-from .engine import INSTRUCTIONS, ModelError, codex
-from .steps import activity
+from parallax.steps import activity
 
-registry = CollectorRegistry()
-calls = Counter(
-    "parallax_requests", "Completed model calls", ("engine", "result"), registry=registry
-)
-tokens = Counter("parallax_tokens", "Model token reports", ("engine", "kind"), registry=registry)
-elapsed = Histogram("parallax_seconds", "Time per model call", ("engine",), registry=registry)
-first = Histogram(
-    "parallax_first_text_seconds", "Time to first visible text", ("engine",), registry=registry
-)
-costs = Counter(
-    "parallax_estimated_dollars",
-    "Estimated charges at configured rates",
-    ("engine",),
-    registry=registry,
-)
+from .errors import ModelError, ModelUnavailable
 
-DECIDER = os.getenv("PARALLAX_DECIDER", "pplx-decider-flash:4b")
 LOCAL = os.getenv("PARALLAX_LOCAL", "qwen4:35b-a3b-nvfp4")
 STUDIO = os.getenv("PARALLAX_STUDIO", "").rstrip("/")
-CRITERIA = {
-    "studio": "Simple rewriting, formatting, extraction or summarization entirely from supplied text",
-    "codex": "Conversation, reasoning, charts, advice, analysis, internet searches or current facts",
-}
-
-
-def record(label, usage):
-    for key in ("input", "output", "cached"):
-        tokens.labels(label, key).inc(usage.get(key, 0))
-    pricing = "codex" if label == "web" else label
-    rates = os.getenv("PARALLAX_" + pricing.upper() + "_USD_PER_MILLION")
-    if not rates:
-        return None
-    inp, cached, out = map(float, rates.split(","))
-    hit = usage.get("cached", 0)
-    cost = (max(0, usage["input"] - hit) * inp + hit * cached + usage["output"] * out) / 1e6
-    costs.labels(label).inc(cost)
-    return cost
-
-
-def recent_context(previous):
-    """Bound how much a short follow-up adds to the Studio routing decision."""
-    recent = []
-    for turn in previous[-3:]:
-        # Preserve the end of each answer, where offers and questions usually live.
-        q, a = turn["question"].strip(), turn["answer"].strip()
-        item = {"user": q if len(q) <= 220 else q[:88] + " … " + q[-128:], "assistant": a[-360:]}
-        recent.append(item)
-    return recent
-
-
-def decision_state(request, recent):
-    if not recent:
-        return {"request": request}
-    return {"recent conversation (context only, oldest first)": recent, "current request": request}
-
-
-async def decision(request, recent=()):
-    payload = {
-        "model": DECIDER,
-        "state": decision_state(request, recent),
-        "questions": {"mode": {"type": "choice", "criteria": CRITERIA}},
-    }
-    async with httpx.AsyncClient(timeout=30) as client:
-        r = await client.post(STUDIO + "/v1/systemone", json=payload)
-        r.raise_for_status()
-        data = r.json()
-    answer = data["answers"]["mode"]
-    choice = answer["choice"]
-    if choice not in CRITERIA:
-        raise ModelError("Unknown decision.")
-    if choice == "studio" and answer["confidence"] < 0.8:
-        choice = "codex"
-    return (
-        choice,
-        answer["confidence"],
-        {
-            "input": data["usage"]["input_tokens"],
-            "output": data["usage"]["output_tokens"],
-            "cached": data.get("prompt_eval_cached_count", 0),
-        },
-    )
 
 
 def studio_choice(info):
@@ -120,20 +41,31 @@ async def studio_model():
         return studio_choice(response.json())
 
 
-async def local(
-    prompt, effort=None, *, structured=False, assistant=None, steering=None, lookup=None
+async def stream(
+    prompt,
+    effort=None,
+    *,
+    structured=False,
+    assistant=None,
+    steering=None,
+    lookup=None,
+    system_prompt=None,
+    schema=None,
 ):
-    payload = {
-        "model": LOCAL,
-        "messages": [
-            {
-                "role": "system",
-                "content": INSTRUCTIONS + (assistant.instructions() if assistant else ""),
-            },
-            {"role": "user", "content": prompt},
-        ],
-        "stream": True,
-    }
+    if not STUDIO:
+        raise ModelUnavailable("Configure the Studio endpoint first.")
+    instructions = system_prompt or ""
+    if assistant:
+        instructions += assistant.instructions()
+    if lookup:
+        from parallax import public_search
+
+        instructions += public_search.GUIDE
+    messages = [{"role": "system", "content": instructions}] if instructions else []
+    messages.append({"role": "user", "content": prompt})
+    payload = {"model": LOCAL, "messages": messages, "stream": True}
+    if schema:
+        payload["format"] = schema
     # Reduce variation when copying data into a structured answer.
     if structured:
         payload["options"] = {"temperature": 0.2}
@@ -148,7 +80,7 @@ async def local(
         ]
         if lookup:
             payload["tools"].append({"type": "function", "function": lookup.tool()})
-            payload["messages"][0]["content"] += public_search.GUIDE
+
     async with httpx.AsyncClient(timeout=240) as client:
         if steering:
             steering.start()
@@ -288,107 +220,3 @@ async def local(
                         }
                     )
                 yield dict(event, state="finished", **activity(name, fn["arguments"], result, ok))
-
-
-DEFAULT_MODEL = os.getenv("PARALLAX_MODEL", "gpt-6.1-terra")
-PURPOSES = ("chat", "mail", "discovery")
-
-
-def defaults(db):
-    saved = db.model_preferences()
-    return {task: saved.get(task, DEFAULT_MODEL) for task in PURPOSES}
-
-
-async def run(
-    mode,
-    query,
-    prompt,
-    *,
-    model,
-    search,
-    effort=None,
-    recent=(),
-    structured=False,
-    assistant=None,
-    steering=None,
-):
-    if mode in ("auto", "studio") and not STUDIO:
-        raise ModelError("Configure the Studio endpoint first.")
-    automatic = mode == "auto"
-    if automatic:
-        yield {"type": "tool", "label": "Choosing a model", "ref": "route", "state": "started"}
-        start = monotonic()
-        try:
-            mode, confidence, usage = await decision(query, recent)
-            usage["cost"] = record("decider", usage)
-            calls.labels("decider", "success").inc()
-        except asyncio.CancelledError:
-            calls.labels("decider", "cancelled").inc()
-            raise
-        except Exception:
-            calls.labels("decider", "error").inc()
-            raise
-        finally:
-            elapsed.labels("decider").observe(monotonic() - start)
-        yield {
-            "type": "tool",
-            "engine": mode,
-            "label": f"Route · {mode.title()}",
-            "ref": "route",
-            "state": "finished",
-            "confidence": confidence,
-            "usage": usage,
-        }
-    label = mode
-    lookup = None
-    if (
-        mode == "studio"
-        and not automatic
-        and search
-        and hasattr(assistant, "public_topics")
-        and not assistant.background
-        and not assistant.draft
-    ):
-        lookup = public_search.Lookup(model, query, assistant.public_topics)
-    generator = (
-        local(
-            prompt,
-            "off" if automatic else effort,
-            structured=structured,
-            **({"lookup": lookup} if lookup else {}),
-            **({"assistant": assistant} if assistant else {}),
-            **({"steering": steering} if steering else {}),
-        )
-        if label == "studio"
-        else codex(
-            prompt,
-            model,
-            search=search,
-            effort=effort,
-            **({"assistant": assistant} if assistant else {}),
-            **({"steering": steering} if steering else {}),
-        )
-    )
-    start = monotonic()
-    waiting = True
-    result = "cancelled"
-    try:
-        async for event in generator:
-            if mode == "codex" and event["type"] == "tool" and event.get("label") == "Web search":
-                label = "web"
-            if event["type"] == "delta" and waiting:
-                first.labels(label).observe(monotonic() - start)
-                waiting = False
-            if event["type"] == "usage":
-                event["cost"] = record(event.pop("engine", label), event)
-            yield event
-        if waiting:
-            raise ModelError("No text received from the model.")
-        result = "success"
-    except Exception:
-        result = "error"
-        raise
-    finally:
-        await generator.aclose()
-        elapsed.labels(label).observe(monotonic() - start)
-        calls.labels(label, result).inc()

@@ -109,6 +109,8 @@ def research(
     """Research a public topic and save a new finding if available."""
     from pydantic import ValidationError
 
+    from parallax.models import metrics
+
     from . import discoveries
     from .store import Store
 
@@ -116,7 +118,9 @@ def research(
         brief = discoveries.Brief(topic=topic.strip())
     except ValidationError:
         raise typer.BadParameter("Use 2 to 300 characters.", param_hint="--topic") from None
-    row = asyncio.run(discoveries.research(Store(_home()), brief.topic))
+    home = _home()
+    with metrics.cli_reporting(home):
+        row = asyncio.run(discoveries.research(Store(home), brief.topic))
     print("Added one finding." if row else "No new finding.")
 
 
@@ -139,11 +143,14 @@ def _exclusive(home: Path, command: str) -> Iterator[None]:
 @app.command()
 def attend() -> None:
     """Run background reviews and scheduled assistant tasks."""
+    from parallax.models import metrics
+
     from .attention import work
     from .store import Store
 
     home = _home()
     with _exclusive(home, "attend"):
+        metrics.start_worker()
         asyncio.run(work(home, Store(home)))
 
 
@@ -152,11 +159,13 @@ def audit(
     days: Annotated[int, typer.Option(ge=1, le=30, help="Days of decisions to review.")] = 7,
 ) -> None:
     """Send eligible background records to hosted Codex for a private audit."""
+    from parallax.models import metrics
+
     from .audit import review
     from .store import Store
 
     home = _home()
-    with _exclusive(home, "audit"):
+    with _exclusive(home, "audit"), metrics.cli_reporting(home):
         path = asyncio.run(review(home, Store(home), days))
         print(path or "No eligible decisions. No model called.")
 

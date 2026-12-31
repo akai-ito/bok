@@ -4,14 +4,18 @@ import asyncio
 import json
 import secrets
 from datetime import date, timedelta
+from http import HTTPStatus
 from typing import Literal
 from uuid import UUID, uuid4
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field, ValidationError
+
+from parallax.models import ModelError, ModelTimeout, ModelUnavailable, metrics, routing, studio
+from parallax.models.codex import available_models
 
 from . import (
     agent,
@@ -24,14 +28,12 @@ from . import (
     monitoring,
     personal,
     quotes,
-    routing,
     setup,
     uploads,
     voice,
 )
 from . import memory as notebook
 from .chat import Chat, ChatService, LiveReply, public_result
-from .engine import ModelError, available_models
 from .steering import FollowUp
 from .store import Store, stamp
 from .uploads import MAX_COUNT
@@ -87,7 +89,7 @@ def chat_response(reply: LiveReply | list[dict], after=0):
     )
 
 
-def make_app(home, key, *, runner=routing.run):
+def make_app(home, key):
     if len(key) < 32 or not key.isascii():
         raise ValueError("Supply a private random access token.")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -96,7 +98,7 @@ def make_app(home, key, *, runner=routing.run):
     app.state.store = db
 
     conversations.install(app, db)
-    quotes.install(app, home, db, runner)
+    quotes.install(app, home, db)
     active = set()
     live_voice.install(app, home, db, active)
     voice.install(app, home)
@@ -108,9 +110,16 @@ def make_app(home, key, *, runner=routing.run):
 
     @app.exception_handler(mailbox.MailError)
     async def mail_error(request, exc):
-        from fastapi.responses import JSONResponse
-
         return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @app.exception_handler(ModelError)
+    async def model_error(request, exc):
+        status = HTTPStatus.BAD_GATEWAY
+        if isinstance(exc, ModelTimeout):
+            status = HTTPStatus.GATEWAY_TIMEOUT
+        elif isinstance(exc, ModelUnavailable):
+            status = HTTPStatus.SERVICE_UNAVAILABLE
+        return JSONResponse(status_code=status, content={"detail": str(exc)})
 
     def source_item(key):
         if setup.load(home)["complete"]:
@@ -173,7 +182,7 @@ def make_app(home, key, *, runner=routing.run):
 
     @app.get("/v1/status")
     def status():
-        return {"version": 1, "studio": bool(routing.STUDIO), "sources": db.statuses()}
+        return {"version": 1, "studio": bool(studio.STUDIO), "sources": db.statuses()}
 
     async def catalogue():
         try:
@@ -186,9 +195,9 @@ def make_app(home, key, *, runner=routing.run):
         return {"models": await catalogue(), "defaults": routing.defaults(db)}
 
     @app.get("/v1/studio")
-    async def studio():
+    async def studio_info():
         try:
-            return await routing.studio_model()
+            return await studio.studio_model()
         except (httpx.HTTPError, ModelError, ValueError, TypeError) as exc:
             raise HTTPException(502, "Couldn’t read the Studio model.") from exc
 
@@ -210,17 +219,13 @@ def make_app(home, key, *, runner=routing.run):
     def change_receipts(enabled: bool):
         return {"enabled": db.receipts(enabled)}
 
-    @app.get("/v1/usage")
-    def usage(days: int = Query(7, ge=1, le=365)):
-        return db.totals(days)
-
     @app.get("/metrics")
-    def metrics():
+    def scrape():
         current = monitoring.metrics(
             db, len(active), len(chats.background) + int(research_lock.locked())
         )
         return Response(
-            generate_latest(routing.registry) + current,
+            generate_latest(metrics.registry) + current,
             headers={"Content-Type": CONTENT_TYPE_LATEST},
         )
 
@@ -275,7 +280,7 @@ def make_app(home, key, *, runner=routing.run):
             "update": dict(update) if update else None,
             "drafts": db.search("", "draft", 200, 0),
             "shelf": discoveries.shelf(db),
-            "studio": bool(routing.STUDIO),
+            "studio": bool(studio.STUDIO),
         }
 
     @app.get("/v1/discoveries")
@@ -298,9 +303,11 @@ def make_app(home, key, *, runner=routing.run):
             raise HTTPException(409, "Research in progress.")
         async with research_lock:
             try:
-                found = await discoveries.research(db, brief.topic, runner)
-            except (TimeoutError, ModelError, OSError) as exc:
-                raise HTTPException(502, "Research could not finish.") from exc
+                found = await discoveries.research(db, brief.topic)
+            except TimeoutError as exc:
+                raise HTTPException(HTTPStatus.GATEWAY_TIMEOUT, "Research timed out.") from exc
+            except OSError as exc:
+                raise HTTPException(HTTPStatus.BAD_GATEWAY, "Research could not finish.") from exc
             return {"found": found is not None}
 
     @app.post("/v1/discoveries/{key}/research")
@@ -315,13 +322,15 @@ def make_app(home, key, *, runner=routing.run):
         async with research_lock:
             try:
                 if scope == "artwork":
-                    found = await discovery_media.recover(db, row, runner)
+                    found = await discovery_media.recover(db, row)
                 else:
                     found = await discovery_media.refresh(
-                        db, row, runner, request.focus if request else ""
+                        db, row, focus=request.focus if request else ""
                     )
-            except (TimeoutError, ModelError, OSError) as exc:
-                raise HTTPException(502, "Research could not finish.") from exc
+            except TimeoutError as exc:
+                raise HTTPException(HTTPStatus.GATEWAY_TIMEOUT, "Research timed out.") from exc
+            except OSError as exc:
+                raise HTTPException(HTTPStatus.BAD_GATEWAY, "Research could not finish.") from exc
             return {"found": found}
 
     @app.post("/v1/discoveries/{key}/{action}")
@@ -460,7 +469,7 @@ def make_app(home, key, *, runner=routing.run):
         note = Note(title=("Re: " + item["title"])[:180], body=answer, origin=ref, source="Mail")
         return note_row("draft", note, item)
 
-    chats = ChatService(home, db, runner, active, source_item, make_draft)
+    chats = ChatService(home, db, active, source_item, make_draft)
 
     @app.post("/v1/notes/{kind}")
     def save(kind: Literal["saved", "draft"], note: Note):

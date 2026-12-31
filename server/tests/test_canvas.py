@@ -4,8 +4,9 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import canvas, engine, live_voice
+from parallax import canvas, live_voice
 from parallax.api import make_app
+from parallax.models import codex as provider
 
 HEADER = {"Authorization": "Bearer " + "k" * 44}
 START = 'function Answer() { const [camera,setCamera]=useState(false,"camera"); return (<Col>\n<Check label="Camera" checked={camera} onChange={setCamera}/>'
@@ -24,7 +25,7 @@ async def test_prefix(chunks):
     assert "h(Value," in views[-1]["script"]
 
 
-def test_messages(tmp_path):
+def test_messages(tmp_path, fake_model):
     prompts = []
 
     async def runner(mode, task, prompt, **kwargs):
@@ -32,7 +33,8 @@ def test_messages(tmp_path):
         yield {"type": "delta", "text": "Camera bag\n```bok-update\n" + START}
         yield {"type": "delta", "text": END + "\n```"}
 
-    with TestClient(make_app(tmp_path, "k" * 44, runner=runner), headers=HEADER) as client:
+    fake_model(runner)
+    with TestClient(make_app(tmp_path, "k" * 44), headers=HEADER) as client:
         thread = str(uuid4())
 
         def send(**kw):
@@ -60,11 +62,11 @@ def test_messages(tmp_path):
 
 
 async def test_call_edits(tmp_path, monkeypatch):
-    async def codex(prompt, model):
+    async def codex(prompt, model, **kwargs):
         yield {"type": "delta", "text": START}
         yield {"type": "delta", "text": END}
 
-    monkeypatch.setattr(engine, "codex", codex)
+    monkeypatch.setattr(provider, "stream", codex)
     db = make_app(tmp_path, "k" * 44).state.store
     call = live_voice.LiveInput(live_voice.Offer(sdp="v=0\r\n", native_answers=True), db)
     call.log.spoken("user", "Make me a packing list")
@@ -92,7 +94,7 @@ async def test_call_edits(tmp_path, monkeypatch):
 
 async def test_bad_source():
     out = canvas.Stream(uuid4(), None)
-    with pytest.raises(engine.ModelError):
+    with pytest.raises(provider.ModelError):
         async for _ in out.feed("```bok\nfunction Answer(){return <Col><Invented /></Col>}\n```"):
             pass
 

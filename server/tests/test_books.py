@@ -31,7 +31,9 @@ def test_edition_and_links_are_checked():
     assert "price" not in book["edition"] and len(book["gaps"]) == 2
 
 
-async def test_automatic_and_requested_books_keep_going_without_pictures(tmp_path, monkeypatch):
+async def test_automatic_and_requested_books_keep_going_without_pictures(
+    tmp_path, monkeypatch, fake_model
+):
     async def fake(mode, query, prompt, **opts):
         if mode == "studio":
             yield {
@@ -53,11 +55,13 @@ async def test_automatic_and_requested_books_keep_going_without_pictures(tmp_pat
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({"book": DATA})}
 
+    fake_model(fake)
+
     async def unavailable(*args, **kwargs):
         return None
 
     monkeypatch.setattr(books, "fetch", unavailable)
-    manual = await discoveries.research(Store(tmp_path / "manual"), "Paper Birds", fake)
+    manual = await discoveries.research(Store(tmp_path / "manual"), "Paper Birds")
     db = Store(tmp_path)
     setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
     msg = {
@@ -70,7 +74,7 @@ async def test_automatic_and_requested_books_keep_going_without_pictures(tmp_pat
         "meta": {},
     }
     db.put([msg])
-    await consider(tmp_path, db, {"new": [dict(msg, text=msg["body"])]}, fake)
+    await consider(tmp_path, db, {"new": [dict(msg, text=msg["body"])]})
     auto = db.get(topic_key("book", "Paper Birds"))
     assert auto["id"] == manual["id"] and auto["body"] == manual["body"]
     assert auto["meta"]["discovery"]["origins"] == ["one"]
@@ -125,7 +129,7 @@ def test_related_reading_requires_distinct_checked_books():
     assert not without["related"] and "separate source" in without["gaps"][-1]
 
 
-async def test_refresh_researches_again_without_sending_origins(tmp_path, monkeypatch):
+async def test_refresh_researches_again_without_sending_origins(tmp_path, monkeypatch, fake_model):
     db = Store(tmp_path)
     prior = books.article(DATA, LINKS)
     prior["meta"].update(why="Private message")
@@ -141,17 +145,19 @@ async def test_refresh_researches_again_without_sending_origins(tmp_path, monkey
         data = dict(DATA, startingPoint=f"New judgement {len(calls)}")
         yield {"type": "delta", "text": json.dumps({"book": data})}
 
+    fake_model(runner)
+
     async def unavailable(*args, **kwargs):
         return None
 
     monkeypatch.setattr(books, "fetch", unavailable)
-    assert await books.refresh(db, prior, runner)
+    assert await books.refresh(db, prior)
     fresh = db.get(prior["id"])
     assert not books.backfill(db, prior, prior)
-    assert await books.refresh(db, fresh, runner)
+    assert await books.refresh(db, fresh)
     updated = db.get(prior["id"])
     assert updated["meta"]["discovery"]["book"]["startingPoint"] == "New judgement 2"
     assert updated["meta"]["discovery"]["origins"] == ["private-id"]
     discoveries.respond(db, prior["id"], "hidden")
-    assert not await books.refresh(db, db.get(prior["id"]), runner)
+    assert not await books.refresh(db, db.get(prior["id"]))
     assert len(calls) == 2

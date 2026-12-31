@@ -5,7 +5,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import api, engine, steps
+from parallax import api, steps
+from parallax.models import codex
 
 
 def test_shell_details_and_exit_match_between_models():
@@ -18,7 +19,7 @@ def test_shell_details_and_exit_match_between_models():
         "failed": True,
     }
     item = {"type": "commandExecution", "command": command, "exitCode": 1, "id": "step"}
-    event = engine.public_event("item/completed", {"item": item})
+    event = codex.public_event("item/completed", {"item": item})
     assert all(event[key] == value for key, value in detail.items())
 
 

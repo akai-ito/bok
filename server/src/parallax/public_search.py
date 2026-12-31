@@ -5,7 +5,8 @@ import json
 import re
 from contextlib import aclosing
 
-from . import engine
+from parallax import models
+from parallax.models import Model, ModelError, Task, codex
 
 MAX_LOOKUPS = 2
 TIMEOUT = 60
@@ -117,14 +118,17 @@ class Lookup:
             searched = False
             pending = {}
             try:
-                stream = engine.codex(
-                    RESEARCH + json.dumps(query, ensure_ascii=False), self.model, search=True
+                stream = models.stream(
+                    task=Task.PUBLIC_LOOKUP,
+                    model=Model.codex(self.model),
+                    prompt=RESEARCH + json.dumps(query, ensure_ascii=False),
+                    system_prompt=codex.INSTRUCTIONS,
+                    web_search=True,
+                    timeout_seconds=TIMEOUT,
                 )
                 async with asyncio.timeout(TIMEOUT), aclosing(stream):
                     async for step in stream:
-                        if step["type"] == "usage":
-                            yield dict(step, engine="web")
-                        elif step["type"] == "tool" and step.get("label") == "Web search":
+                        if step["type"] == "tool" and step.get("label") == "Web search":
                             key = ref + "-" + step["ref"]
                             if step["state"] == "finished":
                                 searched |= not step.get("failed", False)
@@ -137,8 +141,8 @@ class Lookup:
                         elif step["type"] == "delta":
                             text += step["text"]
                             if len(text) > MAX_ANSWER:
-                                raise engine.ModelError("Response too long.")
-                links = engine.citations(text)
+                                raise ModelError("Response too long.")
+                links = codex.citations(text)
                 if not searched or not links:
                     error = "No completed search with cited public evidence."
                 else:

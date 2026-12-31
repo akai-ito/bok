@@ -9,11 +9,11 @@ from urllib.parse import urljoin, urlsplit
 
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints
 
-from . import discovery_art as art
-from .engine import INSTRUCTIONS
-from .mail import identifier
-from .screen_research import lines, objects, text
-from .store import stamp
+from parallax import discovery_art as art
+from parallax.mail import identifier
+from parallax.models import codex
+from parallax.screen_research import lines, objects, text
+from parallax.store import stamp
 
 GUIDE = """
 Only the public topic and web research capability are required inputs. Missing restaurant
@@ -95,7 +95,7 @@ menu. Only include links you opened. Prefer fewer checked facts.
 
 
 def prompt(topic, pages):
-    return INSTRUCTIONS + GUIDE + json.dumps({"restaurant": topic, "publicPages": pages})
+    return codex.INSTRUCTIONS + GUIDE + json.dumps({"restaurant": topic, "publicPages": pages})
 
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
@@ -255,7 +255,7 @@ def location(value, observed):
 
 
 def observed_pages(links):
-    from .discovery_context import checked_link
+    from parallax.discovery_context import checked_link
 
     return {
         u
@@ -267,7 +267,7 @@ def observed_pages(links):
 
 
 def article(data, links):
-    from .discovery_context import checked_link, topic_key
+    from parallax.discovery_context import checked_link, topic_key
 
     observed = observed_pages(links)
     homepage = checked_link(data.get("url"))
@@ -518,8 +518,8 @@ async def finish(row, data, links, previous=None):
     return row
 
 
-async def research(db, topic, runner, *, previous=None):
-    from .discoveries import generate
+async def research(db, topic, *, previous=None, focus: str = ""):
+    from parallax.discoveries import generate
 
     def parse(text, links):
         if text in ("NONE", "null"):
@@ -538,12 +538,12 @@ async def research(db, topic, runner, *, previous=None):
             ref["url"] for ref in details["references"] if "ubereats" not in ref["url"]
         ]
         pages.extend(b["url"] for b in details.get("restaurant", {}).get("branches", []))
-    result = await generate(db, topic, prompt(topic, pages), runner, parse)
+    result = await generate(db, topic, prompt(topic, pages), parse, focus=focus)
     return await finish(*result, previous=previous) if result else None
 
 
 def apply_research(db, previous, row):
-    from . import discoveries
+    from parallax import discoveries
 
     clues = []
     for ref in previous["meta"]["discovery"].get("origins", []):
@@ -554,8 +554,8 @@ def apply_research(db, previous, row):
     return discoveries.backfill(db, previous, row, "restaurant")
 
 
-async def refresh(db, previous, runner):
-    from .discovery_context import topic_category
+async def refresh(db, previous, *, focus: str = ""):
+    from parallax.discovery_context import topic_category
 
     meta = previous["meta"]
     if (
@@ -566,5 +566,5 @@ async def refresh(db, previous, runner):
         or (meta.get("category") or topic_category(previous)) != "restaurant"
     ):
         return False
-    row = await research(db, previous["title"], runner, previous=previous)
+    row = await research(db, previous["title"], previous=previous, focus=focus)
     return bool(row and apply_research(db, previous, row))

@@ -3,10 +3,12 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
 from parallax import attention as a
-from parallax import audit, mailbox, setup, sources, tools
+from parallax import audit, mailbox, models, setup, sources, tools
+from parallax.models import Model, Task, codex, metrics, routing, studio
 from parallax.store import Store
 
 ZONE = ZoneInfo("UTC")
@@ -63,26 +65,34 @@ async def test_burst_quoted_speaker_and_shadow_no_veto(tmp_path, monkeypatch):
     assert not await a.step(tmp_path, db, ZONE)
     age(db)
 
-    async def classify(db, state):
+    async def classify(state):
         assert state["new"][0]["speaker"] == "me"
         assert state["new"][0]["in_reply_to"] == {"speaker": "Alex", "text": "Dinner at seven?"}
         assert len(state["earlier"]) == 32
         return {"attention": {"choice": "no", "confidence": 1}}
 
-    async def generate(db, mode, prompt, actor, **kwargs):
-        assert mode == "studio" and "Dinner at seven?" in prompt and "See you there" in prompt
+    async def generate(*, task, model, prompt, system_prompt, web_search, tools, **kwargs):
+        assert task == Task.MESSAGE_REVIEW and model.provider == models.Provider.STUDIO
+        assert model.name == studio.LOCAL
+        assert tools.background and not web_search and system_prompt == codex.INSTRUCTIONS
+        assert "Dinner at seven?" in prompt and "See you there" in prompt
         assert "Unrelated" not in prompt and "Future" not in prompt
         return "Update"
 
     monkeypatch.setattr(a, "classify", classify)
-    monkeypatch.setattr(a, "generate", generate)
+    monkeypatch.setattr(models, "generate", generate)
     assert await a.step(tmp_path, db, ZONE)
     assert not await a.step(tmp_path, db, ZONE)
     assert logs(db)[0]["shadow"]["attention"]["choice"] == "no"
     assert logs(db)[0]["count"] == 2 and db.recent_chats(1)[0]["title"] == "Assistant Updates"
     assert not (tmp_path / "audits").exists()
-    monkeypatch.setattr(audit, "generate", AsyncMock(return_value="Complete."))
+    db.model_preferences("chat", "audit-test")
+    review = AsyncMock(return_value="Complete.")
+    monkeypatch.setattr(models, "generate", review)
     report = await audit.review(tmp_path, db, 7)
+    options = review.await_args.kwargs
+    assert options["task"] == Task.AUDIT and options["model"] == Model.codex("audit-test")
+    assert not options.get("tools") and not options.get("web_search")
     assert "Complete." in report.read_text() and report.stat().st_mode & 0o077 == 0
 
 
@@ -92,7 +102,7 @@ async def test_shadow_fault_does_not_hide_actions_or_block_chat(tmp_path, monkey
     age(db, 61)
     db.put([message(2, "Hey")], live=True)
     monkeypatch.setattr(a, "classify", AsyncMock(side_effect=TimeoutError()))
-    monkeypatch.setattr(a, "generate", AsyncMock(return_value="QUIET"))
+    monkeypatch.setattr(models, "generate", AsyncMock(return_value="QUIET"))
     assert await a.step(tmp_path, db, ZONE)
     assert logs(db)[0]["shadow"]["error"] == "TimeoutError"
     assert not db.recent_chats(1)
@@ -125,7 +135,7 @@ async def test_failure_visible(tmp_path, monkeypatch):
     db = enabled(tmp_path, messaging_shadow=False)
     db.put([message(1, "Private")], live=True)
     age(db)
-    monkeypatch.setattr(a, "generate", AsyncMock(side_effect=RuntimeError("Private detail")))
+    monkeypatch.setattr(models, "generate", AsyncMock(side_effect=RuntimeError("Private detail")))
     assert await a.step(tmp_path, db, ZONE)
     assert logs(db)[0]["error"] == "RuntimeError"
     assert "Private" not in db.history(db.recent_chats(1)[0]["id"])[0]["answer"]
@@ -143,11 +153,15 @@ async def test_mail_always_runs_without_classifier(tmp_path, monkeypatch, sent, 
     monkeypatch.setattr(a.subscriptions, "blocked", lambda *a: True)
     calls = []
     monkeypatch.setattr(tools, "execute", lambda h, d, name, args: calls.append(args))
+    db.model_preferences("mail", "mail-test")
     generate = AsyncMock(return_value="QUIET")
-    monkeypatch.setattr(a, "generate", generate)
+    monkeypatch.setattr(models, "generate", generate)
     monkeypatch.setattr(a, "classify", AsyncMock())
     assert await a.step(tmp_path, db, ZONE)
-    assert generate.call_args.args[1] == "codex"
+    options = generate.await_args.kwargs
+    assert options["task"] == Task.MAIL_REVIEW and options["model"] == Model.codex("mail-test")
+    assert options["tools"].background and options["web_search"]
+    assert options["system_prompt"] == codex.INSTRUCTIONS + codex.WEB_PRESENTATION
     assert not a.classify.called
     assert calls == (
         [{"id": row["id"], "read": True, "destination": "trash"}]
@@ -192,12 +206,12 @@ async def test_mail_topic_is_current_private_and_original_is_not_a_model_excerpt
     classifier = AsyncMock(return_value={})
     monkeypatch.setattr(tools, "fetch", fetch)
     monkeypatch.setattr(mailbox, "account", lambda *a: {"allow_changes": False})
-    monkeypatch.setattr(a, "generate", model)
+    monkeypatch.setattr(models, "generate", model)
     monkeypatch.setattr(a, "classify", classifier)
     monkeypatch.setattr(a.personal, "notify", notify)
     assert await a.step(tmp_path, db, ZONE)
     assert fetch.call_count == 1 and fetch.call_args.kwargs == {"full": True}
-    prompt = model.call_args.args[2]
+    prompt = model.await_args.kwargs["prompt"]
     assert "Show replies in full." in prompt and "Final paragraph" not in prompt
     assert "Show replies in full." not in str(classifier.call_args)
     assert "Show replies in full." not in str(logs(db))
@@ -226,7 +240,9 @@ async def test_quiet_mail_note_appears_without_push(tmp_path, monkeypatch):
     db.put([item], live=True)
     monkeypatch.setattr(tools, "fetch", lambda *a, **kw: item)
     monkeypatch.setattr(mailbox, "account", lambda *a: {})
-    monkeypatch.setattr(a, "generate", AsyncMock(return_value="QUIET_NOTE\nThe schedule changed."))
+    monkeypatch.setattr(
+        models, "generate", AsyncMock(return_value="QUIET_NOTE\nThe schedule changed.")
+    )
     notify = Mock()
     monkeypatch.setattr(a.personal, "notify", notify)
     assert await a.step(tmp_path, db, ZONE)
@@ -246,7 +262,7 @@ async def test_discovery_only_enqueues_current_incoming_after_success(
     example = message(60, "The lantern festival", mine=outgoing)
     db.put([example], live=True)
     age(db)
-    monkeypatch.setattr(a, "generate", AsyncMock(return_value="QUIET"))
+    monkeypatch.setattr(models, "generate", AsyncMock(return_value="QUIET"))
     assert await a.step(tmp_path, db, ZONE, discoveries_queue=queue)
     entry = queue.get_nowait()
     if outgoing:
@@ -256,3 +272,52 @@ async def test_discovery_only_enqueues_current_incoming_after_success(
     assert queue.empty()
     assert not await a.step(tmp_path, db, ZONE, discoveries_queue=queue)
     assert queue.empty()
+
+
+async def test_decider_validates_choice_and_accounts_for_rejected_work(monkeypatch, capsys):
+    monkeypatch.setattr(studio, "STUDIO", "http://studio.invalid")
+    monkeypatch.setattr(routing, "DECIDER", "test-decider")
+    monkeypatch.setattr(metrics, "_models", set())
+    requests = []
+
+    async def post(client, url, *, json):
+        assert url == "http://studio.invalid/v1/systemone"
+        assert json["model"] == "test-decider"
+        requests.append(json)
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "answers": {
+                    "mode": {"choice": "studio", "confidence": 0.79},
+                    "attention": {"choice": "no", "confidence": 1.1},
+                },
+                "usage": {"input_tokens": 19, "output_tokens": 2},
+                "prompt_eval_cached_count": 8,
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    assert await routing.route("private prompt", []) == ("codex", 0.79)
+    assert requests[0]["questions"] == {"mode": {"type": "choice", "criteria": routing.CRITERIA}}
+    assert await a.shadow({"new": ["private body"]}) == {"error": "RejectedResponse"}
+    assert requests[1]["questions"]["attention"]["criteria"] == a.QUESTIONS["attention"]
+    assert len(requests) == 2
+    logs = capsys.readouterr().err
+    assert "private" not in logs
+    for task, outcome in (("routing", "success"), ("shadow", "rejected")):
+        labels = {
+            "task": task,
+            "provider": "decider",
+            "model": "test-decider",
+            "web_search": "false",
+            "outcome": outcome,
+        }
+        assert (
+            metrics.registry.get_sample_value("bok_model_tokens_total", labels | {"kind": "input"})
+            == 19
+        )
+        assert (
+            metrics.registry.get_sample_value("bok_model_tokens_total", labels | {"kind": "cached"})
+            == 8
+        )

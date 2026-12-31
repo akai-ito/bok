@@ -11,13 +11,14 @@ HEADERS = {"Authorization": "Bearer " + KEY}
 
 
 @pytest.mark.parametrize("question", ["Plain text only", "A list in Markdown", "No widgets please"])
-def test_text_request_excludes_visual_instructions(tmp_path, question):
+def test_text_request_excludes_visual_instructions(tmp_path, question, fake_model):
     async def respond(mode, query, prompt, **options):
         assert canvas.PLAIN in prompt and "bok-update" not in prompt
         assert not options["structured"]
         yield {"type": "delta", "text": "Tea and milk."}
 
-    with TestClient(make_app(tmp_path, KEY, runner=respond), headers=HEADERS) as client:
+    fake_model(respond)
+    with TestClient(make_app(tmp_path, KEY), headers=HEADERS) as client:
         data = {"native_answers": True, "question": question}
         reply = client.post("/v1/chat", json=data)
         events = [json.loads(line) for line in reply.iter_lines()]
@@ -25,7 +26,7 @@ def test_text_request_excludes_visual_instructions(tmp_path, question):
         assert "canvas" not in events[-1]
 
 
-def test_revision_discards_earlier_drawing_and_replays_only_final_text(tmp_path):
+def test_revision_discards_earlier_drawing_and_replays_only_final_text(tmp_path, fake_model):
     async def respond(mode, query, prompt, **options):
         assert canvas.RULES in prompt
         yield {
@@ -35,7 +36,8 @@ def test_revision_discards_earlier_drawing_and_replays_only_final_text(tmp_path)
         yield {"type": "revision"}
         yield {"type": "delta", "text": "Updated."}
 
-    with TestClient(make_app(tmp_path, KEY, runner=respond), headers=HEADERS) as client:
+    fake_model(respond)
+    with TestClient(make_app(tmp_path, KEY), headers=HEADERS) as client:
         data = {"native_answers": True, "question": "Tea?"}
         events = [json.loads(line) for line in client.post("/v1/chat", json=data).iter_lines()]
         assert [e["type"] for e in events] == [

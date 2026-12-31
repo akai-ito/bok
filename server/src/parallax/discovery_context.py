@@ -9,7 +9,7 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
-from . import (
+from parallax import (
     books,
     discoveries,
     discovery_art,
@@ -23,9 +23,9 @@ from . import (
     setup,
     travel,
 )
-from .engine import INSTRUCTIONS, ModelError
-from .mail import identifier
-from .store import stamp
+from parallax.mail import identifier
+from parallax.models import ModelError, codex
+from parallax.store import stamp
 
 
 class Topic(BaseModel):
@@ -475,7 +475,7 @@ def current(db, item):
     )
 
 
-async def consider(home, db, state, runner):
+async def consider(home, db, state):
     if not enabled(home):
         return
     incoming = [
@@ -505,7 +505,6 @@ async def consider(home, db, state, runner):
         db,
         "",
         SELECT + json.dumps(context, ensure_ascii=False),
-        runner,
         lambda text, _: list(select(text, items)),
         local=True,
     )
@@ -547,26 +546,23 @@ async def consider(home, db, state, runner):
                     update = await discoveries.generate(
                         db,
                         topic.subject,
-                        INSTRUCTIONS + UPDATE + json.dumps(public),
-                        runner,
+                        codex.INSTRUCTIONS + UPDATE + json.dumps(public),
                         lambda text, links, since=since: development(text, links, since),
                     )
                 else:
                     if topic.category == "book":
-                        row = await books.research(db, topic.subject, runner)
+                        row = await books.research(db, topic.subject)
                     elif topic.category in ("festival", "film"):
                         module = festivals if topic.category == "festival" else films
-                        row = await screen_research.research(db, topic.subject, runner, module)
+                        row = await screen_research.research(db, topic.subject, module)
                     elif topic.category in profile_research.FORMATS:
-                        row = await profile_research.research(
-                            db, topic.subject, runner, topic.category
-                        )
+                        row = await profile_research.research(db, topic.subject, topic.category)
                     elif topic.category == "travel":
-                        row = await travel.research(db, topic.subject, runner)
+                        row = await travel.research(db, topic.subject)
                     elif topic.category == "restaurant":
-                        row = await restaurants.research(db, topic.subject, runner)
+                        row = await restaurants.research(db, topic.subject)
                     else:
-                        row = await guides.research(db, topic.subject, runner, topic.category)
+                        row = await guides.research(db, topic.subject, topic.category)
                     if not row:
                         continue
                     actual = row["meta"].get("category", topic.category)

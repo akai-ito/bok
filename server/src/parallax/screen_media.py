@@ -7,9 +7,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
-from . import discovery_art as art
-from .engine import INSTRUCTIONS
-from .screen_research import RULES, Evidence, candidates, objects, text
+from parallax import discovery_art as art
+from parallax.models import ModelError, Task, codex
+from parallax.screen_research import RULES, Evidence, candidates, objects, text
 
 GUIDE = """
 This is a focused media search for previously identified public works.
@@ -68,9 +68,8 @@ def subjects(row):
     ]
 
 
-async def search(db, runner, row):
-    from .discoveries import generate
-    from .engine import ModelError
+async def search(db, row):
+    from parallax.discoveries import generate
 
     works = subjects(row)
     if not works:
@@ -82,7 +81,13 @@ async def search(db, runner, row):
         return (obj.get("works", []) if isinstance(obj, dict) else []), links
 
     try:
-        return await generate(db, row["title"], INSTRUCTIONS + RULES + GUIDE + query, runner, parse)
+        return await generate(
+            db,
+            row["title"],
+            codex.INSTRUCTIONS + RULES + GUIDE + query,
+            parse,
+            task=Task.DISCOVERY_MEDIA,
+        )
     except (ModelError, TimeoutError):
         # Missing media must never discard an otherwise useful article.
         return [], []

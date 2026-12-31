@@ -3,13 +3,17 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import agent, api, engine, public_search, routing, setup
+from parallax import agent, api, models, public_search, setup
 from parallax.discovery_context import topic_key
+from parallax.models import Task, metrics, routing
+from parallax.models import codex as hosted
+from parallax.models import studio as local
 from parallax.store import Store
 
 TOPIC = "Paper Wheels"
@@ -56,7 +60,7 @@ def studio(monkeypatch, *messages):
         requests.append(dict(json, messages=json["messages"].copy()))
         yield Stream()
 
-    monkeypatch.setattr(routing, "STUDIO", "https://studio.example.org")
+    monkeypatch.setattr(local, "STUDIO", "https://studio.example.org")
     monkeypatch.setattr(httpx.AsyncClient, "stream", exchange)
     return requests
 
@@ -71,14 +75,16 @@ def test_attached_discovery_reaches_tool_and_cited_answer_reopens(tmp_path, monk
     requests = []
 
     async def codex(question, model, **kwargs):
+        assert model == routing.DEFAULT_MODEL
         requests.append(question)
         yield {"type": "tool", "label": "Web search", "state": "finished", "ref": "lookup"}
         yield {"type": "delta", "text": PUBLIC}
 
-    monkeypatch.setattr(engine, "codex", codex)
+    monkeypatch.setattr(hosted, "stream", codex)
     studio(monkeypatch, request(), {"content": PUBLIC})
     key = "k" * 40
-    app = api.make_app(tmp_path, key, runner=lambda *a, **kw: routing.run(*a, **kw))
+    monkeypatch.setattr("parallax.chat.name_chat", AsyncMock())
+    app = api.make_app(tmp_path, key)
     app.state.store.put([row])
     with TestClient(app, headers={"Authorization": "Bearer " + key}) as client:
         stream = client.post(
@@ -88,7 +94,7 @@ def test_attached_discovery_reaches_tool_and_cited_answer_reopens(tmp_path, monk
         assert requests == [public_search.RESEARCH + json.dumps(QUERY)]
         assert events[-1]["type"] == "done"
         saved = client.get("/v1/threads/" + events[0]["thread"]).json()[0]["result"]
-        assert saved["model"] == routing.LOCAL
+        assert saved["model"] == local.LOCAL
         assert saved["citations"] == [{"title": "Publisher", "url": LINK}]
         assert saved["tools"][0]["queries"] == [QUERY]
 
@@ -100,7 +106,8 @@ async def test_only_public_query_reaches_an_isolated_web_turn(tmp_path, monkeypa
     prompts = []
 
     async def codex(question, model, **kwargs):
-        assert model == "configured" and kwargs == {"search": True}
+        assert model == "configured" and kwargs["search"]
+        assert kwargs["assistant"] is None and kwargs["steering"] is None
         prompts.append(question)
         yield {"type": "model", "label": model}
         yield {"type": "title", "label": "Nested title"}
@@ -112,24 +119,35 @@ async def test_only_public_query_reaches_an_isolated_web_turn(tmp_path, monkeypa
         yield {"type": "revision"}
         yield {"type": "delta", "text": PUBLIC}
 
-    monkeypatch.setattr(engine, "codex", codex)
-    labels = []
-    monkeypatch.setattr(routing, "record", lambda label, usage: labels.append(label))
+    monkeypatch.setattr(hosted, "stream", codex)
+
+    def token_count(task):
+        return sum(
+            sample.value
+            for family in metrics.registry.collect()
+            for sample in family.samples
+            if sample.name == "bok_model_tokens_total"
+            and sample.labels["task"] == task
+            and sample.labels["kind"] == "input"
+        )
+
+    before = token_count("public_lookup")
     requests = studio(monkeypatch, request(), {"content": "Studio answer"})
     events = [
         event
-        async for event in routing.run(
-            "studio",
-            QUESTION,
-            json.dumps(row),
-            model="configured",
-            search=True,
-            assistant=owner,
+        async for event in models.stream(
+            task=Task.CHAT,
+            query=QUESTION,
+            prompt=json.dumps(row),
+            model=routing.selected("studio", "configured"),
+            web_search=True,
+            tools=owner,
             recent=[{"user": "Private note"}],
         )
     ]
     assert prompts == [public_search.RESEARCH + json.dumps(QUERY)]
-    assert labels == ["studio", "web", "studio"]
+    assert token_count("public_lookup") - before == 8
+    assert all(event["type"] != "usage" for event in events)
     tool = next(
         t["function"] for t in requests[0]["tools"] if t["function"]["name"] == "web_search"
     )
@@ -138,7 +156,7 @@ async def test_only_public_query_reaches_an_isolated_web_turn(tmp_path, monkeypa
     result = requests[1]["messages"][-1]
     assert result["tool_name"] == "web_search"
     assert json.loads(result["content"]) == {"evidence": PUBLIC}
-    assert [e["label"] for e in events if e["type"] == "model"] == [routing.LOCAL]
+    assert [e["label"] for e in events if e["type"] == "model"] == [local.LOCAL]
     assert [e["text"] for e in events if e["type"] == "delta"] == ["Studio answer"]
     assert not any(e["type"] in {"title", "revision", "lookup_result"} for e in events)
     steps = [e for e in events if e["type"] == "tool"]
@@ -160,23 +178,23 @@ async def test_unavailable_outside_interactive_studio(mode, tmp_path, monkeypatc
     )
 
     async def decision(*args):
-        return "studio", 1, {"input": 1, "output": 1}
+        return "studio", 1
 
     async def model():
         return {"efforts": ["off"]}
 
-    monkeypatch.setattr(routing, "decision", decision)
-    monkeypatch.setattr(routing, "studio_model", model)
+    monkeypatch.setattr(routing, "route", decision)
+    monkeypatch.setattr(local, "studio_model", model)
     calls = studio(monkeypatch, {"content": "Local"})
     events = [
         e
-        async for e in routing.run(
-            "auto" if mode == "auto" else "studio",
-            QUESTION,
-            "Input",
-            model="configured",
-            search=mode != "disabled",
-            assistant=owner,
+        async for e in models.stream(
+            task=Task.CHAT,
+            query=QUESTION,
+            prompt="Input",
+            model=routing.selected("auto" if mode == "auto" else "studio", "configured"),
+            web_search=mode != "disabled",
+            tools=owner,
         )
     ]
     assert [event["text"] for event in events if event["type"] == "delta"] == ["Local"]
@@ -203,7 +221,7 @@ async def test_unavailable_outside_interactive_studio(mode, tmp_path, monkeypatc
 )
 async def test_rejected_queries_never_leave_studio_or_appear_in_activity(monkeypatch, args):
     calls = []
-    monkeypatch.setattr(engine, "codex", lambda *a, **kw: calls.append(a))
+    monkeypatch.setattr(hosted, "stream", lambda *a, **kw: calls.append(a))
     lookup = public_search.Lookup(
         "configured", QUESTION + " Words 123 456 789 211 Fake Street Passcode 1234", [TOPIC]
     )
@@ -252,7 +270,7 @@ async def test_incomplete_lookup_is_visible_and_never_becomes_evidence(monkeypat
         finally:
             closed.append(True)
 
-    monkeypatch.setattr(engine, "codex", codex)
+    monkeypatch.setattr(hosted, "stream", codex)
     monkeypatch.setattr(public_search, "TIMEOUT", 0.02)
     lookup = public_search.Lookup("configured", QUESTION, [TOPIC])
     events = [e async for e in lookup.events({"query": QUERY}, "t")]
@@ -274,7 +292,7 @@ async def test_limits_and_cancellation(monkeypatch):
         finally:
             closed.append(True)
 
-    monkeypatch.setattr(engine, "codex", codex)
+    monkeypatch.setattr(hosted, "stream", codex)
     lookup = public_search.Lookup("configured", QUESTION, [TOPIC])
     for query, ok in [(QUERY, True), (QUERY.lower(), False), (TOPIC, False)]:
         steps = [e async for e in lookup.events({"query": query}, "ref")]

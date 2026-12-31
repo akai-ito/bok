@@ -17,15 +17,11 @@ def test_unversioned_database_keeps_history_and_pairs_only_known_durations(tmp_p
                 (stamp()[:10], engine, emitted),
             )
     store = Store(tmp_path)
-    old, complete = store.totals()
-    assert old["calls"] == 2 and old["timed_calls"] == 0 and old["first"] is None
-    assert complete["first"] == 3 and complete["seconds"] == 4.5
-    store.meter("codex", "success", 20, 16, {})
-    store.meter("codex", "success", 1, None, {})
-    data = Store(tmp_path).totals()[0]
-    assert data["calls"] == 4 and data["timed_calls"] == 1
-    assert data["first"] == 16 and data["seconds"] == 20 and data["all_seconds"] == 7.5
+    # The retired rollups remain readable by the previous service on rollback.
     with store.db() as db:
+        assert db.execute("SELECT count(*) FROM usage").fetchone()[0] == 2
+        rows = db.execute("SELECT engine,calls,first,seconds FROM response_times").fetchall()
+        assert [tuple(row) for row in rows] == [("studio", 2, 6, 9)]
         assert migrations.revision(db) == len(migrations.MIGRATIONS)
         assert db.execute("pragma integrity_check").fetchone()[0] == "ok"
 
@@ -52,4 +48,6 @@ def test_workers_upgrade_once(tmp_path):
         db.execute("PRAGMA journal_mode=WAL")
     with ThreadPoolExecutor(max_workers=8) as pool:
         stores = list(pool.map(Store, [tmp_path] * 10))
-    assert all(store.totals() == [] for store in stores)
+    for store in stores:
+        with store.db() as db:
+            assert migrations.revision(db) == len(migrations.MIGRATIONS)

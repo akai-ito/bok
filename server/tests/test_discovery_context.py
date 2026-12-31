@@ -71,7 +71,7 @@ class Research:
     async def __call__(self, mode, query, prompt, **opts):
         assert not opts.get("assistant")
         if mode == "studio":
-            assert not opts["search"]
+            assert opts["structured"] and not opts["search"]
             self.studio.append(prompt)
             yield {"type": "delta", "text": json.dumps(self.picks)}
             return
@@ -118,14 +118,15 @@ def db(tmp_path, monkeypatch):
     return Store(tmp_path)
 
 
-async def test_multiple_public_subjects_keep_private_context_and_sources(db, tmp_path):
+async def test_multiple_public_subjects_keep_private_context_and_sources(db, tmp_path, fake_model):
     directory = tmp_path / "memory"
     directory.mkdir()
     (directory / "guide.md").write_text("# Discovery preferences\n\nPrivate notebook")
     runner = Research(topic(), topic("Paper Birds"))
+    fake_model(runner)
     state = exchange(db, body="Private conversation about Paper Wheels and Paper Birds")
     before = db.get("one")
-    await consider(tmp_path, db, state, runner)
+    await consider(tmp_path, db, state)
     assert runner.web == [SUBJECT, "Paper Birds"]
     assert "Private notebook" in runner.studio[0]
     assert db.get("one") == before
@@ -143,20 +144,23 @@ async def test_multiple_public_subjects_keep_private_context_and_sources(db, tmp
         assert not conn.execute("SELECT 1 FROM turns").fetchone()
 
 
-async def test_repeats_reuse_context_without_resurfacing_and_dismissal_wins(db, tmp_path):
+async def test_repeats_reuse_context_without_resurfacing_and_dismissal_wins(
+    db, tmp_path, fake_model
+):
     runner = Research(topic())
-    await consider(tmp_path, db, exchange(db), runner)
+    fake_model(runner)
+    await consider(tmp_path, db, exchange(db))
     first = discoveries.shelf(db)["items"][0]
-    await consider(tmp_path, db, exchange(db, "two", kind="mail"), runner)
+    await consider(tmp_path, db, exchange(db, "two", kind="mail"))
     assert runner.web == [SUBJECT]
     assert discoveries.shelf(db, ["two"])["items"][0]["date"] == first["date"]
     assert discoveries.respond(db, first["id"], "dismissed")
     runner.picks = (topic(changed=True),)
-    await consider(tmp_path, db, exchange(db, "three"), runner)
+    await consider(tmp_path, db, exchange(db, "three"))
     assert not discoveries.shelf(db, ["one", "two", "three"])["items"] and runner.web == [SUBJECT]
 
 
-async def test_nothing_sent_for_private_or_unrelated_text(db, tmp_path):
+async def test_nothing_sent_for_private_or_unrelated_text(db, tmp_path, fake_model):
     runner = Research(
         topic("Missing Name"),
         topic("Private visitor"),
@@ -165,28 +169,29 @@ async def test_nothing_sent_for_private_or_unrelated_text(db, tmp_path):
         topic(public=False),
         topic("OnlyInsideQuery"),
     )
+    fake_model(runner)
     state = exchange(
         db, body="Private visitor via User@host 123456 https://example.org/doc?q=OnlyInsideQuery"
     )
-    await consider(tmp_path, db, state, runner)
+    await consider(tmp_path, db, state)
     assert not runner.web and not discoveries.shelf(db)["items"]
     for fields in ({"outgoing": True}, {"self_chat": True}, {"blocked": True}, {"isDraft": True}):
-        await consider(tmp_path, db, exchange(db, **fields), runner)
+        await consider(tmp_path, db, exchange(db, **fields))
     state = exchange(db)
     with db.db() as conn:
         conn.execute("DELETE FROM records WHERE id='one'")
-    await consider(tmp_path, db, state, runner)
+    await consider(tmp_path, db, state)
     setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": False})
-    await consider(tmp_path, db, exchange(db), runner)
+    await consider(tmp_path, db, exchange(db))
     assert len(runner.studio) == 1
 
 
 async def test_worker_survives_malformed_request_and_suppresses_unverified_sources(
-    db, tmp_path, monkeypatch
+    db, tmp_path, fake_model
 ):
     runner = Research(topic())
     runner.links = []
-    monkeypatch.setattr(discoveries, "run", runner)
+    fake_model(runner)
     q = asyncio.Queue()
     task = asyncio.create_task(discoveries.worker(tmp_path, db, q))
     try:
@@ -287,8 +292,11 @@ class Changes(Research):
 @pytest.mark.parametrize(
     "status,after", [("read", "unread"), ("later", "later"), ("hidden", "hidden")]
 )
-async def test_dated_change_keeps_original_and_respects_reader(db, tmp_path, status, after):
-    await consider(tmp_path, db, exchange(db), Research(topic(priority=2)))
+async def test_dated_change_keeps_original_and_respects_reader(
+    db, tmp_path, status, after, fake_model
+):
+    fake_model(Research(topic(priority=2)))
+    await consider(tmp_path, db, exchange(db))
     first = discoveries.shelf(db)["items"][0]
     key = first["id"]
     assert first["meta"]["priority"] == 2
@@ -297,9 +305,10 @@ async def test_dated_change_keeps_original_and_respects_reader(db, tmp_path, sta
     discoveries.respond(db, key, status)
     discoveries.respond(db, key, "saved")
     runner = Changes(topic(changed=True))
+    fake_model(runner)
     item = exchange(db, "later")
-    await consider(tmp_path, db, item, runner)
-    await consider(tmp_path, db, item, runner)
+    await consider(tmp_path, db, item)
+    await consider(tmp_path, db, item)
     result = db.get(key)
     m = result["meta"]
     assert result["body"] == first["body"]
@@ -317,13 +326,15 @@ async def test_dated_change_keeps_original_and_respects_reader(db, tmp_path, sta
 
 
 @pytest.mark.parametrize("case", ["old", "future", "unsupported", "uncertain"])
-async def test_failed_change_cannot_resurface_or_replace_article(db, tmp_path, case):
-    await consider(tmp_path, db, exchange(db), Research(topic()))
+async def test_failed_change_cannot_resurface_or_replace_article(db, tmp_path, case, fake_model):
+    fake_model(Research(topic()))
+    await consider(tmp_path, db, exchange(db))
     key = discoveries.shelf(db)["items"][0]["id"]
     assert discoveries.respond(db, key, "read")
     with db.db() as conn:
         conn.execute("UPDATE records SET date='2023-01-01T12:00:00+00:00' WHERE id=?", (key,))
     runner = Changes(topic(changed=True))
+    fake_model(runner)
     if case == "old":
         runner.news["date"] = "2022-01-01"
     if case == "future":
@@ -332,7 +343,7 @@ async def test_failed_change_cannot_resurface_or_replace_article(db, tmp_path, c
         runner.links = []
     if case == "uncertain":
         runner.news = None
-    await consider(tmp_path, db, exchange(db, "again"), runner)
+    await consider(tmp_path, db, exchange(db, "again"))
     result = db.get(key)
     assert result["date"].startswith("2023-01-01") and result["body"] == entry()["body"]
     assert result["meta"]["reading"] == "read" and "updates" not in result["meta"]

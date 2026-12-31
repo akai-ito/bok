@@ -5,10 +5,10 @@ import json
 import re
 from datetime import UTC, date, datetime
 
-from . import discovery_art as art
-from . import screen_research
-from .engine import INSTRUCTIONS
-from .screen_research import Evidence, objects, text
+from parallax import discovery_art as art
+from parallax import screen_research
+from parallax.models import codex
+from parallax.screen_research import Evidence, objects, text
 
 FORMAT = """
 Research as of the supplied date. Write in plain British English. Keep the requested
@@ -152,7 +152,7 @@ def prompt(kind, subject, previous=None):
             for url in [meta["link"], *(r["url"] for r in prior.get("references", [])[:4])]
             if (page := screen_research.public_page(url))
         ]
-    return INSTRUCTIONS + screen_research.RULES + FORMAT + GUIDES[kind] + json.dumps(request)
+    return codex.INSTRUCTIONS + screen_research.RULES + FORMAT + GUIDES[kind] + json.dumps(request)
 
 
 def session_fields(raw, today):
@@ -236,7 +236,7 @@ FORMATS = {kind: Guide(kind) for kind in GUIDES}
 
 
 async def illustrate(row, previous=None):
-    from . import discovery_media
+    from parallax import discovery_media
 
     meta = row["meta"]
     details = meta["discovery"]
@@ -269,14 +269,14 @@ async def illustrate(row, previous=None):
                 pictures.append(pic)
 
 
-async def complete(db, runner, kind, data, links, previous=None):
-    row = await screen_research.verify(db, runner, FORMATS[kind], data, links)
+async def complete(db, kind, data, links, previous=None):
+    row = await screen_research.verify(db, FORMATS[kind], data, links)
     await illustrate(row, previous)
     return row
 
 
-async def research(db, topic, runner, kind, previous=None):
-    from .discoveries import generate
+async def research(db, topic, kind, *, previous=None, focus: str = ""):
+    from parallax.discoveries import generate
 
     def parse(raw, links):
         if raw in ("NONE", "null"):
@@ -286,18 +286,18 @@ async def research(db, topic, runner, kind, previous=None):
             raise TypeError("Expected a guide")
         return obj[kind], links
 
-    result = await generate(db, topic, prompt(kind, topic, previous), runner, parse)
+    result = await generate(db, topic, prompt(kind, topic, previous), parse, focus=focus)
     if not result:
         return None
-    row = await complete(db, runner, kind, *result, previous)
+    row = await complete(db, kind, *result, previous)
     # A contradiction in the research itself is the only reason to take a
     # second path. No classification round on routine discoveries.
     if kind == "venue" and not previous and result[0].get("foodBusiness") is True:
-        from . import restaurants
+        from parallax import restaurants
 
         place = row["meta"]["discovery"]["venue"].get("place")
         if place:
-            food = await restaurants.research(db, topic, runner, previous=row)
+            food = await restaurants.research(db, topic, previous=row)
             if food and restaurants.same_place(food, place):
                 return food
     return row
@@ -305,7 +305,7 @@ async def research(db, topic, runner, kind, previous=None):
 
 def connect(items):
     """Resolve only cited, exact names on the visible shelf, in both directions."""
-    from . import restaurants
+    from parallax import restaurants
 
     dining = {}
     by_name = {}
