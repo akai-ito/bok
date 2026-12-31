@@ -205,7 +205,8 @@ import SwiftUI
     let exchange = Exchange(
       id: id, question: saved.question, answer: saved.answer, canvas: saved.result.canvas,
       files: saved.result.files ?? [], tools: saved.result.tools ?? [], model: saved.result.model,
-      notice: saved.result.notice, interrupted: saved.result.status == "interrupted")
+      notice: saved.result.notice, stored: saved.result.status == "complete",
+      interrupted: saved.result.status == "interrupted")
     // A typed correction can arrive while the user is still speaking.
     let spokenRole = saved.result.voiceInput == "liveText" && role == "user" ? nil : role
     let isNew = m.withCallHistory(thread) {

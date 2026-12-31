@@ -180,6 +180,10 @@ struct Connection: Codable, Sendable, Equatable {
     try check(response)
     return try JSONDecoder().decode(T.self, from: data)
   }
+  func save(_ reference: SavedReference) async throws -> Item {
+    try await fetch("notes/saved", method: "POST", json: JSONEncoder().encode(reference))
+  }
+
   func dismiss(_ item: Item) async throws {
     let (_, response) = try await Self.session.data(for: request("notes/" + item.id, "DELETE"))
     try check(response)

@@ -403,11 +403,11 @@ private struct ReplyActions: View {
   let copy: (String) -> Void
   @Environment(Session.self) private var m
   @State private var saving = false
-  @State private var savedText: String?
+  @State private var savedID: UUID?
 
   var body: some View {
     let text = m.edits.readable(turn)
-    let saved = savedText == text
+    let saved = savedID == turn.id
     HStack(spacing: 2) {
       Button {
         copy(text)
@@ -420,9 +420,11 @@ private struct ReplyActions: View {
       if m.liveVoice == nil && !turn.interrupted && !turn.disconnected && !turn.answer.isEmpty {
         ReadReply(turn: turn)
       }
-      if !m.temporary {
+      if !m.temporary, turn.stored, !turn.interrupted, !turn.disconnected,
+        !turn.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      {
         Button {
-          if saved { m.sheet = .saved } else { Task { await save(text) } }
+          if saved { m.sheet = .saved } else { Task { await save() } }
         } label: {
           Group {
             if saving {
@@ -443,23 +445,20 @@ private struct ReplyActions: View {
         Image(systemName: "ellipsis").frame(width: Measure.hit, height: Measure.hit)
       }.accessibilityLabel("Reply details")
     }.font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.secondary)
-      .padding(.horizontal, -9).sensoryFeedback(Feedback.confirm, trigger: savedText)
+      .padding(.horizontal, -9).sensoryFeedback(Feedback.confirm, trigger: savedID)
   }
 
-  private func save(_ text: String) async {
-    guard !saving, savedText != text, let c = m.connection else { return }
+  private func save() async {
+    guard !saving, savedID != turn.id, let c = m.connection else { return }
     saving = true
     defer { saving = false }
     do {
-      let data = try JSONEncoder().encode([
-        "title": String(turn.question.prefix(150)), "body": text, "source": "Conversation",
-      ])
-      let _: Item = try await c.fetch("notes/saved", method: "POST", json: data)
-      guard m.connection?.token == c.token else { return }
-      savedText = text
+      _ = try await c.save(.turn(turn.id))
+      guard m.connection == c else { return }
+      savedID = turn.id
       UIAccessibility.post(notification: .announcement, argument: "Saved")
     } catch {
-      if m.connection?.token == c.token { m.warning = error.localizedDescription }
+      if m.connection == c { m.warning = error.localizedDescription }
     }
   }
 }

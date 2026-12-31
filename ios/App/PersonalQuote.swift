@@ -4,23 +4,12 @@ import WidgetKit
 import ParallaxLogic
 
 fileprivate struct Reading: Codable, Equatable {
-  let day, text, author, source, reason: String
+  let id, day, text, author, source, reason: String
 
   var line: String {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.hasPrefix("“") || trimmed.hasPrefix("\"") { return trimmed }
     return "“" + trimmed + "”"
-  }
-
-  var title: String { String(line.unicodeScalars.prefix(150)) }
-
-  var bookmark: [String: String] {
-    let body = [line, "— " + author, source, reason].filter { !$0.isEmpty }
-      .joined(separator: "\n\n")
-    return [
-      "title": title,
-      "body": body, "source": "Daily quote",
-    ]
   }
 }
 
@@ -209,15 +198,7 @@ struct PersonalQuote: View {
     saveProblem = nil
     defer { saving = false }
     do {
-      let existing: [Item] = try await connection.fetch(
-        "search", params: ["kind": "saved", "q": quote.title])
-      guard session.connection == connection else { return }
-      if !existing.contains(where: {
-        $0.meta?.from == "Daily quote" && $0.title == quote.title && $0.body.hasPrefix(quote.line)
-      }) {
-        let _: Item = try await connection.fetch(
-          "notes/saved", method: "POST", json: JSONEncoder().encode(quote.bookmark))
-      }
+      _ = try await connection.save(.quote(quote.id))
       guard session.connection == connection else { return }
       saved = quote
       UIAccessibility.post(notification: .announcement, argument: "Saved to Library")

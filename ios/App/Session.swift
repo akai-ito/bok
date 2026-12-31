@@ -75,6 +75,7 @@ struct Exchange: CallTurn {
   var attachmentID: String?
   var localFiles: [DraftFile] = []
   var uploads: [ReplyFile] = []
+  var stored = false
   var interrupted = false
   var disconnected = false
   var steerable = false
@@ -772,6 +773,7 @@ struct Exchange: CallTurn {
           notice: $0.result.notice, elapsed: $0.result.elapsed,
           attachmentTitle: $0.result.attachmentTitle,
           uploads: $0.result.uploads ?? [],
+          stored: UUID(uuidString: $0.id) != nil && $0.result.status == "complete",
           interrupted: stopped, steers: $0.result.steers ?? [])
       }
       if previous.last?.result.status == "pending", let id = turns.last?.id {
@@ -866,6 +868,7 @@ struct Exchange: CallTurn {
             throw Failure("The previous reply had no draft.")
           }
           current.id = prior.id
+          current.stored = true
           current.answer = stored.answer
           current.model = stored.result.model
           current.draft = stored.result.draft
@@ -1143,7 +1146,12 @@ struct Exchange: CallTurn {
           if let messages = event.steers {
             self.receiveSteers(messages, turn: id, target: target)
           }
-          self.update(id, target) { $0.apply(event) }
+          self.update(id, target) { turn in
+            turn.apply(event)
+            if target != nil && (event.type == "done" || event.type == "snapshot") {
+              turn.stored = true
+            }
+          }
         }
         guard !Task.isCancelled else { return }
         self.finishSubmission(id, target, accepted: true)
