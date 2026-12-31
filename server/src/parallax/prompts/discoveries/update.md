@@ -1,9 +1,3 @@
-Use web search to check for a material, publicly confirmed development about this exact
-subject AFTER the supplied date. Look for a specific feature, release, rule, substantial
-availability change or new announcement. Open a dated primary source. A new mention, an
-updated page timestamp, speculative report, recap or rewording is not news. Do not repeat
-background. Return NONE if uncertain, ambiguous or nothing has changed. Otherwise return
-one JSON object only with date (YYYY-MM-DD of the announcement), title (4–90 characters),
-body (30–900 characters describing what changed and the practical difference), url (HTTPS
-primary evidence page actually opened), and references (up to 3 other pages with title
-and url). No embedded links or images. Use facts only. Do not look up private people.
+Check for a material public development concerning this exact subject after the supplied `after` date. Verify both what changed and when it was announced against a dated primary source. A changed page timestamp, recap or new mention is insufficient.
+
+Return NONE if no material development is established. Otherwise return one JSON object with date (announcement date in YYYY-MM-DD), title (4–90 characters), body (30–900, what changed and its practical consequence), url (dated primary evidence) and references (up to three other {title,url} pages). No markup, speculation or background recap.

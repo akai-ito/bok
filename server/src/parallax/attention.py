@@ -44,11 +44,13 @@ def owner_notes(home, db, kind):
     return notes
 
 
-def mail_update(answer, original):
+def delivery(answer, *, mail, original):
     first, _, comment = answer.strip().partition("\n")
+    if answer.strip() == "QUIET":
+        return "", False
     if first.strip() == "QUIET_NOTE":
         return comment.strip(), False
-    if first.strip() != "SHOW_ORIGINAL":
+    if not mail or first.strip() != "SHOW_ORIGINAL":
         return answer, True
     if not original or not original["meta"].get("complete") or original["meta"].get("truncated"):
         return "I couldn’t verify the full email text. Please open the original in Mail.", True
@@ -181,14 +183,16 @@ async def step(home, db, zone, *, discoveries_queue=None):
         if not cfg["complete"] or not cfg["background"]:
             status = "paused"
             return True
-        notes = await asyncio.to_thread(owner_notes, home, db, kind)
-        notes.update(setup.names(cfg))
         blocked = (
             kind == "mail"
             and not rows[0]["meta"].get("outgoing")
             and subscriptions.blocked(db, rows[0])
         )
-        if blocked and state["mailbox_changes_enabled"]:
+        notes = {}
+        if not blocked:
+            notes = await asyncio.to_thread(owner_notes, home, db, kind)
+            notes.update(setup.names(cfg))
+        elif state["mailbox_changes_enabled"]:
             await asyncio.to_thread(
                 actor.call,
                 "change_mail",
@@ -208,15 +212,12 @@ async def step(home, db, zone, *, discoveries_queue=None):
             base_instructions=BACKGROUND,
             instructions=prompt.instructions,
             input=prompt.input,
-            web_search=options.web_search,
-            tools=actor,
+            web_search=options.web_search and not blocked,
+            tools=None if blocked else actor,
             timeout_seconds=options.timeout_seconds,
         )
         summary["answer"] = answer
-        if answer.strip() != "QUIET":
-            notice = answer
-            if kind == "mail":
-                notice, push = mail_update(answer, original)
+        notice, push = delivery(answer, mail=kind == "mail" and not blocked, original=original)
         status = "complete"
     except Exception as exc:  # noqa: BLE001 - preserve per-turn errors without private provider text
         monitoring.event("review_error", error=type(exc).__name__)

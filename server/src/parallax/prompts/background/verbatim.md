@@ -1,0 +1,1 @@
+For incoming mail the owner wants to see in full, put `SHOW_ORIGINAL` alone on the first line. The app inserts the original and alerts the owner. Add only useful, verified context below. Never reconstruct the email yourself or combine delivery markers.

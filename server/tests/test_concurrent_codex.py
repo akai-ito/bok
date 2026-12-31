@@ -131,8 +131,8 @@ async def test_quote_separates_base_instructions_private_input_and_schema(
         result = await quotes.choose(db, today=date(2026, 5, 4), history=[])
     assert result.model_dump(include=set(response)) == response and wire.closed
     assert wire.thread["ephemeral"] and "dynamicTools" not in wire.thread
-    assert wire.thread["baseInstructions"] == prompts.TASK
-    assert ("first pick of the day" in wire.thread["developerInstructions"]) == (not local)
+    assert wire.thread["baseInstructions"] == prompts.QUOTE
+    assert ("significant anniversaries" in wire.thread["developerInstructions"]) == (not local)
     assert "L’été" not in json.dumps(wire.thread, ensure_ascii=False)
     assert wire.thread["config"]["web_search"] == ("disabled" if local else "live")
     [item] = wire.turn["input"]

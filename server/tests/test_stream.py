@@ -10,10 +10,13 @@ HEADERS = {"Authorization": "Bearer " + KEY}
 
 
 @pytest.mark.parametrize("question", ["Plain text only", "A list in Markdown", "No widgets please"])
-def test_text_request_excludes_visual_instructions(tmp_path, question, fake_model, onboarded):
+def test_text_request_remains_user_input_with_native_capabilities(
+    tmp_path, question, fake_model, onboarded
+):
     async def respond(mode, query, prompt, **options):
-        assert "Respond in concise Markdown" in options["instructions"]
-        assert "bok-update" not in options["instructions"]
+        assert json.loads(prompt)["request"] == question
+        assert "Honour requests for text only" in options["instructions"]
+        assert "bok-update" in options["instructions"]
         assert options["schema"] is None
         yield {"type": "delta", "text": "Tea and milk."}
 

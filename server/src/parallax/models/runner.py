@@ -9,8 +9,6 @@ from typing import Any, TypedDict, Unpack, overload
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from parallax.prompts import sections
-
 from . import codex, metrics, preferences, routing, studio
 from .errors import ModelError, ModelTimeout, ModelUnavailable, Reason, RejectedResponse
 from .types import Event, Evidence, Model, Provider, Task
@@ -28,7 +26,6 @@ async def _provider_events(
     tools,
     steering,
     schema: dict | None,
-    web_instructions: str = "",
 ) -> AsyncIterator[dict]:
     """Resolve the route and capabilities before entering the shared Codex session."""
     automatic = model.provider == Provider.AUTO
@@ -72,8 +69,6 @@ async def _provider_events(
             timeout_seconds=public.timeout_seconds,
         )
     search = web_search and not local
-    if (search or lookup) and web_instructions:
-        instructions = sections(instructions, web_instructions)
     source = codex.stream(
         input,
         studio.LOCAL if automatic and local else model.name,
@@ -138,7 +133,6 @@ async def stream(
     instructions: str | None = None,
     base_instructions: str | None = None,
     web_search: bool = False,
-    web_instructions: str = "",
     tools=None,
     timeout_seconds: float = 120,
     query: str = "",
@@ -160,7 +154,6 @@ async def stream(
             query=query,
             recent=recent,
             web_search=web_search,
-            web_instructions=web_instructions,
             tools=tools,
             steering=steering,
             schema=None,

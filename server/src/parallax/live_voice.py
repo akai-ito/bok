@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from parallax.models import ModelError, Provider, Task, codex, metrics, preferences
-from parallax.prompts import VOICE, render, sections
+from parallax.prompts import VOICE, voice
 
 from . import agent, canvas, setup
 
@@ -406,10 +406,7 @@ async def conversation(offer, home, db, call, finishing):
             assistant,
             shell=shell,
             search=call.options.web_search,
-            instructions=sections(
-                render("shared/requirements.md"),
-                render("voice/interactive.md") if interactive else None,
-            ),
+            instructions=voice.tools(connected=assistant is not None, interactive=interactive),
             base_instructions=VOICE,
         )
         options["modelProvider"] = "openai"
@@ -428,8 +425,7 @@ async def conversation(offer, home, db, call, finishing):
             "initialItems": [
                 {
                     "role": "developer",
-                    "text": render(
-                        "voice/start.md.j2",
+                    "text": voice.conversation(
                         shell=shell,
                         interactive=interactive,
                         has_view=bool(call.view),

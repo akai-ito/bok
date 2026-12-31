@@ -142,18 +142,20 @@ async def test_mail_blocked_actions_and_permissions(tmp_path, monkeypatch, sent,
     assert await a.step(tmp_path, db, ZONE)
     options = generate.await_args.kwargs
     assert options["task"] == Task.MAIL_REVIEW and options["model"] == Model.codex("mail-test")
-    assert options["tools"].background and options["web_search"]
-    assert options["tools"].full
     assert options["base_instructions"] == BACKGROUND
     instructions = options["instructions"]
-    assert "SHOW_ORIGINAL" in instructions and "QUIET_NOTE" in instructions
+    assert ("SHOW_ORIGINAL" in instructions) == sent and "QUIET_NOTE" in instructions
     assert "Confirmation" not in instructions and row["id"] not in instructions
     data = json.loads(options["input"])
     if sent:
+        assert options["tools"].background and options["web_search"] and options["tools"].full
         assert "blocked_actions" not in data and "blocked_actions" not in instructions
     else:
         assert "blocked_actions" in instructions
-        assert data["blocked_actions"] == options["tools"].log
+        assert options["tools"] is None and not options["web_search"]
+        assert data == {
+            "blocked_actions": [{"name": "change_mail", "ok": True}] if enabled_changes else []
+        }
     assert calls == (
         [{"id": row["id"], "read": True, "destination": "trash"}]
         if enabled_changes and not sent
@@ -216,18 +218,21 @@ async def test_mail_topic_is_current_private_and_original_is_not_a_model_excerpt
 
 @pytest.mark.parametrize("incomplete", [None, {"meta": {"complete": True, "truncated": True}}])
 def test_original_requires_verified_complete_mail(incomplete):
-    text, push = a.mail_update("SHOW_ORIGINAL\nUnverified text", incomplete)
+    text, push = a.delivery("SHOW_ORIGINAL\nUnverified text", mail=True, original=incomplete)
     assert push and "Unverified text" not in text and "couldn’t verify" in text
 
 
-async def test_quiet_mail_note_appears_without_push(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mail", [True, False])
+async def test_quiet_note_appears_without_push(tmp_path, monkeypatch, mail):
     from unittest.mock import Mock
 
     db = enabled(tmp_path)
     item = message(1, "Schedule change")
-    item["kind"] = "mail"
-    item["meta"].update(provider="gmail", address="example@example.org", account="example")
+    if mail:
+        item["kind"] = "mail"
+        item["meta"].update(provider="gmail", address="example@example.org", account="example")
     db.put([item], live=True)
+    age(db)
     monkeypatch.setattr(tools, "fetch", lambda *a, **kw: item)
     monkeypatch.setattr(mailbox, "account", lambda *a: {})
     monkeypatch.setattr(

@@ -1,1 +1,1 @@
-Correct the arguments or stop. Do not repeat failed searches. Recheck current state before retrying a write.
+Check what succeeded before retrying a write. Correct an argument error only when the task remains possible and authorised. Never repeat an unchanged failed call. Apply the base stop rule to a missing requirement or restriction.

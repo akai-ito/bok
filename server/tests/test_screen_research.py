@@ -89,12 +89,17 @@ async def test_both_paths_and_saved_backfill(tmp_path, monkeypatch, module, data
             }
             return
         assert "Private reason" not in payload
+        yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
+        if "public_topic" in json.loads(payload):
+            yield {"type": "delta", "text": json.dumps({"research": c})}
+            return
         public = json.loads(payload)
-        assert ("same programme selections" in opts["instructions"]) == (
+        assert ("supplied programme picks" in opts["instructions"]) == (
             "programmeToRecheck" in public
         )
-        assert ("Refresh the exact original film" in opts["instructions"]) == ("format" in public)
-        yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
+        assert ("Preserve the scope of the original film" in opts["instructions"]) == (
+            "format" in public
+        )
         yield {"type": "delta", "text": json.dumps({c: data})}
 
     fake_model(runner)

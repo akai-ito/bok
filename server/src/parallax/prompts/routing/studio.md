@@ -1,1 +1,1 @@
-Simple rewriting, formatting, extraction or summarization entirely from supplied text
+A self-contained transformation of the supplied material that can be completed without research, personal records or external action.

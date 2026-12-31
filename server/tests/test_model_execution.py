@@ -95,7 +95,9 @@ async def test_deadline_closes_provider_without_retry(monkeypatch):
 
 
 @pytest.mark.parametrize("choice", ["codex", "studio"])
-async def test_auto_stream_limits_phone_research_instructions_to_codex(monkeypatch, choice):
+async def test_auto_stream_uses_shared_instructions_with_provider_search_setting(
+    monkeypatch, choice
+):
     async def route(query, recent, *, timeout_seconds):
         return choice, 1
 
@@ -104,7 +106,7 @@ async def test_auto_stream_limits_phone_research_instructions_to_codex(monkeypat
         assert options["search"] == (choice == "codex")
         assert model == (studio.LOCAL if choice == "studio" else "example")
         assert options["effort"] == ("off" if choice == "studio" else None)
-        assert options["instructions"] == ("Phone.\n\nResearch." if choice == "codex" else "Phone.")
+        assert options["instructions"] == "Conversation."
         yield {"type": "usage", "input": 10}
         yield {"type": "delta", "text": "Result"}
 
@@ -116,8 +118,7 @@ async def test_auto_stream_limits_phone_research_instructions_to_codex(monkeypat
         input="Question",
         model=models.Model(provider=models.Provider.AUTO, name="example"),
         web_search=True,
-        instructions="Phone.",
-        web_instructions=" Research.",
+        instructions="Conversation.",
     )
     assert [event["type"] async for event in stream] == ["tool", "tool", "delta"]
 

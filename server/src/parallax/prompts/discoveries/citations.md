@@ -1,4 +1,1 @@
-Check the following optional public citations for this subject. Use web open on the
-literal URLs, together. Return ONLY a JSON array of the exact HTTPS URLs you opened
-and confirmed cover the listed subjects. Exclude failures and wrong works. Do not
-generate a new article or introduce new URLs.
+Check only the supplied optional citations. Open the literal URLs and verify that each page supports the listed subject or claim. Return a JSON array of confirmed input URLs, exactly as supplied. Omit failures and mismatches. Return [] when none qualify. Never add URLs or draft an article.

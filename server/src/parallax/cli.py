@@ -30,7 +30,18 @@ def _home() -> Path:
 
 
 PromptExample = Literal[
-    "quote", "another", "studio-quote", "title", "chat", "book", "mail", "voice"
+    "quote",
+    "another",
+    "studio-quote",
+    "title",
+    "chat",
+    "temporary",
+    "draft",
+    "book",
+    "mail",
+    "messages",
+    "history",
+    "voice",
 ]
 
 

@@ -5,6 +5,7 @@ from datetime import date
 from parallax.prompts import (
     ASSISTANT,
     BACKGROUND,
+    QUOTE,
     RESEARCH,
     TASK,
     VOICE,
@@ -14,17 +15,16 @@ from parallax.prompts import (
     discoveries,
     render,
     sections,
+    voice,
 )
 from parallax.prompts.quotes import ReadingContext, daily_quote
 
 
 def _account(*, review: bool = False) -> str:
     return render(
-        "shared/account.md.j2",
+        "shared/session.md.j2",
         local_time="2026-05-04T09:00+00:00",
         timezone="UTC",
-        background=review,
-        draft=False,
         full=review,
     )
 
@@ -57,37 +57,68 @@ def preview(example: str) -> str:
                 questions=[],
             ),
             another=another,
-            avoid=[{"text": "A tide pool keeps a little sky.", "author": "A. Reed"}]
+            avoid=[
+                {
+                    "day": "2026-05-04",
+                    "text": "A tide pool keeps a little sky.",
+                    "author": "A. Reed",
+                    "source": "Journal",
+                }
+            ]
             if another
             else [],
             web_search=search,
             max_words=MAX_WORDS,
             author_window=AUTHOR_WINDOW,
         )
-        return _codex(TASK, prompt)
+        return _codex(QUOTE, prompt)
     if example == "title":
         return _codex(TASK, chat.title(question="What about Sunday?", answer="Pottery at noon."))
-    if example == "chat":
+    if example in ("chat", "temporary", "draft"):
+        from parallax import jsx
+
+        connected = example != "temporary"
+        draft = example == "draft"
+        payload = {
+            "request": "Which ceramics workshops are open on Sunday?",
+            "prior": [],
+            "sources": [],
+        }
+        if connected:
+            payload["owner_profile"] = "Call me Sam."
+        if draft:
+            payload.update(request="Confirm Sunday.", sources=[{"body": "Does Sunday work?"}])
         prompt = chat.conversation(
-            payload={
-                "owner_profile": "Call me Sam.",
-                "request": "Which ceramics workshops are open on Sunday?",
-                "prior": [],
-                "sources": [],
-            },
-            components=None,
-            draft=False,
+            payload=payload,
+            components=None if draft else jsx.COMPONENTS,
+            connected=connected,
+            draft=draft,
             photo_links={},
         )
-        return _codex(ASSISTANT, prompt, render("chat/web.md"), _account())
-    if example == "mail":
+        return _codex(TASK if draft else ASSISTANT, prompt, _account() if connected else "")
+    if example in ("mail", "messages"):
+        mail = example == "mail"
         prompt = background.review(
-            mail=True,
-            owner_preferences={"mail": "Keep receipts."},
-            exchange={"subject": "Workshop confirmation", "body": "Sunday at noon."},
+            mail=mail,
+            owner_preferences={"mail": "Keep receipts."} if mail else {},
+            exchange={
+                "new": [{"title": "Workshop", "body": "Sunday at noon."}],
+                "earlier": [],
+                "timezone": "UTC",
+                **({"mailbox_changes_enabled": True} if mail else {}),
+            },
             blocked_actions=None,
         )
         return _codex(BACKGROUND, prompt, _account(review=True))
+    if example == "history":
+        return _codex(
+            BACKGROUND,
+            background.learning(
+                provider="Telegram",
+                previous_reference="",
+                history=[["2026-05-02", "Workshop", "me", "Is there a Sunday session?"]],
+            ),
+        )
     if example == "book":
         return _codex(RESEARCH, discoveries.book("The Glass Orchard", "2025 illustrated edition"))
     if example == "voice":
@@ -95,10 +126,9 @@ def preview(example: str) -> str:
             "Codex · baseInstructions",
             VOICE,
             "Codex · developerInstructions",
-            render("shared/requirements.md"),
-            render("voice/interactive.md"),
+            voice.tools(connected=True, interactive=True),
             _account(),
             "Realtime · initial developer message",
-            render("voice/start.md.j2", shell=False, interactive=True, has_view=False),
+            voice.conversation(shell=False, interactive=True, has_view=False),
         )
     raise ValueError("Unknown prompt example")

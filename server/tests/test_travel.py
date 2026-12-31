@@ -91,8 +91,11 @@ async def test_automatic_requested_and_backfill_keep_choices(tmp_path, monkeypat
                 ),
             }
             return
-        assert "Private reason" not in payload and "destination" in opts["instructions"]
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
+        if "public_topic" in json.loads(payload):
+            yield {"type": "delta", "text": json.dumps({"research": "travel"})}
+            return
+        assert "Private reason" not in payload and "destination" in opts["instructions"]
         yield {"type": "delta", "text": json.dumps({"travel": DATA})}
 
     fake_model(runner)

@@ -42,3 +42,25 @@ async def test_reference_and_history_remain_data_when_learning(tmp_path, monkeyp
         and message not in instructions
     )
     assert page.read_text() == reference
+
+
+async def test_blocked_history_is_reported_without_learning_it(tmp_path, monkeypatch, fake_model):
+    db = Store(tmp_path)
+    cfg = setup.DEFAULTS | {"complete": True, "history": "all"}
+    save_settings(tmp_path, cfg)
+    row = sources.record("Telegram", 1, 1, datetime.now(UTC), "Chat", "A note", True)
+    db.put([row], insert_only=True)
+    monkeypatch.setattr(learning, "available", lambda *args: {"Telegram"})
+
+    async def model(mode, query, data, **options):
+        yield {"type": "delta", "text": "BLOCKED\nPlease supply the missing document."}
+
+    fake_model(model)
+    assert await learning.study(tmp_path, db, "Telegram", cfg)
+    assert not (tmp_path / "memory/patterns/Telegram.md").exists()
+    with db.db() as conn:
+        assert not conn.execute("SELECT * FROM learned").fetchall()
+    update = db.chats.history(db.chats.recent(1)[0]["id"])[0]["answer"]
+    assert "Please supply the missing document." in update
+    assert "BLOCKED" not in update
+    assert any(s["status"] == "Needs input" for s in db.statuses())

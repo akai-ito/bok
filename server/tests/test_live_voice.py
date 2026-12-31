@@ -38,7 +38,7 @@ def voice(tmp_path, monkeypatch, request):
             assert params["config"]["web_search"] == "live"
             assert params["ephemeral"] and params["baseInstructions"] == VOICE
             instructions = params["developerInstructions"]
-            assert render("shared/requirements.md") in instructions
+            assert (VOICE + instructions).count(render("shared/requirements.md")) == 1
             expected = {tool["name"] for tool in actor.catalog()}
             if interactive:
                 expected.update({"read_answer", "show_answer"})
@@ -119,7 +119,7 @@ def test_live_session(voice):
     assert developer["role"] == "developer"
     assert "French lesson" not in developer["text"]
     assert "show_answer" not in developer["text"]
-    assert "can run Bash" in developer["text"]
+    assert "Server shell access is on" in developer["text"]
     assert render("shared/requirements.md") in developer["text"]
     assert start["params"]["initialItems"][1:] == [
         {"role": "user", "text": "French lesson"},

@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from parallax import models
 from parallax.models import Model, ModelError, Provider, Task, preferences, routing, studio
 from parallax.models.codex import citations
-from parallax.prompts import ASSISTANT, TASK, render
+from parallax.prompts import ASSISTANT, TASK
 from parallax.prompts import chat as prompts
 
 from . import agent, canvas, jsx, mail_routes, monitoring, personal, setup, uploads
@@ -183,7 +183,6 @@ class Turn:
     payload: dict
     selected: Model
     options: preferences.Effective
-    text_only: bool
     native: bool
 
     @property
@@ -219,19 +218,19 @@ class Turn:
         files = self.payload.get("uploads", [])
         prompt = prompts.conversation(
             payload=self.payload,
+            connected=self.assistant is not None,
             draft=bool(chat.draft_for),
             components=jsx.COMPONENTS if self.native else None,
-            photo_links={} if self.text_only else uploads.photo_links(files, previous),
+            photo_links={} if chat.draft_for else uploads.photo_links(files, previous),
         )
         stream = models.stream(
             task=Task.DRAFT if chat.draft_for else Task.CHAT,
             model=self.selected,
             input=prompt.input,
             instructions=prompt.instructions,
-            base_instructions=ASSISTANT,
+            base_instructions=TASK if chat.draft_for else ASSISTANT,
             query=chat.question,
             web_search=self.options.web_search,
-            web_instructions="" if chat.draft_for else render("chat/web.md"),
             tools=actor,
             recent=routing.recent_context(previous) if not chat.draft_for else [],
             steering=None if chat.draft_for else steering,
@@ -381,8 +380,12 @@ class Answer:
 
     def complete(self, turn, steering):
         answer = "".join(self.chunks)
-        if turn.chat.draft_for and (not answer.strip() or canvas.OPEN.search(answer)):
-            raise ModelError("No draft text received. Nothing was saved.")
+        if turn.chat.draft_for:
+            first, _, explanation = answer.strip().partition("\n")
+            if first.strip() == "BLOCKED":
+                raise ModelError(explanation.strip() or "Draft blocked. Nothing was saved.")
+            if not answer.strip() or canvas.OPEN.search(answer):
+                raise ModelError("No draft text received. Nothing was saved.")
         if not answer.strip() and not self.result.get("canvas"):
             raise ModelError("Empty response.")
         if turn.assistant and turn.assistant.files:
@@ -488,8 +491,7 @@ class ChatService:
             else None
         )
         docs, origin = await documents(chat, db, self.source_item, assistant)
-        text_only = bool(chat.draft_for) or canvas.text_request(chat.question)
-        native = chat.native_answers and not text_only
+        native = chat.native_answers and not chat.draft_for
         prior_view = None
         if chat.temporary and chat.temporary_view and native:
             item_view = chat.temporary_view
@@ -498,7 +500,7 @@ class ChatService:
                 "source": item_view.source,
                 "values": json.loads(item_view.values),
             }
-        if chat.native_answers and not chat.temporary and not chat.draft_for:
+        if native and not chat.temporary:
             prior_view = canvas.context(db, thread, chat.edits)
         payload = {"prior": previous, "sources": docs}
         if not chat.temporary:
@@ -525,7 +527,6 @@ class ChatService:
             payload=payload,
             selected=selected,
             options=options,
-            text_only=text_only,
             native=native,
         )
 
