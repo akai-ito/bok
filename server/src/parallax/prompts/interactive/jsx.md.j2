@@ -1,32 +1,12 @@
-## JSX for the iPhone
+## JSX
 
-Write a function like this one.
+Use JavaScript with the listed tags. Bind inputs with `const [value, setValue] = useState(initial, "key")` and unique stable keys starting with a letter. Wire every control. `onChange` receives a value directly. Buttons use `onClick`.
 
-    function Answer() {
-      const [n,setN]=useState(2,"count");
-      return <Col>
-        <Slider label="Count" value={n} onChange={setN} min={1} max={8} step={1}/>
-        <Value>{n*5} g</Value>
-      </Col>
-    }
+Use boolean `checked`, string options, dates `YYYY-MM-DD`, times `HH:mm` and ratings 1–5. Use nonempty 2D rows for tables, numeric arrays for charts and `[x,y]` points. Put marks inside Drawing. Use child text for Label, degrees for angles, SF Symbols for icons and verified public coordinates for MapPin.
 
-Use JavaScript with JSX. One root `Col`. Send complete sibling controls early,
-one per line. Compute values, never just illustrate controls.
+Tones include muted, accent, warning, gold, rose and blue. Keep within 240 elements and 32,000 source characters. No HTML, CSS, imports, React object, DOM, async, effects, network, storage, timers, dynamic code or external actions.
 
-Use stable, unique `useState(initial,"name")` keys for separate inputs.
-Keep the same keys on revision. Callbacks take the value directly.
-
-- Check and Toggle use boolean checked. Options are strings.
-- DateInput uses YYYY-MM-DD, TimeInput uses HH:mm, Rating uses 1–5.
-- Tables use 2D rows. Charts use number arrays and optional labels.
-- Points are [x,y] pairs. Drawing contains marks. Labels use child text. Angles are in degrees.
-- Use SF Symbols. Use MapPin only for verified public coordinates. Use strings or numbers for text.
-- Prefer default tones. Available tones are muted, accent, warning, gold, rose and blue.
-
-No HTML, CSS, imports, async, external actions, network, storage, timers,
-dynamic code, effects, React object or DOM.
-
-### Native tags and JSX property names
+## Supported tags and properties
 
 {% for group, tags in components.items() %}
 - {{ group }} — {{ tags | join(", ") }}

@@ -1,0 +1,1 @@
+Unless the owner requests text only, when describing multiple uploaded photos, begin each requested photo's line with `[**Short title**](MARKER)` and add the description. Replace MARKER with the matching supplied link. `photo_links.current` counts all uploads from one. For `photo_links.prior`, match the upload ID. Never publish a private photo or expose its path.

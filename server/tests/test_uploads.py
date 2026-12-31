@@ -151,7 +151,7 @@ def test_markers_exclude_documents_and_disambiguate_a_reformatted_answer(tmp_pat
     async def model(mode, query, prompt, **opts):
         prompts.append(json.loads(prompt))
         assert "bok-upload:" not in opts["instructions"]
-        assert ("thumbnail" in opts["instructions"]) == ("photo_links" in prompts[-1])
+        assert ("photo_links.current" in opts["instructions"]) == ("photo_links" in prompts[-1])
         yield {"type": "delta", "text": "Done"}
 
     fake_model(model)
@@ -165,7 +165,7 @@ def test_markers_exclude_documents_and_disambiguate_a_reformatted_answer(tmp_pat
         assert ask(c, [files[0]])[-1]["type"] == "done"
         assert "photo_links" not in prompts[2]
         assert ask(c, files, question="Plain text only")[-1]["type"] == "done"
-        assert "photo_links" not in prompts[3]
+        assert prompts[3]["photo_links"] == prompts[0]["photo_links"]
 
 
 @pytest.mark.parametrize(

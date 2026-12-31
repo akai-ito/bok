@@ -15,17 +15,16 @@ from parallax.prompts import (
     discoveries,
     render,
     sections,
+    voice,
 )
 from parallax.prompts.quotes import ReadingContext, daily_quote
 
 
 def _account(*, review: bool = False) -> str:
     return render(
-        "shared/account.md.j2",
+        "shared/session.md.j2",
         local_time="2026-05-04T09:00+00:00",
         timezone="UTC",
-        background=review,
-        draft=False,
         full=review,
     )
 
@@ -76,6 +75,8 @@ def preview(example: str) -> str:
     if example == "title":
         return _codex(TASK, chat.title(question="What about Sunday?", answer="Pottery at noon."))
     if example == "chat":
+        from parallax import jsx
+
         prompt = chat.conversation(
             payload={
                 "owner_profile": "Call me Sam.",
@@ -83,11 +84,12 @@ def preview(example: str) -> str:
                 "prior": [],
                 "sources": [],
             },
-            components=None,
+            components=jsx.COMPONENTS,
+            connected=True,
             draft=False,
             photo_links={},
         )
-        return _codex(ASSISTANT, prompt, render("chat/web.md"), _account())
+        return _codex(ASSISTANT, prompt, _account())
     if example == "mail":
         prompt = background.review(
             mail=True,
@@ -103,9 +105,9 @@ def preview(example: str) -> str:
             "Codex · baseInstructions",
             VOICE,
             "Codex · developerInstructions",
-            render("voice/interactive.md"),
+            voice.tools(connected=True, interactive=True),
             _account(),
             "Realtime · initial developer message",
-            render("voice/start.md.j2", shell=False, interactive=True, has_view=False),
+            voice.conversation(shell=False, interactive=True, has_view=False),
         )
     raise ValueError("Unknown prompt example")

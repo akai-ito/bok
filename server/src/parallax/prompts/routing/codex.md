@@ -1,1 +1,1 @@
-Conversation, reasoning, charts, advice, analysis, internet searches or current facts
+The request needs judgement, conversation, investigation, current facts, personal context, interactive views or action.

@@ -119,7 +119,7 @@ def test_live_session(voice):
     assert developer["role"] == "developer"
     assert "French lesson" not in developer["text"]
     assert "show_answer" not in developer["text"]
-    assert "can run Bash" in developer["text"]
+    assert "Server shell access is on" in developer["text"]
     assert render("shared/requirements.md") in developer["text"]
     assert start["params"]["initialItems"][1:] == [
         {"role": "user", "text": "French lesson"},

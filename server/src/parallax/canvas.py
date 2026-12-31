@@ -11,21 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from parallax import models
 from parallax.models import ModelError, Task, preferences
-from parallax.prompts import TASK, json_input, render
+from parallax.prompts import TASK, json_input, voice
 
 from . import jsx
-
-
-def text_request(question):
-    return bool(
-        re.search(
-            r"\bno (?:widgets?|interactive (?:views?|controls?))\b|"
-            r"(?:^|(?:\bin|\bas|\bonly|\buse|\bjust|\bgive me|\bwrite a|\bmake a|\bformat as|\bprefer|\bplease|\bwith)\s+)"
-            r"(?:plain text|markdown)\b|\b(?:plain text|markdown) (?:only|please)\b",
-            question,
-            re.IGNORECASE,
-        )
-    )
 
 
 class Edits(BaseModel):
@@ -271,7 +259,7 @@ async def voice_program(options: preferences.Effective, request, owner, prior, u
             model=options.selected(),
             timeout_seconds=options.timeout_seconds,
             input=json_input(query),
-            instructions=render("interactive/voice.md.j2", components=jsx.COMPONENTS),
+            instructions=voice.view(jsx.COMPONENTS),
             base_instructions=TASK,
         )
     ) as source:

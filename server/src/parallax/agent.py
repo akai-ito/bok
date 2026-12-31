@@ -148,11 +148,9 @@ class Assistant:
         zone = self.settings["timezone"]
         date = datetime.now(ZoneInfo(zone)).isoformat(timespec="minutes")
         return render(
-            "shared/account.md.j2",
+            "shared/session.md.j2",
             local_time=date,
             timezone=zone,
-            background=self.background,
-            draft=self.draft,
             full=self.full,
         )
 

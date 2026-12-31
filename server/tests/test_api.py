@@ -19,10 +19,10 @@ async def response(mode, query, data, **options):
     if not options.get("search"):
         assert json.loads(data)["request"] == query
         assert "requested draft reply" not in query
-        assert "requested draft reply" in options["instructions"]
-        assert "Never send it" in options["instructions"]
+        assert "Draft a reply" in options["instructions"]
+        assert "Never send or save" in options["instructions"]
         assert "bok-update" not in options["instructions"]
-        assert not options["web_instructions"]
+        assert "write_page" not in options["instructions"]
         yield {"type": "delta", "text": "Friday works."}
         return
     yield {"type": "tool", "label": "Search", "state": "started", "ref": "example"}
@@ -469,6 +469,7 @@ def test_restore_fictional_library_while_database_is_open(client, tmp_path):
 @pytest.mark.parametrize(
     "payload",
     [
+        "BLOCKED\nWhich date should I confirm? Nothing was saved.",
         "Context\n```bok\nfunction Answer(){}\n```",
         "```jsx\nfunction Answer(){}\n```",
     ],
@@ -649,7 +650,7 @@ def test_web_search_does_not_change_provider_or_leak_usage(
     async def runner(mode, question, prompt, **options):
         assert mode == "codex" and options["search"]
         assert options["base_instructions"] == ASSISTANT
-        assert "maps.apple.com" in options["web_instructions"]
+        assert "maps.apple.com" in options["instructions"]
         assert json.loads(prompt) == {"request": question, "sources": [], "prior": []}
         yield {"type": "model", "label": "search-check"}
         if question.endswith("search"):

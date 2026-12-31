@@ -10,7 +10,7 @@ from parallax import prompts
 
 def test_missing_setting_or_unknown_template_fails_closed():
     with pytest.raises(UndefinedError):
-        prompts.render("shared/account.md.j2", background=False, draft=False)
+        prompts.render("shared/session.md.j2", full=False)
     with pytest.raises(TemplateNotFound):
         prompts.render("../outside.md")
     with pytest.raises(TemplateNotFound):
@@ -41,3 +41,29 @@ def test_json_values_remain_data_and_are_not_logged_by_repr():
     assert json.loads(prompt.input) == data
     assert "L’été" in prompt.input
     assert prompt.input not in repr(prompt)
+
+
+@pytest.mark.parametrize("connected", [True, False])
+@pytest.mark.parametrize("native", [True, False])
+def test_chat_matches_available_tools_without_using_the_question_as_a_switch(connected, native):
+    from parallax.prompts import chat
+
+    def ask(question):
+        return chat.conversation(
+            payload={"request": question},
+            draft=False,
+            connected=connected,
+            components={"Layout": ["Col"]} if native else None,
+            photo_links={},
+        )
+
+    result = ask("Is this in Markdown?")
+    text = result.instructions
+    assert text == ask("Show the costs.").instructions
+    assert json.loads(result.input)["request"] == "Is this in Markdown?"
+    assert ("write_page" in text) == connected
+    assert ("search_sources" in text) == connected
+    assert ("bok-update" in text) == native
+    assert ("Layout — Col" in text) == native
+    assert "inspect_file" not in text
+    assert "maps.apple.com" in text

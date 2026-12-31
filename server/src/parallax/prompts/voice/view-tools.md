@@ -1,0 +1,1 @@
+Use `read_answer` for a fresh snapshot before discussing or revising a view. Read the latest selections, including false and zero. Verify the referenced view exists. Use `show_answer` with the task and checked facts in words. Supply `update=true` for a continuation and false for a new view. Report the confirmed result, including any failure.
