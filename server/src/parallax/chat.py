@@ -15,7 +15,8 @@ from pydantic import BaseModel, Field
 from parallax import models
 from parallax.models import Model, ModelError, Task, routing, studio
 from parallax.models.codex import citations
-from parallax.prompts import ASSISTANT, TASK, Prompt, json_input, render, sections
+from parallax.prompts import ASSISTANT, TASK, render
+from parallax.prompts import chat as prompts
 
 from . import agent, canvas, jsx, mail_routes, monitoring, personal, setup, uploads
 from .steering import Inactive, Steering
@@ -211,30 +212,16 @@ class Turn:
         decoded.clear()
         return actor
 
-    def prompt(self) -> Prompt:
-        instructions = (
-            render("interactive/chat.md.j2", components=jsx.COMPONENTS)
-            if self.native
-            else render("chat/plain.md.j2", draft=bool(self.chat.draft_for))
-        )
-        files = self.payload.get("uploads", [])
-        links = {} if self.text_only else uploads.photo_links(files, self.payload["prior"])
-        if files or links:
-            instructions = sections(
-                instructions,
-                render(
-                    "chat/uploads.md.j2",
-                    inspect=bool(files),
-                    current_photos="current" in links,
-                    prior_photos="prior" in links,
-                ),
-            )
-        data = self.payload | {"photo_links": links} if links else self.payload
-        return Prompt(instructions=instructions, input=json_input(data))
-
     def run(self, actor, steering):
         chat = self.chat
-        prompt = self.prompt()
+        previous = self.payload["prior"]
+        files = self.payload.get("uploads", [])
+        prompt = prompts.conversation(
+            payload=self.payload,
+            draft=bool(chat.draft_for),
+            components=jsx.COMPONENTS if self.native else None,
+            photo_links={} if self.text_only else uploads.photo_links(files, previous),
+        )
         stream = models.stream(
             task=Task.DRAFT if chat.draft_for else Task.CHAT,
             model=routing.selected(chat.mode, self.selected, effort=chat.effort),
@@ -245,7 +232,7 @@ class Turn:
             web_search=not chat.draft_for,
             codex_web_instructions="" if chat.draft_for else render("chat/web.md"),
             tools=actor,
-            recent=routing.recent_context(self.payload["prior"]) if not chat.draft_for else [],
+            recent=routing.recent_context(previous) if not chat.draft_for else [],
             structured=self.native,
             steering=None if chat.draft_for else steering,
             timeout_seconds=1200,
@@ -310,12 +297,13 @@ class LiveReply:
 
 async def name_chat(db, thread, provisional, question, answer):
     try:
+        prompt = prompts.title(question=question, answer=answer)
         text = await models.generate(
             task=Task.CHAT_TITLE,
             model=Model.studio(reasoning="off"),
-            instructions=render("chat/title.md"),
+            instructions=prompt.instructions,
             base_instructions=TASK,
-            input=json_input({"question": question[:800], "answer": answer[:1600]}),
+            input=prompt.input,
             timeout_seconds=25,
         )
         title = text.strip(' \t\n"“”.')

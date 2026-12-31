@@ -29,6 +29,23 @@ def _home() -> Path:
     return home
 
 
+PromptExample = Literal[
+    "quote", "another", "studio-quote", "title", "chat", "book", "mail", "voice"
+]
+
+
+@app.command()
+def prompt(
+    example: Annotated[
+        PromptExample, typer.Argument(show_choices=False, help=", ".join(get_args(PromptExample)))
+    ],
+) -> None:
+    """Preview Bok's instructions and fictional input offline. No model or account is used."""
+    from parallax.prompts.preview import preview
+
+    print(preview(example))
+
+
 @app.command()
 def init() -> None:
     """Create a private access key once in the Bok data directory."""
