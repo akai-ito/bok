@@ -159,7 +159,8 @@ struct RestaurantReading: View {
       }
       Text(verbatim: branch.address).font(TypeStyle.body).textSelection(.enabled)
         .accessibilityIdentifier("Branch address")
-      PlaceMap(name: item.title, address: branch.address, area: branch.area).id(branch.id)
+      PlaceMap(name: item.title, address: branch.address, area: branch.area,
+        aliases: place.aliases?.map(\.name) ?? []).id(branch.id)
     }
   }
 
@@ -259,9 +260,11 @@ struct RestaurantReading: View {
 }
 
 struct PlaceMap: View {
+  @Environment(Session.self) private var session
   let name: String
   let address: String
   var area = ""
+  var aliases: [String] = []
   @State private var point: CLLocationCoordinate2D?
   @State private var searching = true
   @State private var attempt = 0
@@ -287,31 +290,41 @@ struct PlaceMap: View {
         }.accessibilityHint(address).accessibilityIdentifier("Google Maps")
       }
     }
-    .task(id: attempt) {
+    .task(id: [name, address, area, String(attempt)] + aliases) {
+      let key = [name, address, area] + aliases
+      point = session.placePoints[key]
+      guard point == nil else { return }
       searching = true
-      defer { searching = false }
+      let owner = session.account
+      defer { if !Task.isCancelled { searching = false } }
       let location = RestaurantAddress(address)
-      let search = MKLocalSearch.Request()
-      search.naturalLanguageQuery = name + ", " + address
-      search.resultTypes = .pointOfInterest
-      let results = try? await MKLocalSearch(request: search).start().mapItems
-      guard !Task.isCancelled else { return }
-      let matching = (results ?? []).filter {
-        guard let title = $0.name, let address = $0.address?.fullAddress,
-          location.matches(address) else { return false }
-        return AnswerVenue.sameName(title, name) || AnswerVenue.sameName(title, name + " " + area)
-      }
-      if let match = matching.first, matching.count == 1 {
-        point = match.location.coordinate
-        return
+      for query in location.searches(name: name, aliases: aliases) {
+        let search = MKLocalSearch.Request()
+        search.naturalLanguageQuery = query
+        search.resultTypes = .pointOfInterest
+        let results = try? await MKLocalSearch(request: search).start().mapItems
+        guard !Task.isCancelled, session.account == owner else { return }
+        let matching = (results ?? []).filter { item in
+          guard let title = item.name, let address = item.address?.fullAddress,
+            location.matches(address, named: true) else { return false }
+          return ([name] + aliases).contains {
+            AnswerVenue.sameName(title, $0) || AnswerVenue.sameName(title, $0 + " " + area)
+          }
+        }
+        if let match = matching.first, matching.count == 1 {
+          point = match.location.coordinate
+          session.placePoints[key] = point
+          return
+        }
       }
       // Some kitchens are registered at an address without a named public POI.
       // Only place an address pin when the actual street and locality agree.
       if let request = MKGeocodingRequest(addressString: location.building),
-        let results = try? await request.mapItems, !Task.isCancelled,
+        let results = try? await request.mapItems, !Task.isCancelled, session.account == owner,
         results.count == 1, let match = results.first,
         let address = match.address?.fullAddress, location.matches(address) {
         point = match.location.coordinate
+        session.placePoints[key] = point
       }
     }
   }

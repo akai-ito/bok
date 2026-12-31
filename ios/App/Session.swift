@@ -1,3 +1,4 @@
+import CoreLocation
 import CryptoKit
 import ParallaxLogic
 import SwiftUI
@@ -306,6 +307,7 @@ struct Exchange: CallTurn {
   var openFailure: String?
   private var openingItem: Item?
   var findings: [Item] = []
+  @ObservationIgnored var placePoints: [[String]: CLLocationCoordinate2D] = [:]
   var researching = false
   var researchNote = ""
   var lastRefresh = Date.distantPast
@@ -422,6 +424,7 @@ struct Exchange: CallTurn {
     choices.clear()
     editor = DraftBook()
     findings = []
+    placePoints.removeAll()
     researching = false
     researchNote = ""
     reading.removeAll()

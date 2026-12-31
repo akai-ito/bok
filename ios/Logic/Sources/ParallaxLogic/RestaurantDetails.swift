@@ -27,7 +27,11 @@ public struct RestaurantDetails: Decodable, Sendable {
     }
   }
 
+  public struct Alias: Decodable, Sendable {
+    public let name, url: String
+  }
   public let cuisine, checked: String
+  public let aliases: [Alias]?
   public let branches: [Branch]
   public let preferred: String?
 
@@ -66,9 +70,22 @@ public struct RestaurantAddress {
     locality = lines.dropFirst().joined(separator: " ")
   }
 
-  public func matches(_ result: String) -> Bool {
+  /// Search the public trading names in the same locality. A suite, arch
+  /// or mall in the full query can otherwise obscure the business entirely.
+  public func searches(name: String, aliases: [String]) -> [String] {
+    var queries = [name + ", " + building]
+    guard let area = building.split(separator: ",").last, !locality.isEmpty else { return queries }
+    for title in aliases.prefix(3) + [name] where !title.isEmpty {
+      let query = title + ", " + area.trimmingCharacters(in: .whitespaces)
+      if !queries.contains(query) { queries.append(query) }
+    }
+    return queries
+  }
+
+  public func matches(_ result: String, named: Bool = false) -> Bool {
     func words(_ text: String) -> [String] {
-      let aliases = ["street": "st", "place": "pl", "lane": "ln", "road": "rd", "avenue": "ave"]
+      let aliases = ["street": "st", "place": "pl", "lane": "ln", "road": "rd", "avenue": "ave",
+        "west": "w", "east": "e", "drive": "dr", "terrace": "ter", "boulevard": "blvd"]
       return text.lowercased().replacingOccurrences(of: "’", with: "").replacingOccurrences(of: "'", with: "")
         .split { !$0.isLetter && !$0.isNumber }.map { aliases[String($0)] ?? String($0) }
     }
@@ -78,13 +95,17 @@ public struct RestaurantAddress {
     let hasPostcode = postal.count == 2 && postal.allSatisfy { $0.contains(where: \.isNumber) }
     if hasPostcode {
       guard postal.allSatisfy(actual.contains) else { return false }
+    } else if let zip = area.last, zip.count == 5, zip.allSatisfy(\.isNumber) {
+      guard actual.contains(zip) else { return false }
     } else if !area.contains(where: actual.contains) { return false }
     var terms = words(street)
     if hasPostcode, street.starts(with: /^[0-9]+\s*[-–—]\s*[0-9]+\s+/) {
       terms.remove(at: 1)
     }
     guard terms.contains(where: { $0.contains(where: \.isLetter) }),
-      terms.contains(where: { $0.contains(where: \.isNumber) }) else { return false }
+      terms.contains(where: { $0.contains(where: \.isNumber) }) ||
+        (named && (hasPostcode || area.last?.count == 5 && area.last?.allSatisfy(\.isNumber) == true))
+    else { return false }
     return terms.allSatisfy(actual.contains)
   }
 }

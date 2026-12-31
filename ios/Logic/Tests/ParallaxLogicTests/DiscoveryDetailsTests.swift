@@ -120,6 +120,20 @@ import Testing
   #expect(!shop.matches("Birch Place, Port, Z8 1XX"))
 }
 
+@Test func mapQueriesUseTradingNamesWithoutLosingBranchChecks() {
+  let arch = RestaurantAddress("B5 Wharf Arches, River Terrace, Port Z5 2AB")
+  #expect(arch.searches(name: "Loaf", aliases: ["Loaf Bakery"])[1] == "Loaf Bakery, Port Z5 2AB")
+  #expect(arch.matches("B5 Wharf Arches, River Ter, Port, Z5 2AB", named: true))
+  #expect(!arch.matches("B6 Wharf Arches, Port Z5 2AB", named: true))
+  let park = RestaurantAddress("River Road, Port Z5 2AB")
+  #expect(park.matches("River Rd, Port Z5 2AB", named: true))
+  #expect(!park.matches("River Rd, Port Z5 2AB"))
+  #expect(!park.matches("River Rd, Port Z5 2AC", named: true))
+  let theatre = RestaurantAddress("11 West 23rd Street, Anywhere, NY 10011")
+  #expect(theatre.matches("11 W 23rd St, Anywhere, NY 10011"))
+  #expect(!theatre.matches("11 W 23rd St, Anywhere, NY 10012"))
+}
+
 @Test func travelMatchesPhotosByIdentityAcrossMissingStopsAndUnlocatedViews() throws {
   let raw = """
     {"origins":[],"images":[],"references":[],"followUps":[],
