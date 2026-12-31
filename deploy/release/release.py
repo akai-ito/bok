@@ -14,7 +14,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-REPO = "akai-ito/parallax"
+REPO = "akai-ito/bok"
 REMOTE = f"https://github.com/{REPO}.git"
 HOME = Path.home()
 ROOT = HOME / ".local/share/bok-releases"
