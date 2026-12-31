@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from parallax.models import ModelError, Provider, Task, codex, metrics, routing
+from parallax.prompts import VOICE, render, sections
 
 from . import agent, canvas, setup
 
@@ -189,7 +190,7 @@ class LiveInput:
         except (ModelError, TimeoutError, OSError):
             self.view = prior
             owner.canvas = before
-            return ("Drawing failed. Tell the user the view could not be completed.", None, False)
+            return ("Drawing failed.", None, False)
 
     async def merged(self, source):
         # A single consumer serializes transcript and visual snapshots. Emit
@@ -387,19 +388,22 @@ async def conversation(offer, home, db, call, finishing):
             "promax",
         ):
             raise ModelError("Sign in to Codex with ChatGPT Pro on the Bok server.")
+        interactive = offer.native_answers and assistant is not None
         options = codex.thread_options(
-            root, model, assistant, shell=shell, system_prompt=codex.INSTRUCTIONS
+            root,
+            model,
+            assistant,
+            shell=shell,
+            search=True,
+            instructions=sections(
+                render("shared/requirements.md"),
+                render("voice/interactive.md") if interactive else None,
+            ),
+            base_instructions=VOICE,
         )
-        options["developerInstructions"] += (
-            " If a requirement is missing or blocked, stop immediately. Explain what is"
-            " blocked, why, what changed and what is needed. Request the specific upload"
-            " if needed. Wait for resolution or explicit changes. Never substitute."
-        )
-        options["config"]["web_search"] = "live"
         options["modelProvider"] = "openai"
-        if offer.native_answers and assistant:
+        if interactive:
             options["dynamicTools"].extend(canvas.TOOLS)
-            options["developerInstructions"] += canvas.VOICE
         thread = await rpc(3, "thread/start", options)
         if thread["modelProvider"] != "openai" or thread["model"] != model:
             raise ModelError("The selected Codex model is unavailable.")
@@ -413,33 +417,16 @@ async def conversation(offer, home, db, call, finishing):
             "initialItems": [
                 {
                     "role": "developer",
-                    "text": (
-                        "This is one continuous chat. Treat spoken and typed input equally. "
-                        "Keep prior corrections, including requests you did not finish answering. "
-                        "Never repeat an action merely because an answer was interrupted. "
-                        "If the result is uncertain, verify it at the source before retrying. "
-                        "Let the user think aloud. When asked to wait, stay quiet until addressed. "
-                        "Yield to interruptions, pick up the correction, and skip filler and recaps. "
-                        "Delegate requests for tools and actions to Codex in this chat. "
-                        + (
-                            "Codex can run Bash commands on the Bok server. "
-                            if shell
-                            else "Server shell access is off. "
-                        )
-                        + "Report results only after Codex confirms them. If blocked, stop, "
-                        "explain why, what changed and what is needed, and wait. Request the "
-                        "specific upload if needed. Never substitute."
+                    "text": render(
+                        "voice/start.md.j2",
+                        shell=shell,
+                        interactive=interactive,
+                        has_view=bool(call.view),
                     ),
                 }
             ],
             "transport": {"type": "webrtc", "sdp": offer.sdp},
         }
-        if offer.native_answers and assistant:
-            params["initialItems"][0]["text"] += canvas.VOICE
-            if call.view:
-                params["initialItems"][0]["text"] += (
-                    " An interactive view is already on screen. Read it before discussing it."
-                )
         if offer.thread:
             params["initialItems"].extend(recent_items(db, log.thread))
         await send({"id": 4, "method": "thread/realtime/start", "params": params})

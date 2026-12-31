@@ -167,3 +167,26 @@ def test_audit_and_attend_have_independent_locks(home, monkeypatch):
     result = run("audit", "--days", "30")
     assert result.exit_code == 1 and review.await_args.args[2] == 30
     assert "RuntimeError" in result.output and "private detail" not in result.output
+
+
+def test_prompt_examples_are_offline_and_show_actual_roles(home):
+    from typing import get_args
+
+    for name in get_args(cli.PromptExample):
+        result = run("prompt", name)
+        assert result.exit_code == 0, result.exception
+        assert "Never send messages" in result.output
+        assert "{{" not in result.output and "{%" not in result.output
+    assert not home.exists()
+    first = run("prompt", "quote").output
+    assert "first pick of the day" in first and "another quote" not in first
+    instructions, data = first.split("Codex · turn input")
+    assert "Tide pools" in data and "Tide pools" not in instructions
+    assert "another quote" in run("prompt", "another").output
+    studio = run("prompt", "studio-quote").output
+    assert "Studio · user" in studio and "Live web search is unavailable" in studio
+    assert "first pick of the day" not in studio
+    chat = run("prompt", "chat").output
+    assert "Call me Sam." in chat.split("Codex · turn input")[1]
+    assert "phone screen" not in run("prompt", "book").output
+    assert run("prompt", "missing").exit_code == 2

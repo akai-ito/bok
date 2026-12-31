@@ -51,14 +51,15 @@ From `server/`, create a disposable store with
 
 ## Following a model call
 
-Start with [daily quotes](../server/src/parallax/quotes.py). The feature chooses the model,
-supplies instructions and context, and validates the result. Follow `models.generate` into
-[runner.py](../server/src/parallax/models/runner.py) to see the provider call and retry rule.
+From `server/`, run `uv run --frozen parallax prompt quote` to inspect a fictional example.
+Read the [prompt guide](../server/src/parallax/prompts/README.md), then follow
+[daily quotes](../server/src/parallax/quotes.py) into [the runner](../server/src/parallax/models/runner.py).
 
-- Use `await models.generate(task=Task.CHAT_TITLE, prompt=prompt)` for plain text.
+- A plain call can use `await models.generate(task=Task.CHAT_TITLE, input=text)`.
   The defaults are Codex (`PARALLAX_MODEL`), one attempt, a 120-second timeout,
-  no extra system prompt, no web search and no account tools. Pass `model=` explicitly
-  to follow a user's saved selection. The task labels telemetry only.
+  no Bok instruction override, no web search and no account tools. The real title
+  builder explicitly selects Studio. Pass the base, instructions and input separately.
+  The task labels telemetry only.
 - Pass a Pydantic class as `response_type` to send its schema and validate the answer.
   Raise `RejectedResponse` for a feature rule that makes an answer unusable. Only a
   rejection can trigger another attempt. Each attempt gets its own timeout. Never retry

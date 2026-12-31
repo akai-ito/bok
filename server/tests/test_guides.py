@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from parallax import discoveries, discovery_media, guides
 from parallax.api import make_app
+from parallax.prompts import render
 from parallax.store import Store
 
 PAGE = "https://paper.example.org/meeting"
@@ -21,7 +22,7 @@ def data(kind, title="Paper club"):
     }
 
 
-@pytest.mark.parametrize("kind", guides.GUIDES)
+@pytest.mark.parametrize("kind", guides.FORMATS)
 async def test_requested_guide_uses_its_own_prompt(tmp_path, monkeypatch, kind, fake_model):
     async def inspect(*args):
         return None
@@ -29,8 +30,10 @@ async def test_requested_guide_uses_its_own_prompt(tmp_path, monkeypatch, kind, 
     monkeypatch.setattr(discovery_media, "inspect", inspect)
     prompts = []
 
-    async def fake(mode, topic, prompt, **options):
-        prompts.append(prompt)
+    async def fake(mode, topic, payload, **options):
+        prompts.append(options["instructions"])
+        assert topic == "A paper club" and topic not in prompts[-1]
+        assert topic in payload
         assert mode == "codex" and options["search"]
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": OBSERVED}
         yield {
@@ -41,8 +44,9 @@ async def test_requested_guide_uses_its_own_prompt(tmp_path, monkeypatch, kind, 
     fake_model(fake)
     db = Store(tmp_path)
     row = await discoveries.research(db, "A paper club")
-    assert row["meta"]["category"] == kind and guides.GUIDES[kind] in prompts[1]
-    assert all(t not in prompts[1] for k, t in guides.GUIDES.items() if k != kind)
+    assert row["meta"]["category"] == kind
+    for category in guides.FORMATS:
+        assert (render(f"discoveries/guides/{category}.md") in prompts[1]) == (category == kind)
     assert row["meta"]["discovery"][kind]["sections"][guides.SECTIONS[kind][1]] == [POINT]
 
 
@@ -88,8 +92,8 @@ def test_research_focus_is_ephemeral(tmp_path, monkeypatch, fake_model):
 
     monkeypatch.setattr(discovery_media, "inspect", inspect)
 
-    async def fake(mode, topic, prompt, **options):
-        prompts.append(prompt)
+    async def fake(mode, topic, payload, **options):
+        prompts.append((options["instructions"], json.loads(payload)))
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": OBSERVED}
         raw = dict(data("activity"), place=dict(POINT, url=PAGE + "/unknown"))
         yield {"type": "delta", "text": json.dumps({"activity": raw} if len(prompts) == 1 else [])}
@@ -102,11 +106,14 @@ def test_research_focus_is_ephemeral(tmp_path, monkeypatch, fake_model):
     row["meta"].update(why="Private reason", topic="Private query", loved=True, reading="read")
     db.put([row])
     endpoint = "/v1/discoveries/" + row["id"] + "/research?scope=article"
-    focus = "Which materials are supplied?"
+    focus = "Which materials are supplied? {{ subject }} {% include 'unused.md' %}"
     with TestClient(app, headers={"Authorization": "Bearer " + token}) as client:
         assert client.post(endpoint, json={"focus": "x" * 401}).status_code == 422
         assert client.post(endpoint, json={"focus": focus}).json() == {"found": True}
-    assert len(prompts) == 2 and focus in prompts[0] and focus not in prompts[1]
+    (instructions, public), (verification, citations) = prompts
+    assert public["public_question"] == focus and focus not in instructions
+    assert "public_question" in instructions and "public_question" not in verification
+    assert focus not in str(citations) and focus not in verification
     assert "Private reason" not in str(prompts) and "Private query" not in str(prompts)
     updated = db.get(row["id"])
     assert (
@@ -124,8 +131,8 @@ async def test_editorial_art_is_labelled_and_only_from_observed_public_pages(
     row["meta"].update(why="Private reason", topic="Private query")
     visited = []
 
-    async def fake(mode, topic, prompt, **options):
-        assert "Private reason" not in prompt and "Private query" not in prompt
+    async def fake(mode, topic, payload, **options):
+        assert "Private reason" not in payload and "Private query" not in payload
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": OBSERVED}
         yield {
             "type": "delta",

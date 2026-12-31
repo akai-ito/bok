@@ -8,12 +8,14 @@ from fastapi.testclient import TestClient
 from parallax import agent
 from parallax.api import make_app
 from parallax.models import codex
+from parallax.prompts import VOICE, render
 
 OFFER = {"sdp": "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}
 
 
 @pytest.fixture
-def voice(tmp_path, monkeypatch):
+def voice(tmp_path, monkeypatch, request):
+    interactive = getattr(request, "param", False)
     key = "x" * 44
     app = make_app(tmp_path, key)
     setup = tmp_path / "setup.json"
@@ -35,9 +37,14 @@ def voice(tmp_path, monkeypatch):
             assert params["config"]["features.shell_tool"] == actor.full
             assert params["config"]["mcp_servers"] == {}
             assert params["config"]["web_search"] == "live"
-            assert {t["name"] for t in params["dynamicTools"]} == {
-                tool["name"] for tool in actor.catalog()
-            }
+            assert params["ephemeral"] and params["baseInstructions"] == VOICE
+            instructions = params["developerInstructions"]
+            assert render("shared/requirements.md") in instructions
+            expected = {tool["name"] for tool in actor.catalog()}
+            if interactive:
+                expected.update({"read_answer", "show_answer"})
+            assert {t["name"] for t in params["dynamicTools"]} == expected
+            assert ("show_answer" in instructions) == interactive
             return {"thread": {"id": "voice"}, "modelProvider": "openai", "model": params["model"]}
 
         async def send(event):
@@ -109,7 +116,12 @@ def test_live_session(voice):
     start, stop = sent
     assert start["params"]["transport"] == {"type": "webrtc", **OFFER}
     assert not start["params"]["includeStartupContext"]
-    assert start["params"]["initialItems"][0]["role"] == "developer"
+    developer = start["params"]["initialItems"][0]
+    assert developer["role"] == "developer"
+    assert "French lesson" not in developer["text"]
+    assert "show_answer" not in developer["text"]
+    assert "can run Bash" in developer["text"]
+    assert render("shared/requirements.md") in developer["text"]
     assert start["params"]["initialItems"][1:] == [
         {"role": "user", "text": "French lesson"},
         {"role": "assistant", "text": "Ready"},
@@ -120,6 +132,20 @@ def test_live_session(voice):
     latest = next(t for t in saved if t["id"] == transcript["turn"]["id"])
     assert latest["answer"] == "Bonjour"
     assert latest["result"] == transcript["turn"]["result"]
+
+
+@pytest.mark.parametrize("voice", [True], indirect=True)
+def test_live_interactive_tools_and_existing_view(voice):
+    client, _, sent, db = voice
+    thread = str(uuid4())
+    view = {"id": str(uuid4()), "source": "private view source"}
+    db.begin("done", thread, "Show me a list")
+    db.finish("done", "Ready", {"canvas": view})
+    client.post("/v1/voice/live", json={**OFFER, "thread": thread, "native_answers": True})
+    instructions = sent[0]["params"]["initialItems"][0]["text"]
+    assert "show_answer" in instructions and "read_answer" in instructions
+    assert "already on screen" in instructions
+    assert view["source"] not in instructions
 
 
 def test_rejects_overrides(voice):

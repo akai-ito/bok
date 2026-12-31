@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from parallax import canvas, live_voice
 from parallax.api import make_app
 from parallax.models import codex as provider
+from parallax.prompts import ASSISTANT, TASK
 
 HEADER = {"Authorization": "Bearer " + "k" * 44}
 START = 'function Answer() { const [camera,setCamera]=useState(false,"camera"); return (<Col>\n<Check label="Camera" checked={camera} onChange={setCamera}/>'
@@ -29,7 +30,12 @@ def test_messages(tmp_path, fake_model):
     prompts = []
 
     async def runner(mode, task, prompt, **kwargs):
-        prompts.append(prompt)
+        prompts.append(json.loads(prompt))
+        assert kwargs["base_instructions"] == ASSISTANT
+        assert "bok-update" in kwargs["instructions"]
+        assert "Check(label,checked,onChange)" in kwargs["instructions"]
+        assert "add one lens" not in kwargs["instructions"]
+        assert START not in kwargs["instructions"]
         yield {"type": "delta", "text": "Camera bag\n```bok-update\n" + START}
         yield {"type": "delta", "text": END + "\n```"}
 
@@ -48,9 +54,9 @@ def test_messages(tmp_path, fake_model):
         view = send()
         edits = {"id": view["id"], "values": '{"camera":true}'}
         assert send(edits=edits)["id"] == view["id"]
-        assert '"camera": true' in prompts[-1]
+        assert prompts[-1]["current_view"]["values"] == {"camera": True}
         assert send(thread=str(uuid4()), edits=edits)["id"] != view["id"]
-        assert '"camera": true' not in prompts[-1]
+        assert "current_view" not in prompts[-1]
         stored = client.get("/v1/threads/" + thread).json()
         assert stored[0]["result"]["canvas"] == view and "function" not in stored[0]["answer"]
         assert (
@@ -62,7 +68,15 @@ def test_messages(tmp_path, fake_model):
 
 
 async def test_call_edits(tmp_path, monkeypatch):
+    calls = []
+
     async def codex(prompt, model, **kwargs):
+        calls.append(json.loads(prompt))
+        assert kwargs["base_instructions"] == TASK
+        assert "raw function only" in kwargs["instructions"]
+        assert "Check(label,checked,onChange)" in kwargs["instructions"]
+        assert START not in kwargs["instructions"]
+        assert not kwargs["search"] and kwargs["assistant"] is None
         yield {"type": "delta", "text": START}
         yield {"type": "delta", "text": END}
 
@@ -88,6 +102,9 @@ async def test_call_edits(tmp_path, monkeypatch):
     assert call.view["values"] == {"camera": True}
     call.log.spoken("user", "include a lens")
     assert (await call.answer(call.log.current, {"request": "lens", "update": True}))[2]
+    assert calls[0] == {"request": "camera"}
+    assert calls[1]["request"] == "lens"
+    assert calls[1]["current_view"]["values"] == {"camera": True}
     assert call.view["id"] == owner.turn and call.view["values"] == {"camera": True}
     assert canvas.context(db, call.log.thread, edits)["values"] == {"camera": True}
 

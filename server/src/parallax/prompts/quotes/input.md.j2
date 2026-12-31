@@ -1,0 +1,27 @@
+# Reading for {{ today }}
+{% if reading_preferences %}
+
+## Reading preferences
+{{ reading_preferences | json_input }}
+{% else %}
+{% if profile %}
+
+## Profile
+{{ profile | json_input }}
+{% endif %}
+{% if questions %}
+
+## Recent opening questions
+{{ questions | json_input }}
+{% endif %}
+{% endif %}
+{% if saved %}
+
+## Recently saved titles
+{{ saved | json_input }}
+{% endif %}
+{% if avoid %}
+
+## Previous selections, newest first
+{{ avoid | json_input }}
+{% endif %}

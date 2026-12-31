@@ -9,14 +9,20 @@ from fastapi.testclient import TestClient
 from parallax.api import make_app
 from parallax.models import metrics, routing, studio
 from parallax.models.codex import public_event
+from parallax.prompts import ASSISTANT
 
 KEY = "x" * 44
 
 
-async def response(mode, q, p, **options):
+async def response(mode, query, data, **options):
     yield {"type": "model", "label": mode}
     if not options.get("search"):
-        assert "bok-update" not in p
+        assert json.loads(data)["request"] == query
+        assert "requested draft reply" not in query
+        assert "requested draft reply" in options["instructions"]
+        assert "Never send it" in options["instructions"]
+        assert "bok-update" not in options["instructions"]
+        assert not options["codex_web_instructions"]
         yield {"type": "delta", "text": "Friday works."}
         return
     yield {"type": "tool", "label": "Search", "state": "started", "ref": "example"}
@@ -624,7 +630,9 @@ def test_web_search_does_not_change_provider_or_leak_usage(tmp_path, fake_model,
 
     async def runner(mode, question, prompt, **options):
         assert mode == "codex" and options["search"]
-        assert options["codex_web_instructions"]
+        assert options["base_instructions"] == ASSISTANT
+        assert "maps.apple.com" in options["codex_web_instructions"]
+        assert json.loads(prompt) == {"request": question, "sources": [], "prior": []}
         yield {"type": "model", "label": "search-check"}
         if question.endswith("search"):
             yield {"type": "tool", "label": "Web search", "ref": "web", "state": "started"}

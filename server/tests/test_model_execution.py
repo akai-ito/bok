@@ -34,7 +34,7 @@ async def test_schema_rejection_retries_inside_one_request(monkeypatch):
     monkeypatch.setattr(metrics, "_models", set())
     result = await models.generate(
         task=Task.DAILY_QUOTE,
-        prompt="Choose",
+        input="Choose",
         response_type=Passage,
         max_attempts=2,
     )
@@ -42,7 +42,7 @@ async def test_schema_rejection_retries_inside_one_request(monkeypatch):
     assert len(calls) == 2
     for options in calls:
         assert options["schema"] == Passage.model_json_schema()
-        assert options["system_prompt"] is None
+        assert options["instructions"] is None
         assert not options["search"] and options["assistant"] is None
     assert total("requests_total", **labels, outcome="success") == 1
     assert total("attempts_total", **labels, outcome="rejected", reason="invalid_json") == 1
@@ -67,7 +67,7 @@ async def test_plain_text_revisions_and_validation_errors(monkeypatch):
         raise ValueError("programming error")
 
     monkeypatch.setattr(codex, "stream", respond)
-    args = {"task": Task.CHAT_TITLE, "prompt": "Title", "max_attempts": 2}
+    args = {"task": Task.CHAT_TITLE, "input": "Title", "max_attempts": 2}
     assert await models.generate(**args) == "Final version"
     with pytest.raises(ValueError, match="programming error"):
         await models.generate(**args, validate=buggy_validation)
@@ -89,7 +89,7 @@ async def test_deadline_closes_provider_without_retry(monkeypatch):
     monkeypatch.setattr(codex, "stream", respond)
     with pytest.raises(models.ModelTimeout):
         await models.generate(
-            task=Task.CHAT_TITLE, prompt="Title", timeout_seconds=0.02, max_attempts=2
+            task=Task.CHAT_TITLE, input="Title", timeout_seconds=0.02, max_attempts=2
         )
     assert closed == [True]
 
@@ -100,7 +100,7 @@ async def test_auto_stream_limits_phone_research_instructions_to_codex(monkeypat
         return choice, 1
 
     async def respond(prompt, model, **options):
-        assert options["system_prompt"] == ("Phone. Research." if choice == "codex" else "Phone.")
+        assert options["instructions"] == ("Phone.\n\nResearch." if choice == "codex" else "Phone.")
         yield {"type": "usage", "input": 10}
         yield {"type": "delta", "text": "Result"}
 
@@ -110,10 +110,10 @@ async def test_auto_stream_limits_phone_research_instructions_to_codex(monkeypat
     monkeypatch.setattr(studio, "stream", respond)
     stream = models.stream(
         task=Task.CHAT,
-        prompt="Question",
+        input="Question",
         model=routing.selected("auto", "example"),
         web_search=True,
-        system_prompt="Phone.",
+        instructions="Phone.",
         codex_web_instructions=" Research.",
     )
     assert [event["type"] async for event in stream] == ["tool", "tool", "delta"]
@@ -126,7 +126,7 @@ async def test_stopping_stream_records_cancellation(monkeypatch):
 
     monkeypatch.setattr(codex, "stream", respond)
     monkeypatch.setattr(metrics, "_models", set())
-    async with aclosing(models.stream(task=Task.CHAT, prompt="Question")) as events:
+    async with aclosing(models.stream(task=Task.CHAT, input="Question")) as events:
         assert (await anext(events))["label"] == "test-stop"
     assert total("requests_total", model="test-stop", outcome="cancelled") == 1
     assert total("attempts_total", model="test-stop", outcome="cancelled") == 1

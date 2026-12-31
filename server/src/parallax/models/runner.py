@@ -9,6 +9,8 @@ from typing import Any, TypedDict, Unpack, overload
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from parallax.prompts import sections
+
 from . import codex, metrics, routing, studio
 from .errors import ModelError, ModelTimeout, ModelUnavailable, Reason, RejectedResponse
 from .types import Event, Evidence, Model, Provider, Task
@@ -17,8 +19,9 @@ from .types import Event, Evidence, Model, Provider, Task
 async def _provider_events(
     *,
     model: Model,
-    prompt: str,
-    system_prompt: str | None,
+    input: str,
+    instructions: str | None,
+    base_instructions: str | None,
     query: str,
     recent: Sequence[dict],
     web_search: bool,
@@ -58,26 +61,28 @@ async def _provider_events(
 
             lookup = Lookup(model.lookup_model or routing.DEFAULT_MODEL, query, tools.public_topics)
         source = studio.stream(
-            prompt,
+            input,
             "off" if automatic else effort,
             structured=structured,
             lookup=lookup,
             assistant=tools,
             steering=steering,
-            system_prompt=system_prompt,
+            instructions=instructions,
+            base_instructions=base_instructions,
             schema=schema,
         )
     elif provider == Provider.CODEX:
         if web_search and codex_web_instructions:
-            system_prompt = (system_prompt or "") + codex_web_instructions
+            instructions = sections(instructions, codex_web_instructions)
         source = codex.stream(
-            prompt,
+            input,
             model.name,
             search=web_search,
             effort=effort,
             assistant=tools,
             steering=steering,
-            system_prompt=system_prompt,
+            instructions=instructions,
+            base_instructions=base_instructions,
             schema=schema,
         )
     else:
@@ -128,9 +133,10 @@ def _request(task: Task, model: Model, web_search: bool, timeout_seconds: float)
 async def stream(
     *,
     task: Task,
-    prompt: str,
+    input: str,
     model: Model | None = None,
-    system_prompt: str | None = None,
+    instructions: str | None = None,
+    base_instructions: str | None = None,
     web_search: bool = False,
     codex_web_instructions: str = "",
     tools=None,
@@ -149,8 +155,9 @@ async def stream(
         source = _events(
             attempt,
             model=selected,
-            prompt=prompt,
-            system_prompt=system_prompt,
+            input=input,
+            instructions=instructions,
+            base_instructions=base_instructions,
             query=query,
             recent=recent,
             web_search=web_search,
@@ -208,7 +215,8 @@ def _decode(text, evidence, response_type, parse):
 
 class _GenerationOptions(TypedDict, total=False):
     model: Model | None
-    system_prompt: str | None
+    instructions: str | None
+    base_instructions: str | None
     web_search: bool
     tools: Any
     timeout_seconds: float
@@ -221,7 +229,7 @@ class _GenerationOptions(TypedDict, total=False):
 async def generate[T: BaseModel](
     *,
     task: Task,
-    prompt: str,
+    input: str,
     response_type: type[T],
     validate: Callable[[T], None] | None = None,
     **options: Unpack[_GenerationOptions],
@@ -232,7 +240,7 @@ async def generate[T: BaseModel](
 async def generate[T](
     *,
     task: Task,
-    prompt: str,
+    input: str,
     parse: Callable[[str, Evidence], T],
     validate: Callable[[T], None] | None = None,
     **options: Unpack[_GenerationOptions],
@@ -243,7 +251,7 @@ async def generate[T](
 async def generate(
     *,
     task: Task,
-    prompt: str,
+    input: str,
     response_type: type[str] = str,
     validate: Callable[[str], None] | None = None,
     **options: Unpack[_GenerationOptions],
@@ -253,9 +261,10 @@ async def generate(
 async def generate(
     *,
     task: Task,
-    prompt: str,
+    input: str,
     model: Model | None = None,
-    system_prompt: str | None = None,
+    instructions: str | None = None,
+    base_instructions: str | None = None,
     response_type: type = str,
     validate: Callable | None = None,
     web_search: bool = False,
@@ -280,8 +289,9 @@ async def generate(
                     events = _events(
                         attempt,
                         model=selected,
-                        prompt=prompt,
-                        system_prompt=system_prompt,
+                        input=input,
+                        instructions=instructions,
+                        base_instructions=base_instructions,
                         query=query,
                         recent=(),
                         web_search=web_search,

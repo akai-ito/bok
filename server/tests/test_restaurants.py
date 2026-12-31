@@ -78,7 +78,7 @@ async def test_both_paths_and_refresh_use_local_clue_only(tmp_path, monkeypatch,
     db = Store(tmp_path)
     setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
 
-    async def runner(mode, query, prompt, **opts):
+    async def runner(mode, query, payload, **opts):
         if mode == "studio":
             yield {
                 "type": "delta",
@@ -96,7 +96,9 @@ async def test_both_paths_and_refresh_use_local_clue_only(tmp_path, monkeypatch,
             }
             return
         assert (
-            "restaurant" in prompt and "Old Town" not in prompt and "Private reason" not in prompt
+            "restaurant" in opts["instructions"]
+            and "Old Town" not in payload
+            and "Private reason" not in payload
         )
         yield {"type": "tool", "label": "Web search", "state": "finished", "links": LINKS}
         yield {"type": "delta", "text": json.dumps({"restaurant": DATA})}
@@ -263,9 +265,9 @@ async def test_corrected_article_reuses_id_and_repeated_mail_without_web(tmp_pat
     }
     db.put([msg])
 
-    async def runner(mode, query, prompt, **opts):
+    async def runner(mode, query, payload, **opts):
         assert mode == "studio" and not opts["search"]
-        assert "meeting point" in prompt and "coffee houses" in prompt
+        assert "meeting point" in opts["instructions"] and "coffee houses" in opts["instructions"]
         yield {
             "type": "delta",
             "text": json.dumps(
@@ -303,8 +305,8 @@ async def test_only_confirmed_contradiction_reopens_research(
 
     turns = []
 
-    async def fake(mode, topic, prompt, **opts):
-        turns.append(prompt)
+    async def fake(mode, topic, payload, **opts):
+        turns.append(payload)
         info = {
             "name": "Birch Bakery",
             "url": SITE,

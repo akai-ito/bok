@@ -1,5 +1,8 @@
+import json
+
 from parallax import chat
 from parallax.models import codex
+from parallax.prompts import TASK
 from parallax.store import Store
 
 
@@ -9,7 +12,11 @@ async def test_subject_after_vague_question_and_preserve_user_rename(tmp_path, f
     provisional = db.finish("a", "A small museum of history.", {"status": "complete"})
 
     async def respond(mode, query, prompt, *, effort, **kwargs):
-        assert mode == "studio" and effort == "off" and "small museum" in prompt
+        assert mode == "studio" and effort == "off"
+        assert kwargs["base_instructions"] == TASK
+        assert "sidebar title" in kwargs["instructions"]
+        assert "small museum" not in kwargs["instructions"]
+        assert json.loads(prompt) == {"question": "What is this?", "answer": "A small museum"}
         yield {"type": "delta", "text": "Museum of History"}
 
     fake_model(respond)

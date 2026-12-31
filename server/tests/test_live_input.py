@@ -282,7 +282,7 @@ def test_chat_and_call_retain_corrections_without_unfinished_answers(tmp_path, f
     prompts = []
 
     async def runner(mode, question, prompt, **kw):
-        prompts.append(json.loads(prompt.splitlines()[-1]))
+        prompts.append(json.loads(prompt))
         yield {"type": "delta", "text": "Okay"}
 
     key = "x" * 44

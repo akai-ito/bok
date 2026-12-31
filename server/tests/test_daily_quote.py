@@ -22,10 +22,12 @@ def test_quote_context_avoids_assuming_interests_and_another_changes_direction(
     tmp_path, fake_model
 ):
     prompts = []
+    instructions = []
     choices = ["A blue gate.", "“A BLUE gate!”", "The tide rose."]
 
     async def choose(mode, query, prompt, **options):
         prompts.append(prompt)
+        instructions.append(options["instructions"])
         yield {
             "type": "delta",
             "text": json.dumps(
@@ -53,16 +55,16 @@ def test_quote_context_avoids_assuming_interests_and_another_changes_direction(
     db.edit_chat("two", archived=True)
     with TestClient(svc, headers={"Authorization": "Bearer " + "x" * 40}) as client:
         assert client.get("/v1/quote").json()["text"] == choices[0]
-        context = json.loads(prompts[0].splitlines()[-1])
-        assert context["questions"] == ["I love fables"]
-        assert not context["another"]
+        assert json.loads(prompts[0].splitlines()[-1]) == ["I love fables"]
+        assert "asked for another quote" not in instructions[0]
+        assert "I love fables" not in instructions[0]
         before = rejected_quotes("repeated_passage")
         assert client.post("/v1/quote", json={}).json()["text"] == choices[2]
         assert rejected_quotes("repeated_passage") == before + 1
         assert len(prompts) == 3
         second = json.loads(prompts[1].splitlines()[-1])
-        assert second["another"]
-        assert second["avoid"] == [{"text": choices[0], "author": "Example author"}]
+        assert "asked for another quote" in instructions[1]
+        assert second == [{"text": choices[0], "author": "Example author"}]
         assert "A crisp image" not in prompts[1]
 
 
@@ -70,7 +72,7 @@ def test_daily_reading_uses_current_guide_and_rotates_authors(tmp_path, fake_mod
     prompts = []
 
     async def choose(mode, query, prompt, **options):
-        prompts.append(json.loads(prompt.splitlines()[-1]))
+        prompts.append(prompt)
         yield {
             "type": "delta",
             "text": json.dumps(
@@ -94,10 +96,10 @@ def test_daily_reading_uses_current_guide_and_rotates_authors(tmp_path, fake_mod
     guide.write_text("# Daily reading\n\nWit and surprise")
     with TestClient(svc, headers={"Authorization": "Bearer " + "x" * 40}) as client:
         assert client.get("/v1/quote").json()["author"] == "A. Lake"
-        assert prompts[0]["reading_preferences"] == "Wit and surprise"
-        assert not prompts[0]["questions"]
+        assert "Wit and surprise" in prompts[0]
+        assert "Routine test prompt" not in prompts[0]
         guide.write_text("Short observations")
         before = rejected_quotes("repeated_author")
         assert client.post("/v1/quote", json={}).json()["author"] == "J. Stone"
         assert rejected_quotes("repeated_author") == before + 1
-        assert prompts[2]["reading_preferences"] == "Short observations"
+        assert "Short observations" in prompts[2]
