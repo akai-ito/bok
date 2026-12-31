@@ -10,6 +10,7 @@ import XCTest
     app.swipeUp()
     let lab = app.buttons["Design Lab"]
     XCTAssertTrue(lab.waitForExistence(timeout: 4))
+    XCTAssertFalse(app.buttons["Server activity"].exists)
     lab.tap()
     let answers = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Interactive answers")).firstMatch
     XCTAssertTrue(answers.waitForExistence(timeout: 4))
@@ -444,14 +445,8 @@ import XCTest
     XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 4))
     app.buttons["Done"].firstMatch.tap()
     app.buttons["Library"].firstMatch.tap()
-    XCTAssertTrue(app.buttons["All saved"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["Saved"].waitForExistence(timeout: 5))
     shot("Library")
-    app.swipeUp()
-    XCTAssertTrue(app.buttons["Server activity"].waitForExistence(timeout: 5))
-    app.buttons["Server activity"].firstMatch.tap()
-    XCTAssertTrue(app.staticTexts["Model calls"].waitForExistence(timeout: 6))
-    shot("Server activity")
-    app.buttons["Done"].firstMatch.tap()
     app.buttons["Home"].tap()
     app.buttons["Plans"].firstMatch.tap()
     XCTAssertTrue(app.buttons["Earlier plans"].waitForExistence(timeout: 5))

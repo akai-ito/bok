@@ -40,13 +40,12 @@ enum Area: String, CaseIterable, Identifiable {
   }
 }
 enum Sheet: String, Identifiable {
-  case chats, passage, settings, usage, search, saved, mail, message, draft, train, attach,
+  case chats, passage, settings, search, saved, mail, message, draft, train, attach,
     workout, plans
   var id: String { rawValue }
   var title: String {
     switch self {
     case .passage: "Today’s line"
-    case .usage: "Server activity"
     case .saved: "Saved"
     case .mail: "Mail"
     case .message: "Messages"
@@ -69,7 +68,6 @@ struct Exchange: CallTurn {
   var files: [ReplyFile] = []
   var tools: [Event] = []
   var model: String?
-  var usage: Event.UsageRecord?
   var draft: String?
   var notice: String?
   var elapsed: Double?
@@ -113,8 +111,6 @@ struct Exchange: CallTurn {
       }
     case "delta": answer += e.text ?? ""
     case "notice": notice = e.label
-    case "usage":
-      usage = Event.UsageRecord(input: e.input, output: e.output, cached: e.cached, cost: e.cost)
     case "canvas": canvas = e.canvas
     case "done", "snapshot":
       steerable = false
@@ -122,7 +118,6 @@ struct Exchange: CallTurn {
       if e.type == "snapshot" {
         answer = e.text ?? ""
         model = e.model
-        usage = e.usage
       }
       if let notice = e.notice { self.notice = notice }
       files = e.files ?? []
@@ -772,7 +767,7 @@ struct Exchange: CallTurn {
         return Exchange(
           id: UUID(uuidString: $0.id) ?? UUID(), question: $0.question, isUpdate: $0.result.update == true, updateDate: $0.date, answer: $0.answer,
           canvas: $0.result.canvas, citations: $0.result.citations ?? [],
-          files: $0.result.files ?? [], tools: $0.result.tools ?? [], model: $0.result.model, usage: $0.result.usage,
+          files: $0.result.files ?? [], tools: $0.result.tools ?? [], model: $0.result.model,
           draft: $0.result.draft,
           notice: $0.result.notice, elapsed: $0.result.elapsed,
           attachmentTitle: $0.result.attachmentTitle,

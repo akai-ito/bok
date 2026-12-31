@@ -113,7 +113,6 @@ struct Destination: View {
         case .message: MessageConversations()
         case .mail: MailActivity()
         case .settings: SettingsView()
-        case .usage: UsagePage()
         case .saved:
           if let item = m.libraryItem, item.kind == "saved" {
             ItemPage(item: item) { _ in m.sheet = nil }

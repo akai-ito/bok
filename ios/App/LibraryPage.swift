@@ -46,7 +46,9 @@ struct LibraryPage: View {
           if !m.drafts.isEmpty { drafts }
         }
         saved
-        diagnostics
+        #if DEBUG
+          utilities
+        #endif
       }
       .padding(.horizontal, Measure.gutter).padding(.top, 76).padding(.bottom, Measure.gutter)
       .buttonStyle(.plain)
@@ -203,18 +205,11 @@ struct LibraryPage: View {
       .accessibilityValue(badge > 0 ? "\(badge) chats confirmed unread" : "")
   }
 
-  private var diagnostics: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      Divider().padding(.bottom, Measure.inset)
-      DisclosureGroup("Utilities") {
-        Button {
-          m.sheet = .usage
-        } label: {
-          Label("Server activity", systemImage: "chart.bar")
-            .frame(maxWidth: .infinity, minHeight: Measure.hit, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        #if DEBUG
+  #if DEBUG
+    private var utilities: some View {
+      VStack(alignment: .leading, spacing: 0) {
+        Divider().padding(.bottom, Measure.inset)
+        DisclosureGroup("Utilities") {
           Button {
             lab = true
           } label: {
@@ -224,10 +219,10 @@ struct LibraryPage: View {
           }.fullScreenCover(isPresented: $lab) {
             Specimens(embedded: true).preferredColorScheme(.dark)
           }
-        #endif
-      }
-    }.font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-  }
+        }
+      }.font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+    }
+  #endif
 
   private func load() async {
     guard let connection = m.connection else { return }

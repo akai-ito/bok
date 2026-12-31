@@ -437,9 +437,6 @@ private struct ReplyActions: View {
       Menu {
         if let model = turn.model { Text(model) }
         if turn.canvas != nil { Text("Interactive answer") }
-        if let usage = turn.usage {
-          Text("\(usage.input ?? 0) in · \(usage.output ?? 0) out")
-        }
         if let elapsed = turn.elapsed { Text("\(elapsed, specifier: "%.1f") seconds") }
         Button("Copy question", systemImage: "doc.on.doc") { copy(turn.fullQuestion) }
       } label: {
