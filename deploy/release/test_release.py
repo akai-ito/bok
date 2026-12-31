@@ -82,13 +82,21 @@ class ReleaseTests(unittest.TestCase):
             for name in ("service", "iphone")
         ]
 
+        deploy = {
+            "name": "deploy",
+            "status": "in_progress",
+            "run_attempt": 1,
+            "head_sha": SHA,
+            "conclusion": None,
+        }
+
         def check():
             with patch.object(
                 r.urllib.request,
                 "urlopen",
                 side_effect=[
                     io.StringIO(json.dumps(event)),
-                    io.StringIO(json.dumps({"jobs": jobs})),
+                    io.StringIO(json.dumps({"jobs": [*jobs, deploy]})),
                 ],
             ):
                 r.verify(*ARGS)
@@ -104,6 +112,8 @@ class ReleaseTests(unittest.TestCase):
         ):
             with patch.dict(event, {key: val}):
                 self.assertRaises(ValueError, check)
+        with patch.dict(deploy, run_attempt=2):
+            self.assertRaises(ValueError, check)
         for job in jobs:
             with patch.dict(job, conclusion="failure"):
                 self.assertRaises(ValueError, check)

@@ -9,6 +9,7 @@ import socket
 import sqlite3
 import subprocess
 import time
+import traceback
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -59,6 +60,16 @@ def run(*args, cwd=None, timeout=30):
     ).stdout.strip()
 
 
+def failure(error):
+    # Paths, command arguments and exception messages can contain private values.
+    frames = [
+        f"{frame.name}@{frame.lineno}"
+        for frame in traceback.extract_tb(error.__traceback__)
+        if frame.filename == __file__
+    ]
+    print("Release failed", type(error).__name__, *frames, flush=True)
+
+
 def require(ok):
     if not ok:
         raise ValueError("release check failed")
@@ -81,7 +92,7 @@ def request(conn):
 
 def verify(sha, number, attempt):
     url = f"https://api.github.com/repos/{REPO}/actions/runs/{number}"
-    with urllib.request.urlopen(url, timeout=15) as response:
+    with urllib.request.urlopen(f"{url}/attempts/{attempt}", timeout=15) as response:
         event = json.load(response)
     require(
         event["event"] == "push"
@@ -91,8 +102,21 @@ def verify(sha, number, attempt):
         and event["run_attempt"] == int(attempt)
         and event["status"] == "in_progress"
     )
-    with urllib.request.urlopen(url + "/jobs?filter=latest", timeout=15) as response:
+    # A failed-job rerun can reuse both successful checks from an earlier attempt.
+    # Require the current deploy job too so a cached older attempt cannot qualify.
+    with urllib.request.urlopen(
+        url + "/jobs?filter=latest&per_page=100", timeout=15
+    ) as response:
         jobs = json.load(response)["jobs"]
+    require(
+        any(
+            j["name"] == "deploy"
+            and j["status"] == "in_progress"
+            and j["run_attempt"] == int(attempt)
+            and j["head_sha"] == sha
+            for j in jobs
+        )
+    )
     passed = {
         job["name"]
         for job in jobs
@@ -269,7 +293,8 @@ def switch(path):
     print("Switching to", path.name, flush=True)
     try:
         activate(path, names)
-    except Exception:  # noqa: BLE001 - any activation failure needs rollback
+    except Exception as error:  # noqa: BLE001 - any activation failure needs rollback
+        failure(error)
         print("Restoring previous release", flush=True)
         activate(previous, names)
         return "rolled-back"
@@ -322,7 +347,7 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 result = deploy(*args)
         except Exception as error:  # noqa: BLE001 - keep private output off the wire
-            print("Release failed", type(error).__name__, flush=True)
+            failure(error)
             result = "failed"
         print(result, flush=True)
         conn.sendall((result + "\n").encode())
