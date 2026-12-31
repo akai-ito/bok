@@ -10,6 +10,7 @@ from parallax.store import Store, stamp
 def test_unversioned_database_keeps_history_and_pairs_only_known_durations(tmp_path):
     with sqlite3.connect(tmp_path / "assistant.sqlite") as db:
         db.executescript(migrations.INITIAL)
+        db.execute("PRAGMA user_version=2")
         for engine, emitted in [("codex", 1), ("studio", 2)]:
             db.execute(
                 "INSERT INTO usage VALUES(?,?,'success',2,9,6,?,0,0,0,0,0)",
@@ -25,7 +26,7 @@ def test_unversioned_database_keeps_history_and_pairs_only_known_durations(tmp_p
     assert data["calls"] == 4 and data["timed_calls"] == 1
     assert data["first"] == 16 and data["seconds"] == 20 and data["all_seconds"] == 7.5
     with store.db() as db:
-        assert db.execute("pragma user_version").fetchone()[0] == len(migrations.MIGRATIONS)
+        assert migrations.revision(db) == len(migrations.MIGRATIONS)
         assert db.execute("pragma integrity_check").fetchone()[0] == "ok"
 
 
@@ -38,9 +39,9 @@ def test_broken_or_newer_revision_stops_without_partial_schema(tmp_path, monkeyp
     with pytest.raises(sqlite3.OperationalError):
         Store(tmp_path)
     with store.db() as db:
-        assert db.execute("pragma user_version").fetchone()[0] == version
+        assert migrations.revision(db) == version
         assert not db.execute("select name from sqlite_master where name='partial'").fetchone()
-        db.execute("pragma user_version=999")
+        db.execute("INSERT INTO bok_schema VALUES(999)")
     with pytest.raises(RuntimeError, match="Unsupported"):
         Store(tmp_path)
 

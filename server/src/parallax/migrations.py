@@ -55,14 +55,24 @@ INSERT INTO response_times
 MIGRATIONS = (INITIAL, PAIRED_TIMES)
 
 
+def revision(db):
+    # Older installations already use PRAGMA user_version for unrelated history.
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bok_schema'"
+    ).fetchone():
+        return 0
+    return db.execute("SELECT max(revision) FROM bok_schema").fetchone()[0] or 0
+
+
 def migrate(db):
     db.execute("PRAGMA journal_mode=WAL")
-    if db.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS):
+    if revision(db) == len(MIGRATIONS):
         return
     # Workers can start together. Recheck the version after obtaining the lock.
     db.execute("BEGIN IMMEDIATE")
     try:
-        version = db.execute("PRAGMA user_version").fetchone()[0]
+        db.execute("CREATE TABLE IF NOT EXISTS bok_schema(revision INTEGER PRIMARY KEY)")
+        version = revision(db)
         if not 0 <= version <= len(MIGRATIONS):
             raise RuntimeError("Unsupported database version")
         for index, script in enumerate(MIGRATIONS[version:], start=version + 1):
@@ -75,7 +85,7 @@ def migrate(db):
                     statement = ""
             if statement.strip():
                 raise ValueError("Incomplete migration")
-            db.execute(f"PRAGMA user_version={index}")
+            db.execute("INSERT INTO bok_schema(revision) VALUES(?)", (index,))
         db.commit()
     except BaseException:
         db.rollback()
