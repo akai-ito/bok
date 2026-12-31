@@ -148,6 +148,34 @@ async def test_mixed_programme_and_club_photos(monkeypatch):
     assert not await media.inspect(row, PAGE, None)
 
 
+async def test_uncategorised_refresh_keeps_private_context_out_of_research(tmp_path, fake_model):
+    db = Store(tmp_path)
+    row = article()
+    del row["meta"]["category"]
+    del row["meta"]["discovery"]["book"]
+    db.put([row])
+    before = db.get("a")
+    focus = "Who designed {{ the wheel }}?"
+    subjects = []
+
+    async def fake(mode, topic, payload, **options):
+        assert mode == "codex" and options["search"]
+        subjects.append(topic)
+        public = json.loads(payload)
+        assert public["source"] == PAGE and public["public_question"] == focus
+        instructions = options["instructions"]
+        assert "Refresh this exact subject" in instructions and focus not in instructions
+        for value in ("private query", "private reason", "private origin"):
+            assert value not in payload and value not in instructions
+        yield {"type": "tool", "label": "Web search", "state": "finished", "links": []}
+        yield {"type": "delta", "text": "NONE"}
+
+    fake_model(fake)
+    assert not await media.refresh(db, row, focus=focus)
+    assert subjects == [row["title"]]
+    assert db.get("a") == before
+
+
 async def test_essay_refresh_preserves_context_and_date(tmp_path, monkeypatch, fake_model):
     async def no_media(*args):
         return None
