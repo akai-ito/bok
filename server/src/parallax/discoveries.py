@@ -310,7 +310,11 @@ def refresh_saved(conn, key, meta):
     if saved:
         fields = json.loads(saved[0])
         fields.update(
-            {k: meta[k] for k in ("discovery", "reading", "updates", "priority") if k in meta}
+            {
+                k: meta[k]
+                for k in ("discovery", "reading", "updates", "priority", "loved")
+                if k in meta
+            }
         )
         conn.execute("UPDATE records SET meta=? WHERE id=?", (json.dumps(fields), saved_id))
 
@@ -327,7 +331,11 @@ def respond(db, key, action):
         meta = row["meta"]
         if meta["state"] == "saved" and action == "dismissed":
             return False
-        if action in ("read", "unread", "later", "hidden"):
+        if action in ("love", "unlove"):
+            if meta.get("state") == "dismissed" or meta.get("restricted"):
+                return False
+            meta["loved"] = action == "love"
+        elif action in ("read", "unread", "later", "hidden"):
             meta["reading"] = action
         else:
             meta["state"] = action
@@ -371,23 +379,27 @@ def backfill(db, previous, article, category):
             return False
         row = db.unpack(current)
         meta = row["meta"]
+        prior = meta.get("discovery") or {}
+        before = previous["meta"].get("discovery") or {}
         if (
             row["body"] != previous["body"]
             or meta.get("link") != previous["meta"]["link"]
             or meta.get("reading") == "hidden"
             or meta["state"] == "dismissed"
             or meta.get("restricted")
-            or meta["discovery"].get(category) != previous["meta"]["discovery"].get(category)
+            or prior.get(category) != before.get(category)
+            or prior.get("images") != before.get("images")
+            or prior.get("references") != before.get("references")
         ):
             return False
         details = article["meta"]["discovery"]
-        if meta["discovery"]["images"] and not details["images"]:
+        if prior.get("images") and not details["images"]:
             return False
         content = {
             "hook": article["meta"]["hook"],
             "link": article["meta"]["link"],
             "category": category,
-            "discovery": {**details, "origins": meta["discovery"].get("origins", [])},
+            "discovery": {**details, "origins": prior.get("origins", [])},
         }
         conn.execute(
             "UPDATE records SET title=?, body=?, source=?, meta=? WHERE id=?",

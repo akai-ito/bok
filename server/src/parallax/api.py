@@ -22,6 +22,7 @@ from . import (
     conversations,
     dictation,
     discoveries,
+    discovery_media,
     live_voice,
     mail_routes,
     mailbox,
@@ -406,9 +407,29 @@ def make_app(home, key, *, runner=routing.run):
                 raise HTTPException(502, "Research could not finish.") from exc
             return {"found": found is not None}
 
+    @app.post("/v1/discoveries/{key}/research")
+    async def research_again(key: str, scope: Literal["artwork", "article"]):
+        row = db.get(key)
+        if not discovery_media.eligible(row):
+            raise HTTPException(404)
+        if research_lock.locked():
+            raise HTTPException(409, "Research in progress.")
+        async with research_lock:
+            try:
+                if scope == "artwork":
+                    found = await discovery_media.recover(db, row, runner)
+                else:
+                    found = await discovery_media.refresh(db, row, runner)
+            except (TimeoutError, ModelError, OSError) as exc:
+                raise HTTPException(502, "Research could not finish.") from exc
+            return {"found": found}
+
     @app.post("/v1/discoveries/{key}/{action}")
     def discovery_action(
-        key: str, action: Literal["saved", "dismissed", "read", "unread", "later", "hidden"]
+        key: str,
+        action: Literal[
+            "saved", "dismissed", "read", "unread", "later", "hidden", "love", "unlove"
+        ],
     ):
         if not discoveries.respond(db, key, action):
             raise HTTPException(404)

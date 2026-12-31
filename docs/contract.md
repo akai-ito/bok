@@ -121,6 +121,13 @@ to research it. The response says whether a new finding was stored in `found`.
 POST `/v1/discoveries/{id}/{action}` with `read`, `unread`, `later` or `hidden` to set
 `meta.reading`. Use `saved` to keep a copy with updates, `dismissed` to remove a finding
 from the shelf while retaining its identity for deduplication.
+Use `love` or `unlove` to set `meta.loved` independently of saving, reading or ranking.
+
+POST `/v1/discoveries/{id}/research?scope=artwork` to check missing lead art or use
+`scope=article` for a fresh article. The response includes `found`. Artwork repair
+keeps the article text, updates and source context intact. When background work is
+enabled, the worker looks for missing leads and retries after six hours and again
+after two days. It skips hidden, dismissed and restricted entries.
 
 For automatic research, Studio selects a public subject from incoming messages or mail
 using the Discovery preferences page. Hosted research receives the subject, category and

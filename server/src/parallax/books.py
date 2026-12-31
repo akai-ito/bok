@@ -257,8 +257,8 @@ async def illustrate(row, data, links, previous=None):
     label = f"{row['title']} · {row['source']}"
     if previous:
         for pic in previous["meta"]["discovery"]["images"][:1]:
-            if pic["source"] == page and isbn and isbn_in(pic["url"]) == isbn:
-                add(pic["url"], page, pic["title"])
+            if isbn and isbn_in(pic["url"]) == isbn:
+                add(pic["url"], pic["source"], pic["title"])
     for key in ("cover", "interior"):
         pic = data.get(key)
         if isinstance(pic, dict) and pic.get("url") in observed and pic.get("source") in observed:
