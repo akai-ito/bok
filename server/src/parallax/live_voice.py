@@ -88,7 +88,7 @@ class Transcript:
                 self.current.turn = str(typed_turn)
                 self.current.source = "liveText"
             self.current.question = text
-            self.db.begin(self.turn, self.thread, text)
+            self.db.chats.begin(self.turn, self.thread, text)
         elif role == "assistant":
             self.partial = ""
             self.current.answer = self.join(text)
@@ -122,7 +122,7 @@ class Transcript:
             result["canvas"] = item.canvas
         if item.files:
             result["files"] = list(item.files)
-        self.db.finish(item.turn, item.answer, result)
+        self.db.chats.finish(item.turn, item.answer, result)
         return {
             "type": "exchange",
             "thread": self.thread,
@@ -175,7 +175,7 @@ class LiveInput:
                 async for view in canvas.voice_program(
                     options, request, owner, prior, args.get("update")
                 ):
-                    if owner.question and not self.log.db.existing(owner.turn):
+                    if owner.question and not self.log.db.chats.existing(owner.turn):
                         return ("The turn is no longer available.", None, False)
                     owner.canvas = view
                     edits = (
@@ -226,7 +226,7 @@ class LiveInput:
         key = str(message.turn)
         if self.log.thread != str(message.thread) or not self.send:
             raise HTTPException(409, "The call is no longer available.")
-        old = self.log.db.existing(key)
+        old = self.log.db.chats.existing(key)
         if old:
             if (
                 old["thread"] == self.log.thread
@@ -316,7 +316,7 @@ class LiveInput:
 
 
 def recent_items(db, thread):
-    for turn in db.conversation_history(thread):
+    for turn in db.chats.conversation_history(thread):
         inputs = [turn["question"]] + [s["text"] for s in turn["result"].get("steers", [])]
         for role, text in (("user", "\n".join(inputs)), ("assistant", turn["answer"])):
             if text.strip():
@@ -362,7 +362,7 @@ async def conversation(offer, home, db, call, finishing):
                 result = (json.dumps(call.view or {"view": None}), None, True)
             else:
                 result = await asyncio.to_thread(actor.call, p["tool"], p["arguments"])
-            if owner.question and not db.existing(owner.turn):
+            if owner.question and not db.chats.existing(owner.turn):
                 return result, None
             return result, log.activity(tool_step(event, result), actor.files)
 

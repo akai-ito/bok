@@ -8,33 +8,17 @@ import tempfile
 from contextlib import contextmanager
 from fcntl import LOCK_EX, flock
 from pathlib import Path
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException, Request
+from pydantic import ValidationError
+
+from parallax.database import settings as owner
 
 from . import mailbox
 from . import setup_auth as auth
 from . import setup_workers as workers
 
-DEFAULTS = {
-    "complete": False,
-    "background": False,
-    "chat_full": False,
-    "background_full": False,
-    "mail_model": "codex",
-    "messaging_model": "studio",
-    "chat_model": "codex",
-    "mail_shadow": False,
-    "messaging_shadow": True,
-    "history": "all",
-    "timezone": "UTC",
-    "calendar": None,
-    "assistant_calendar": None,
-    "addressbook": None,
-    "auto_calendar": False,
-    "auto_external": False,
-    "auto_contacts": False,
-}
+DEFAULTS = owner.OwnerSettings().snapshot()
 PROVIDERS = ("icloud", "gmail", "outlook", "whatsapp", "telegram")
 COLLECTIONS = {
     "calendar": "calendars",
@@ -52,8 +36,11 @@ def read(path):
 
 
 def load(home):
-    path = home / "setup.json"
-    return DEFAULTS | (read(path) if path.exists() else {})
+    return owner.load(home).snapshot()
+
+
+def names(state: dict) -> dict[str, str]:
+    return {key: state[key] for key in ("preferred_name", "assistant_name") if state[key]}
 
 
 def config(home, provider):
@@ -96,20 +83,11 @@ def destinations(cloud, collection):
 
 
 def settings(home, old, changes):
-    for key, value in changes.items():
-        check(key in DEFAULTS and key != "complete", "Unknown setting.")
-        if type(DEFAULTS[key]) is bool:
-            check(type(value) is bool, "Expected a switch.")
-        elif key.endswith("_model"):
-            check(value in ("codex", "studio"), "Choose Codex or Studio.")
-        elif key == "history":
-            check(value in ("all", "365", "90", "none"), "Choose a history range.")
-        elif key == "timezone":
-            try:
-                ZoneInfo(value)
-            except (ZoneInfoNotFoundError, TypeError, ValueError):
-                raise HTTPException(422, "Choose a valid time zone.") from None
-    state = old | changes
+    check(changes.keys() <= DEFAULTS.keys() - {"complete", "worker_error"}, "Unknown setting.")
+    try:
+        state = owner.OwnerSettings.from_snapshot(old | changes).snapshot()
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors()[0]["msg"]) from None
     cloud = config(home, "icloud") or {}
     for key, collection in COLLECTIONS.items():
         if state[key] is not None:
@@ -153,7 +131,7 @@ def save_settings(home, state):
         for key in ("auto_create_contacts", "auto_corrections", "auto_photos"):
             cloud[key] = cloud["auto_contacts"]
         auth.save(home / "icloud.json", cloud)
-    auth.save(home / "setup.json", state)
+    owner.save(home, state)
 
 
 @contextmanager
@@ -352,8 +330,8 @@ def install(app, home, db):
 
         with db.db() as c:
             c.executemany(
-                "INSERT OR IGNORE INTO preferences VALUES(?,?)",
-                [("history.start." + p, stamp()) for p in ready(home)],
+                "INSERT OR IGNORE INTO accounts(provider,linked_at) VALUES(?,?)",
+                [(p, stamp()) for p in ready(home)],
             )
         workers.queue_changes(db, state["background"])
         try:

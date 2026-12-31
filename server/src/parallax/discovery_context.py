@@ -23,6 +23,7 @@ from parallax import (
     setup,
     travel,
 )
+from parallax.database import discoveries as articles
 from parallax.mail import identifier
 from parallax.models import ModelError
 from parallax.prompts import discoveries as prompts
@@ -103,7 +104,7 @@ def known_keys(db):
     """
     found = {}
     with db.db() as conn:
-        records = conn.execute("SELECT id,title,meta FROM records WHERE kind='discovery'")
+        records = conn.execute("SELECT id,title,meta FROM discovery_items")
         for record in records:
             meta = json.loads(record["meta"])
             category = meta.get("category")
@@ -300,10 +301,8 @@ def attach(db, key, origins, row, *, update=None):
     # Owner actions can arrive during research. A dismissal must always win.
     with db.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        current = conn.execute(
-            "SELECT meta FROM records WHERE id=? AND kind='discovery'", (key,)
-        ).fetchone()
-        prior = json.loads(current[0]) if current else {}
+        current = conn.execute("SELECT * FROM discovery_items WHERE id=?", (key,)).fetchone()
+        prior = json.loads(current["meta"]) if current else {}
         if prior.get("state") == "dismissed" or (not current and not row):
             return
         # A second worker finishing the first article must not overwrite the original.
@@ -311,18 +310,7 @@ def attach(db, key, origins, row, *, update=None):
         old = meta["discovery"].get("origins", [])
         meta["discovery"]["origins"] = list(dict.fromkeys([*old, *origins]))
         if not current:
-            conn.execute(
-                "INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,?,?)",
-                (
-                    key,
-                    "discovery",
-                    row["title"],
-                    row["body"],
-                    row["date"],
-                    row["source"],
-                    json.dumps(meta),
-                ),
-            )
+            articles.store(conn, row | {"id": key, "meta": meta})
             return
         # Serialize the duplicate check with reader actions and other workers.
         updates = meta.get("updates", [])
@@ -337,12 +325,9 @@ def attach(db, key, origins, row, *, update=None):
             meta["updates"] = [update, *updates]
             if meta.get("reading") == "read":
                 meta["reading"] = "unread"
-        conn.execute(
-            "UPDATE records SET meta=?,date=coalesce(?,date) WHERE id=?",
-            (json.dumps(meta), stamp() if fresh else None, key),
+        articles.store(
+            conn, dict(current) | {"meta": meta, "date": stamp() if fresh else current["date"]}
         )
-        # Saved articles should still open the same story, including its current status.
-        discoveries.refresh_saved(conn, key, meta)
 
 
 def current(db, item):

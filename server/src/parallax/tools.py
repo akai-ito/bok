@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import mail, mailbox, memory, organize, tools_contacts, tools_mail
+from . import archive, mail, mailbox, memory, organize, tools_contacts, tools_mail
 from .mailbox import MailError
 from .tools_mail import mail_history
 
@@ -188,9 +188,7 @@ def remember(db, rows):
     from .subscriptions import block_key
 
     with db.db() as c:
-        blocked = {
-            r[0] for r in c.execute("SELECT key FROM preferences WHERE key LIKE 'blocked.%'")
-        }
+        blocked = {r[0] for r in c.execute("SELECT sender_id FROM blocked_senders")}
     for row in rows:
         if row["kind"] == "mail" and row["meta"].get("address") and row["meta"].get("account"):
             row["meta"]["blocked"] = block_key(row) in blocked
@@ -200,25 +198,30 @@ def remember(db, rows):
         if kind not in LOCATION:
             continue
         meta = {key: row["meta"].get(key) for key in LOCATION[kind]}
-        pointers.append(
-            (
-                "source." + row["id"],
-                json.dumps({"id": row["id"], "kind": kind, "date": row["date"], "meta": meta}),
-            )
-        )
+        pointers.append((row["id"], kind, row["date"], json.dumps(meta)))
     if pointers:
         with db.db() as conn:
-            conn.executemany("INSERT OR REPLACE INTO preferences VALUES(?,?)", pointers)
-            conn.execute("""DELETE FROM preferences WHERE key IN
-                (SELECT key FROM preferences WHERE key GLOB 'source.*' ORDER BY rowid DESC LIMIT -1 OFFSET 5000)""")
+            conn.executemany(
+                "INSERT OR REPLACE INTO source_references(id,kind,date,locator) VALUES(?,?,?,?)",
+                pointers,
+            )
+            conn.execute("""DELETE FROM source_references WHERE id IN
+                (SELECT id FROM source_references ORDER BY rowid DESC LIMIT -1 OFFSET 5000)""")
 
 
 def lookup(db, key):
     with db.db() as conn:
         hit = conn.execute(
-            "SELECT value FROM preferences WHERE key=?", ("source." + key,)
+            "SELECT id,kind,date,locator FROM source_references WHERE id=?", (key,)
         ).fetchone()
-    return json.loads(hit[0]) if hit else db.get(key)
+    if hit:
+        return {
+            "id": hit["id"],
+            "kind": hit["kind"],
+            "date": hit["date"],
+            "meta": json.loads(hit["locator"]),
+        }
+    return db.get(key)
 
 
 def item(db, key):
@@ -264,7 +267,7 @@ def message_sync(home, db, sources):
                 """SELECT count(*) AS messages, min(date) AS earliest, max(date) AS newest,
                    count(json_extract(meta,'$.media')) AS attachments,
                    count(json_extract(meta,'$.media.path')) AS downloaded
-                   FROM records WHERE kind='message' AND source=?""",
+                   FROM messages WHERE kind='message' AND source=?""",
                 (service,),
             ).fetchone()
         last, status = row if row else (None, "No sync recorded")
@@ -322,7 +325,7 @@ def messages(db, service, query, start, end, count):
         return [
             db.unpack(row)
             for row in conn.execute(
-                "SELECT * FROM records WHERE "
+                "SELECT * FROM messages WHERE "
                 + " AND ".join(filters)
                 + " ORDER BY date DESC,id LIMIT ?",
                 (*values, count),
@@ -440,7 +443,7 @@ def reply_parents(db, rows):
         return {
             r["id"]: db.unpack(r)
             for r in conn.execute(
-                "SELECT * FROM records WHERE kind='message' AND id IN (SELECT value FROM json_each(?))",
+                "SELECT * FROM messages WHERE kind='message' AND id IN (SELECT value FROM json_each(?))",
                 (json.dumps(list(keys)),),
             )
         }
@@ -612,7 +615,7 @@ def local_matches(db, query, kind, count):
         if kind == "message":
             return rows
         with db.db() as conn:
-            kinds = {x[0] for x in conn.execute("SELECT DISTINCT kind FROM records")}
+            kinds = {x[0] for x in conn.execute("SELECT DISTINCT kind FROM library")}
         kinds = kinds & {"saved", "discovery", "workout"} if kind else kinds | {"chat"}
         for category in sorted(kinds - LOCATION.keys() - {"message"}):
             rows.extend(
@@ -775,8 +778,8 @@ def chat_thread(db, row, offset):
         history = [
             db.unpack(r)
             for r in conn.execute(
-                """SELECT * FROM records WHERE kind='message' AND source=?
-            AND json_extract(meta,'$.chat')=? AND (date,rowid)<=(?,(SELECT rowid FROM records WHERE id=?))
+                """SELECT * FROM messages WHERE kind='message' AND source=?
+            AND chat_id=? AND (date,rowid)<=(?,(SELECT rowid FROM messages WHERE id=?))
             ORDER BY date DESC,rowid DESC LIMIT 20 OFFSET ?""",
                 (row["source"], meta["chat"], row["date"], row["id"], offset),
             )
@@ -807,7 +810,7 @@ def media_matches(db, row):
     hits = []
     with db.db() as conn:
         for record in conn.execute(
-            """SELECT * FROM records WHERE kind='message' AND id<>?
+            """SELECT * FROM messages WHERE kind='message' AND id<>?
             AND json_extract(meta,'$.media') IS NOT NULL ORDER BY date DESC""",
             (row["id"],),
         ):
@@ -842,7 +845,7 @@ def readable(home, db, key):
             raise MailError("Notebook page not found. Search again.") from None
     if key.startswith("chat-"):
         with db.db() as conn:
-            hit = next(db.matching_chats(conn, "", 1, model=True, turn=key[5:]), None)
+            hit = next(db.chats.matching(conn, "", 1, model=True, turn=key[5:]), None)
             if not hit:
                 raise MailError("Chat is no longer available.")
             return db.unpack(hit)
@@ -876,6 +879,8 @@ def open_item(home, db, id, thread=False, part=None, offset=0):
         }
     if part is not None:
         if ref["kind"] == "mail":
+            if archived := archive.stored_mail_part(db, ref, part):
+                return tools_mail.export_native(home, archived)
             cfg = mailbox.account(home, ref["meta"]["provider"])
             with mailbox.session(home, cfg) as client:
                 return tools_mail.export_part(home, client, cfg, ref, part)

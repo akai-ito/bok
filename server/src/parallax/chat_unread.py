@@ -7,13 +7,12 @@ from datetime import UTC, datetime, timedelta
 from .mail import identifier
 
 # The account's history preferences are removed on disconnect.
-HIDDEN_TELEGRAM = "telegram.history.hidden."
 RECHECK_SECONDS = 240
 
 
 def reset(db, source):
     with db.db() as conn:
-        conn.execute("DELETE FROM preferences WHERE key GLOB ?", (source + ".unread.*",))
+        conn.execute("UPDATE conversation_state SET unread=NULL WHERE source=?", (source,))
 
 
 def store(db, source, changes):
@@ -24,15 +23,21 @@ def store(db, source, changes):
 
 
 def _store(conn, source, peer, count, marked):
-    key = source + ".unread." + identifier(source, peer)
+    key = identifier(source, peer)
     if type(count) is int and 0 < count < 2**31:
         value = count
     elif marked:
         value = 0
     else:
-        conn.execute("DELETE FROM preferences WHERE key=?", (key,))
+        conn.execute(
+            "UPDATE conversation_state SET unread=NULL WHERE source=? AND chat_id=?", (source, key)
+        )
         return
-    conn.execute("INSERT OR REPLACE INTO preferences VALUES(?,?)", (key, str(value)))
+    conn.execute(
+        """INSERT INTO conversation_state(source,chat_id,unread) VALUES(?,?,?)
+        ON CONFLICT(source,chat_id) DO UPDATE SET unread=excluded.unread""",
+        (source, key, value),
+    )
 
 
 def current(conn):
@@ -41,9 +46,8 @@ def current(conn):
     return {
         row[0]: int(row[1])
         for row in conn.execute(
-            """SELECT substr(key, length(source) + 9), value
-               FROM preferences JOIN sync ON key GLOB source || '.unread.*'
-               WHERE source IN ('Telegram','WhatsApp') AND status='Receiving' AND last>=?""",
+            """SELECT chat_id, unread FROM conversation_state JOIN sync USING(source)
+               WHERE source IN ('Telegram','WhatsApp') AND unread IS NOT NULL AND status='Receiving' AND last>=?""",
             (limit,),
         )
     }
@@ -87,20 +91,24 @@ class TelegramUnread:
         count = getattr(dialog, "unread_count", None)
         marked = getattr(dialog, "unread_mark", False)
         archived = getattr(dialog, "folder_id", None) == 1
-        key = HIDDEN_TELEGRAM + identifier("Telegram", peer)
+        key = identifier("Telegram", peer)
         with self.db.db() as conn:
             # A missing user in a partial response is not evidence either way.
             direct = archived and peer > 0
             if direct and (not isinstance(user, types.User) or user.id != peer):
                 hidden = bool(
-                    conn.execute("SELECT 1 FROM preferences WHERE key=?", (key,)).fetchone()
+                    conn.execute(
+                        "SELECT 1 FROM conversation_state WHERE source='Telegram' AND hidden AND chat_id=?",
+                        (key,),
+                    ).fetchone()
                 )
             else:
                 hidden = direct and user.deleted and not user.is_self
-                if hidden:
-                    conn.execute("INSERT OR REPLACE INTO preferences VALUES(?, '1')", (key,))
-                else:
-                    conn.execute("DELETE FROM preferences WHERE key=?", (key,))
+                conn.execute(
+                    """INSERT INTO conversation_state(source,chat_id,hidden) VALUES('Telegram',?,?)
+                    ON CONFLICT(source,chat_id) DO UPDATE SET hidden=excluded.hidden""",
+                    (key, hidden),
+                )
             if watch:
                 _store(conn, "Telegram", peer, None if hidden else count, marked and not hidden)
         if count or marked or hidden:

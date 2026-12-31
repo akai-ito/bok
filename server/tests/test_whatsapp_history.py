@@ -8,8 +8,9 @@ from types import SimpleNamespace
 import pytest
 from neonize.proto import Neonize_pb2 as wa
 
-from parallax import setup_auth, setup_workers, sources
+from parallax import setup_workers, sources
 from parallax import whatsapp_history as history
+from parallax.database.settings import save as save_settings
 from parallax.store import Store
 
 JID = "club@g.us"
@@ -17,7 +18,7 @@ TS = 1800000000
 
 
 def seed(home, choice="all"):
-    setup_auth.save(home / "setup.json", {"complete": True, "history": choice})
+    save_settings(home, {"complete": True, "history": choice})
     with closing(sqlite3.connect(home / "whatsapp.db")) as conn:
         conn.executescript("""
             CREATE TABLE whatsmeow_device(jid,lid);
@@ -206,9 +207,7 @@ async def test_older_cursor_survives_missing_provider_index_and_new_activity(tmp
     assert history.anchors(db)[0][0].mid == "before"
     setup_workers.forget_cache(db, "whatsapp", {})
     with db.db() as conn:
-        assert not conn.execute(
-            "SELECT 1 FROM preferences WHERE key GLOB 'whatsapp.cursor.*'"
-        ).fetchone()
+        assert not conn.execute("SELECT 1 FROM whatsapp_cursors").fetchone()
 
 
 async def test_transient_timeout_and_same_second_page(tmp_path, monkeypatch):

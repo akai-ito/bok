@@ -19,8 +19,9 @@ from parallax import (
     screen_research,
     travel,
 )
+from parallax.database import discoveries as articles
 from parallax.mail import identifier
-from parallax.models import Model, Reason, RejectedResponse, Task, routing
+from parallax.models import Reason, RejectedResponse, Task, preferences
 from parallax.prompts import RESEARCH, TASK, Prompt
 from parallax.prompts import discoveries as prompts
 from parallax.store import stamp
@@ -187,15 +188,19 @@ async def generate[T](
                 reason, message="The answer could not be verified as a discovery."
             ) from exc
 
+    if local:
+        task = Task.DISCOVERY_SELECTION
+    options = preferences.resolve(db, task)
     return await models.generate(
         task=task,
-        model=Model.studio() if local else Model.codex(routing.defaults(db)["discovery"]),
+        model=options.selected(),
         input=prompt.input,
         instructions=prompt.instructions,
         base_instructions=TASK if local else RESEARCH,
-        web_search=not local,
+        web_search=options.web_search,
         structured=local,
-        timeout_seconds=200,
+        timeout_seconds=options.timeout_seconds,
+        max_attempts=options.max_attempts,
         parse=verify,
         query=topic,
     )
@@ -236,86 +241,13 @@ def shelf(db, origins=None):
 
 
 def _shelf(db, origins=None):
-    keys = json.dumps(origins) if origins is not None else None
     with db.db() as conn:
-        rows = conn.execute(
-            """SELECT * FROM records r
-               WHERE kind='discovery' AND json_extract(meta,'$.state') IS NOT 'dismissed'
-               AND (? IS NULL OR EXISTS (
-                   SELECT 1 FROM json_each(r.meta,'$.discovery.origins')
-                   WHERE value IN (SELECT value FROM json_each(?))
-               ))
-               ORDER BY date DESC""",
-            (keys, keys),
-        )
-        return {"items": [feed_item(db.unpack(row)) for row in rows]}
-
-
-def refresh_saved(conn, key, meta):
-    if meta.get("state") != "saved":
-        return
-    saved_id = identifier("saved", key)
-    saved = conn.execute(
-        "SELECT meta FROM records WHERE kind='saved' AND id=?", (saved_id,)
-    ).fetchone()
-    if saved:
-        fields = json.loads(saved[0])
-        fields.update(
-            {
-                k: meta[k]
-                for k in ("discovery", "reading", "updates", "priority", "loved")
-                if k in meta
-            }
-        )
-        conn.execute("UPDATE records SET meta=? WHERE id=?", (json.dumps(fields), saved_id))
+        return {"items": [feed_item(db.unpack(row)) for row in articles.articles(conn, origins)]}
 
 
 def respond(db, key, action):
     with db.db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        record = conn.execute(
-            "SELECT * FROM records WHERE id=? AND kind='discovery'", (key,)
-        ).fetchone()
-        if not record:
-            return False
-        row = db.unpack(record)
-        meta = row["meta"]
-        if meta["state"] == "saved" and action == "dismissed":
-            return False
-        if action in ("love", "unlove"):
-            if meta.get("state") == "dismissed" or meta.get("restricted"):
-                return False
-            meta["loved"] = action == "love"
-        elif action in ("read", "unread", "later", "hidden"):
-            meta["reading"] = action
-        else:
-            meta["state"] = action
-        conn.execute("UPDATE records SET meta=? WHERE id=?", (json.dumps(meta), key))
-        if action == "saved":
-            conn.execute(
-                "INSERT OR IGNORE INTO records VALUES(?,?,?,?,?,?,?)",
-                (
-                    identifier("saved", key),
-                    "saved",
-                    row["title"],
-                    row["body"],
-                    stamp(),
-                    "Saved",
-                    json.dumps(
-                        {
-                            "origin": key,
-                            "link": meta["link"],
-                            "why": meta.get("why", ""),
-                            "publisher": row["source"],
-                            **{k: meta[k] for k in ("topic", "hook") if k in meta},
-                            "category": feed_item(row)["meta"].get("category"),
-                            **({"discovery": meta["discovery"]} if "discovery" in meta else {}),
-                        }
-                    ),
-                ),
-            )
-        refresh_saved(conn, key, meta)
-        return True
+        return articles.respond(conn, key, action, when=stamp())
 
 
 def backfill(db, previous, article, category):
@@ -323,9 +255,7 @@ def backfill(db, previous, article, category):
     key = previous["id"]
     with db.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        current = conn.execute(
-            "SELECT * FROM records WHERE id=? AND kind='discovery'", (key,)
-        ).fetchone()
+        current = conn.execute("SELECT * FROM discovery_items WHERE id=?", (key,)).fetchone()
         if not current:
             return False
         row = db.unpack(current)
@@ -355,18 +285,5 @@ def backfill(db, previous, article, category):
             "category": category,
             "discovery": {**details, "origins": prior.get("origins", [])},
         }
-        conn.execute(
-            "UPDATE records SET title=?, body=?, source=?, meta=? WHERE id=?",
-            (article["title"], article["body"], article["source"], json.dumps(meta | content), key),
-        )
-        saved = conn.execute(
-            "SELECT * FROM records WHERE id=? AND kind='saved'", (identifier("saved", key),)
-        ).fetchone()
-        if saved:
-            fields = json.loads(saved["meta"])
-            fields.update(content, publisher=article["source"])
-            conn.execute(
-                "UPDATE records SET title=?, body=?, meta=? WHERE id=?",
-                (article["title"], article["body"], json.dumps(fields), saved["id"]),
-            )
+        articles.store(conn, article | {"id": key, "date": row["date"], "meta": meta | content})
         return True

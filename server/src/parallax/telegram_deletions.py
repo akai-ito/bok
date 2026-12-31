@@ -65,7 +65,7 @@ class TelegramDeletions:
                 # A peerless event is actionable only for an unambiguous match.
                 keys = {identifier("Telegram", p, mid): p for p in candidates}
                 found = conn.execute(
-                    """SELECT id FROM records WHERE kind='message' AND source='Telegram'
+                    """SELECT id FROM messages WHERE kind='message' AND source='Telegram'
                        AND id IN (SELECT value FROM json_each(?))""",
                     (json.dumps(list(keys)),),
                 )
@@ -75,11 +75,15 @@ class TelegramDeletions:
                 target = matches.pop()
                 affected.add(target)
                 row = conn.execute(
-                    """DELETE FROM records WHERE kind='message' AND source='Telegram'
+                    """DELETE FROM messages WHERE kind='message' AND source='Telegram'
                        AND id=? AND json_extract(meta,'$.chat')=?
                        RETURNING json_extract(meta,'$.media.path')""",
                     (identifier("Telegram", target, mid), identifier("Telegram", target)),
                 ).fetchone()
+                if row:
+                    from .database import files
+
+                    files.unlink(conn, "message", identifier("Telegram", target, mid))
                 if row and row[0]:
                     paths.append(row[0])
         for target in affected:

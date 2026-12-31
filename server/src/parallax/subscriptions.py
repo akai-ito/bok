@@ -21,7 +21,9 @@ def block_key(row):
 def blocked(db, row):
     with db.db() as conn:
         return (
-            conn.execute("SELECT 1 FROM preferences WHERE key=?", (block_key(row),)).fetchone()
+            conn.execute(
+                "SELECT 1 FROM blocked_senders WHERE sender_id=?", (block_key(row),)
+            ).fetchone()
             is not None
         )
 
@@ -77,12 +79,12 @@ def apply(db, client, cfg, row, action):
     if action == "block":
         result = apply_action(client, cfg, row, "trash")
         with db.db() as conn:
-            conn.execute("INSERT OR REPLACE INTO preferences VALUES(?,?)", (block_key(row), "1"))
+            conn.execute("INSERT OR IGNORE INTO blocked_senders VALUES(?)", (block_key(row),))
         result["meta"]["blocked"] = True
         return result
     if action == "unblock":
         with db.db() as conn:
-            conn.execute("DELETE FROM preferences WHERE key=?", (block_key(row),))
+            conn.execute("DELETE FROM blocked_senders WHERE sender_id=?", (block_key(row),))
         row["meta"]["blocked"] = False
         return row
     if action != "unsubscribe":

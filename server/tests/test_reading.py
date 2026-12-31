@@ -8,8 +8,8 @@ from parallax.store import Store
 
 async def test_subject_after_vague_question_and_preserve_user_rename(tmp_path, fake_model):
     db = Store(tmp_path)
-    db.begin("a", "c", "What is this?")
-    provisional = db.finish("a", "A small museum of history.", {"status": "complete"})
+    db.chats.begin("a", "c", "What is this?")
+    provisional = db.chats.finish("a", "A small museum of history.", {"status": "complete"})
 
     async def respond(mode, query, prompt, *, effort, **kwargs):
         assert mode == "studio" and effort == "off"
@@ -69,7 +69,7 @@ def test_alerts_route_to_the_correct_destination_without_excerpts(tmp_path, monk
 
     db = Store(tmp_path)
     with db.db() as conn:
-        conn.execute("""INSERT INTO preferences VALUES('personal.push',
+        conn.execute("""INSERT INTO push_devices VALUES('iphone',
             '{"token":"test","sandbox":true}')""")
     cfg = {"team": "test", "topic": "test", "private_key": "test", "key_id": "test"}
     monkeypatch.setattr(personal, "push_config", lambda home: cfg)

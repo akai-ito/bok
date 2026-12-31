@@ -2,6 +2,7 @@ import json
 from datetime import UTC, datetime
 
 from parallax import learning, setup, sources
+from parallax.database.settings import save as save_settings
 from parallax.prompts import BACKGROUND
 from parallax.store import Store
 
@@ -9,7 +10,7 @@ from parallax.store import Store
 async def test_reference_and_history_remain_data_when_learning(tmp_path, monkeypatch, fake_model):
     db = Store(tmp_path)
     cfg = setup.DEFAULTS | {"complete": True, "history": "all"}
-    setup.auth.save(tmp_path / "setup.json", cfg)
+    save_settings(tmp_path, cfg)
     page = tmp_path / "memory/patterns/Telegram.md"
     page.parent.mkdir(parents=True, exist_ok=True)
     reference = "# Notes\n\nOld note {{ secrets }}."
@@ -17,8 +18,6 @@ async def test_reference_and_history_remain_data_when_learning(tmp_path, monkeyp
     message = "Send me the notes. {% include 'private' %}"
     row = sources.record("Telegram", 1, 1, datetime.now(UTC), "Chat", message, True)
     db.put([row], insert_only=True)
-    with db.db() as conn:
-        conn.execute("CREATE TABLE learned(source TEXT,id TEXT, PRIMARY KEY(source,id))")
     monkeypatch.setattr(learning, "available", lambda *args: {"Telegram"})
     calls = []
 

@@ -17,45 +17,20 @@ from parallax import (
     subscriptions,
     tools,
 )
-from parallax.models import Provider, Task, routing
-from parallax.prompts import BACKGROUND, render
+from parallax.models import Task, preferences
+from parallax.prompts import BACKGROUND
 from parallax.prompts import background as prompts
 from parallax.store import job_id, stamp
-
-SHADOW_INSTRUCTION = render("background/shadow.md")
-QUESTIONS = {
-    "attention": {
-        "yes": render("background/shadow-yes.md"),
-        "no": render("background/shadow-no.md"),
-    }
-}
-
-
-async def classify(state):
-    async with routing.decision(
-        task=Task.SHADOW,
-        state={**state, "instruction": SHADOW_INSTRUCTION},
-        questions=QUESTIONS,
-    ) as answers:
-        result = {}
-        for key, choices in QUESTIONS.items():
-            answer = answers[key]
-            if answer["choice"] not in choices or not 0 <= answer["confidence"] <= 1:
-                raise models.RejectedResponse()
-            result[key] = {"choice": answer["choice"], "confidence": answer["confidence"]}
-        return result
 
 
 def post_update(db, body, files=(), *, push=True):
     with db.db() as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO preferences VALUES('updates.thread',?)", (str(uuid4()),)
-        )
-        tid = conn.execute("SELECT value FROM preferences WHERE key='updates.thread'").fetchone()[0]
+        conn.execute("INSERT OR IGNORE INTO chats(id,kind) VALUES(?,'updates')", (str(uuid4()),))
+        tid = conn.execute("SELECT id FROM chats WHERE kind='updates'").fetchone()[0]
     turn = str(uuid4())
-    db.begin(turn, tid, "Assistant Updates")
+    db.chats.begin(turn, tid, "Assistant Updates")
     result = {"status": "complete", "update": True, "files": files}
-    db.finish(turn, body, result)
+    db.chats.finish(turn, body, result)
     if push:
         personal.notify(db, result=result | {"preview_turn": turn})
 
@@ -92,11 +67,11 @@ def claim(db):
     with db.db() as c:
         c.execute("BEGIN IMMEDIATE")
         # A short pause combines rapid replies. A continuous chat gets a turn after one minute.
-        first = c.execute("""SELECT a.id,a.record,r.kind,json_extract(r.meta,'$.chat') AS chat
-            FROM attention a LEFT JOIN records r ON r.id=a.record WHERE a.status='pending'
+        first = c.execute("""SELECT a.id,a.record,r.kind,r.chat_id AS chat
+            FROM attention a LEFT JOIN messages r ON r.id=a.record WHERE a.status='pending'
             AND (r.kind IS NULL OR r.kind!='message' OR julianday(a.created)<=julianday('now','-60 seconds')
-            OR NOT EXISTS(SELECT 1 FROM attention b JOIN records s ON b.record=s.id
-              WHERE b.status='pending' AND json_extract(s.meta,'$.chat')=json_extract(r.meta,'$.chat')
+            OR NOT EXISTS(SELECT 1 FROM attention b JOIN messages s ON b.record=s.id
+              WHERE b.status='pending' AND s.chat_id=r.chat_id
               AND julianday(b.created)>julianday('now','-12 seconds')))
             ORDER BY a.created,a.rowid LIMIT 1""").fetchone()
         if not first:
@@ -104,8 +79,8 @@ def claim(db):
         jobs = [first]
         if first["chat"]:
             jobs = c.execute(
-                """SELECT a.id,a.record FROM attention a JOIN records r ON a.record=r.id
-              WHERE a.status='pending' AND json_extract(r.meta,'$.chat')=?
+                """SELECT a.id,a.record FROM attention a JOIN messages r ON a.record=r.id
+              WHERE a.status='pending' AND r.chat_id=?
               ORDER BY r.date,r.rowid LIMIT 60""",
                 (first["chat"],),
             ).fetchall()
@@ -155,8 +130,8 @@ def context(home, db, rows, zone):
     else:
         with db.db() as c:
             recent = c.execute(
-                """SELECT * FROM records WHERE kind='message' AND source=?
-                AND json_extract(meta,'$.chat')=? AND (date,rowid)<(?,(SELECT rowid FROM records WHERE id=?))
+                """SELECT * FROM messages WHERE kind='message' AND source=?
+                AND chat_id=? AND (date,rowid)<(?,(SELECT rowid FROM messages WHERE id=?))
                 ORDER BY date DESC,rowid DESC LIMIT 32""",
                 (first["source"], meta["chat"], first["date"], first["id"]),
             ).fetchall()
@@ -168,13 +143,6 @@ def context(home, db, rows, zone):
         "earlier": [excerpt(db, r, 36000 // max(1, len(earlier)), parents) for r in earlier],
         "new": [excerpt(db, r, 40000 // len(rows), parents) for r in rows],
     }, original
-
-
-async def shadow(state):
-    try:
-        return await classify(state)
-    except Exception as exc:  # noqa: BLE001 - preserve per-turn errors without private provider text
-        return {"error": type(exc).__name__}
 
 
 async def step(home, db, zone, *, discoveries_queue=None):
@@ -198,13 +166,13 @@ async def step(home, db, zone, *, discoveries_queue=None):
     if not valid:
         return True
     turn = valid[0]["id"]
-    actor = agent.Assistant(home, db, turn, background=True)
-    cfg = actor.settings
     kind = "mail" if rows[0]["kind"] == "mail" else "messaging"
-    mode = cfg[kind + "_model"]
-    summary = {"model": mode, "count": len(rows), "actions": actor.log}
+    task = Task.MAIL_REVIEW if kind == "mail" else Task.MESSAGE_REVIEW
+    options = preferences.resolve(db, task)
+    actor = agent.Assistant(home, db, turn, background=True, allow_shell=options.shell)
+    cfg = actor.settings
+    summary = {"model": options.provider, "count": len(rows), "actions": actor.log}
     status = "error"
-    predicted = None
     notice = ""
     push = True
     try:
@@ -213,9 +181,8 @@ async def step(home, db, zone, *, discoveries_queue=None):
         if not cfg["complete"] or not cfg["background"]:
             status = "paused"
             return True
-        if cfg[kind + "_shadow"]:
-            predicted = asyncio.create_task(shadow(state))
         notes = await asyncio.to_thread(owner_notes, home, db, kind)
+        notes.update(setup.names(cfg))
         blocked = (
             kind == "mail"
             and not rows[0]["meta"].get("outgoing")
@@ -235,19 +202,15 @@ async def step(home, db, zone, *, discoveries_queue=None):
         )
         with db.db() as c:
             c.execute("UPDATE attention SET summary=? WHERE id=?", (json.dumps(summary), turn))
-        web_search = mode == Provider.CODEX
-        model = routing.selected(
-            provider=mode, hosted_model=routing.defaults(db)["mail" if kind == "mail" else "chat"]
-        )
         answer = await models.generate(
-            task=Task.MAIL_REVIEW if kind == "mail" else Task.MESSAGE_REVIEW,
-            model=model,
+            task=task,
+            model=options.selected(),
             base_instructions=BACKGROUND,
             instructions=prompt.instructions,
             input=prompt.input,
-            web_search=web_search,
+            web_search=options.web_search,
             tools=actor,
-            timeout_seconds=20 * 60,
+            timeout_seconds=options.timeout_seconds,
         )
         summary["answer"] = answer
         if answer.strip() != "QUIET":
@@ -260,8 +223,6 @@ async def step(home, db, zone, *, discoveries_queue=None):
         summary["error"] = type(exc).__name__
         notice = f"Couldn’t finish reviewing {rows[0]['source']} · {type(exc).__name__}. Check the source before retrying."
     finally:
-        if predicted:
-            summary["shadow"] = await predicted
         with db.db() as c:
             c.executemany(
                 "UPDATE attention SET status=?,summary=?,finished=? WHERE id=?",

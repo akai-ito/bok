@@ -47,7 +47,7 @@ class Edits(BaseModel):
 
 def context(db, thread, edits=None):
     """A client may select a view but never supply code for another thread."""
-    for row in reversed(db.history(thread)):
+    for row in reversed(db.chats.history(thread)):
         view = row["result"].get("canvas")
         if view and (not edits or view["id"] == str(edits.id)):
             return {

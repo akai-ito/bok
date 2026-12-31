@@ -5,6 +5,7 @@ import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
+from .database.settings import receipt_since
 from .mail import identifier
 from .store import stamp
 
@@ -40,10 +41,10 @@ def eligible_ack(item):
 
 
 def prepare(db, letters):
-    setting = db.execute("SELECT value FROM preferences WHERE key='receipts'").fetchone()
+    setting = receipt_since(db)
     if not setting:
         return
-    since = max(datetime.fromisoformat(setting[0]), datetime.now(UTC) - timedelta(days=1))
+    since = max(datetime.fromisoformat(setting), datetime.now(UTC) - timedelta(days=1))
     for letter in letters:
         if not eligible_ack(letter):
             continue
@@ -55,7 +56,7 @@ def prepare(db, letters):
         if not db.execute("INSERT OR IGNORE INTO handled VALUES(?,?)", (key, stamp())).rowcount:
             continue
         if db.execute(
-            "SELECT 1 FROM records WHERE kind IN ('queued','draft') AND json_extract(meta,'$.origin')=?",
+            "SELECT 1 FROM drafts WHERE kind IN ('queued','draft') AND origin_id=?",
             (letter["id"],),
         ).fetchone():
             continue
@@ -70,7 +71,7 @@ def prepare(db, letters):
         if not title.lower().startswith("re:"):
             title = "Re: " + title
         db.execute(
-            "INSERT INTO records VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO drafts(id,kind,title,body,date,source,meta) VALUES(?,?,?,?,?,?,?)",
             (
                 key,
                 "draft",

@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from parallax import api, attention, discoveries, setup_auth
+from parallax import api, attention, discoveries
+from parallax.database.settings import save as save_settings
 from parallax.discovery_context import consider, evidence
 from parallax.prompts import RESEARCH, TASK
 from parallax.store import Store, stamp
@@ -120,7 +121,7 @@ def db(tmp_path, monkeypatch):
         return entry()["images"][0]
 
     monkeypatch.setattr("parallax.discovery_media.inspect", inspect)
-    setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": True})
+    save_settings(tmp_path, {"complete": True, "background": True})
     return Store(tmp_path)
 
 
@@ -185,9 +186,9 @@ async def test_nothing_sent_for_private_or_unrelated_text(db, tmp_path, fake_mod
         await consider(tmp_path, db, exchange(db, **fields))
     state = exchange(db)
     with db.db() as conn:
-        conn.execute("DELETE FROM records WHERE id='one'")
+        conn.execute("DELETE FROM messages WHERE id='one'")
     await consider(tmp_path, db, state)
-    setup_auth.save(tmp_path / "setup.json", {"complete": True, "background": False})
+    save_settings(tmp_path, {"complete": True, "background": False})
     await consider(tmp_path, db, exchange(db))
     assert len(runner.studio) == 1
 
@@ -237,7 +238,7 @@ def test_origin_query_handles_multiple_ids_and_hidden_entries(db, tmp_path):
         api.make_app(tmp_path, "s" * 40), headers={"Authorization": "Bearer " + "s" * 40}
     ) as client:
         assert client.get("/v1/discoveries?origins=first,second").json() == {
-            "items": [row],
+            "items": [row | {"meta": row["meta"] | {"reading": "unread", "loved": False}}],
         }
         assert client.get("/v1/discoveries?origin=other").json()["items"] == []
         assert (
@@ -308,7 +309,7 @@ async def test_dated_change_keeps_original_and_respects_reader(
     key = first["id"]
     assert first["meta"]["priority"] == 2
     with db.db() as conn:
-        conn.execute("UPDATE records SET date='2023-01-01T12:00:00+00:00' WHERE id=?", (key,))
+        conn.execute("UPDATE discoveries SET date='2023-01-01T12:00:00+00:00' WHERE id=?", (key,))
     discoveries.respond(db, key, status)
     discoveries.respond(db, key, "saved")
     runner = Changes(topic(changed=True))
@@ -339,7 +340,7 @@ async def test_failed_change_cannot_resurface_or_replace_article(db, tmp_path, c
     key = discoveries.shelf(db)["items"][0]["id"]
     assert discoveries.respond(db, key, "read")
     with db.db() as conn:
-        conn.execute("UPDATE records SET date='2023-01-01T12:00:00+00:00' WHERE id=?", (key,))
+        conn.execute("UPDATE discoveries SET date='2023-01-01T12:00:00+00:00' WHERE id=?", (key,))
     runner = Changes(topic(changed=True))
     fake_model(runner)
     if case == "old":

@@ -12,7 +12,8 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from parallax import agent, api, setup, uploads
+from parallax import agent, api, uploads
+from parallax.database.settings import save as save_settings
 from parallax.models import codex, studio
 
 KEY = "x" * 40
@@ -37,7 +38,7 @@ def ask(c, files, **kwargs):
 
 @pytest.fixture(autouse=True)
 def ready(tmp_path, monkeypatch):
-    setup.auth.save(tmp_path / "setup.json", setup.DEFAULTS | {"complete": True, "chat_full": True})
+    save_settings(tmp_path, {"complete": True, "chat_full": True})
     monkeypatch.setattr(studio, "STUDIO", "")
 
 
@@ -80,7 +81,7 @@ def test_submit_snapshot_follow_up_replay_and_delete(tmp_path, fake_model):
         assert len(prompts) == 1
         changed = {"question": "Check the files", "turn": turn, "uploads": [input_file]}
         assert c.post("/v1/chat", json=changed).status_code == 409
-        assert len(list((tmp_path / "exports").iterdir())) == 3
+        assert len(list((tmp_path / "files").iterdir())) == 3
         ask(c, [], thread=start["thread"])
         assert prompts[1]["prior"][0]["uploads"] == done["uploads"]
         original = tmp_path / "workspace" / first["path"]
@@ -116,7 +117,7 @@ def test_models_can_inspect_images_pdf_and_text(tmp_path, temporary, fake_model)
             assert not assistant.full
             assert [t["name"] for t in assistant.catalog(studio=True)] == ["inspect_file"]
             assert not assistant.call("shell", {"command": "pwd"})[2]
-            assert not assistant.call("inspect_file", {"path": "../setup.json"})[2]
+            assert not assistant.call("inspect_file", {"path": "../bok.sqlite"})[2]
         for i, item in enumerate(docs):
             assert "data" not in item
             page = 2 if i == 3 else 1
@@ -136,8 +137,8 @@ def test_models_can_inspect_images_pdf_and_text(tmp_path, temporary, fake_model)
         assert end["type"] == "done", end
         if temporary:
             assert "uploads" not in end
-            assert not (tmp_path / "workspace").exists() and not (tmp_path / "exports").exists()
-            assert not c.app.state.store.history(start["thread"])
+            assert not (tmp_path / "workspace").exists() and not (tmp_path / "files").exists()
+            assert not c.app.state.store.chats.history(start["thread"])
             with c.app.state.store.db() as conn:
                 assert not conn.execute("SELECT * FROM tool_runs").fetchall()
         else:
@@ -199,7 +200,7 @@ def test_invalid_uploads_do_not_echo_data_or_leave_files(tmp_path, invalid, fake
         assert error.status_code == 422
         assert "private" not in error.text.lower()
         assert data["uploads"][0]["data"] not in error.text
-        assert not (tmp_path / "workspace").exists() and not (tmp_path / "exports").exists()
+        assert not (tmp_path / "workspace").exists() and not (tmp_path / "files").exists()
         assert not c.get("/v1/threads").json()
 
 
@@ -237,7 +238,7 @@ def test_failed_turn_rolls_back_uploaded_files(tmp_path, monkeypatch, fail_save,
     with client(tmp_path) as c:
         result = ask(c, [upload("file.txt", b"test")])[-1]
         assert result["type"] == "error" and "private" not in str(result)
-        for folder in ["exports", "workspace"]:
+        for folder in ["files", "workspace"]:
             assert not list((tmp_path / folder).glob("*"))
 
 
@@ -260,7 +261,7 @@ async def test_cancel_regular_chat_after_upload(tmp_path, fake_model):
         await asyncio.wait_for(started.wait(), 3)
         assert (await c.delete(f"/v1/turns/{turn}/generation")).status_code == 204
         await answer
-        for folder in ["exports", "workspace"]:
+        for folder in ["files", "workspace"]:
             assert not list((tmp_path / folder).glob("*"))
 
 

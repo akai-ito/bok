@@ -18,6 +18,7 @@ from telethon import errors
 from parallax import mail, mailbox, pair, setup
 from parallax import setup_auth as auth
 from parallax import setup_workers as workers
+from parallax.database.settings import attention_enabled
 from parallax.store import Store
 
 MAIL = {"address": "test@example.invalid", "password": "example-password"}
@@ -73,9 +74,9 @@ def test_no_side_effects_and_skip_all(api, tmp_path):
     client, _, calls = api
     state = client.get("/v1/setup").json()
     assert not state["complete"] and not state["background"]
-    assert state["mail_model"] == state["chat_model"] == "codex"
-    assert state["messaging_model"] == "studio" and state["messaging_shadow"]
-    assert not state["mail_shadow"] and not state["chat_full"] and not state["background_full"]
+    assert state["preferred_name"] == state["assistant_name"] == ""
+    assert not state["chat_full"] and not state["background_full"]
+    assert not any(key.endswith(("_shadow", "_model")) for key in state)
     assert not any(row["connected"] for row in state["connections"])
     assert not (tmp_path / "setup.json").exists()
     for bad in [
@@ -86,10 +87,14 @@ def test_no_side_effects_and_skip_all(api, tmp_path):
         {"auto_external": True},
         {"auto_calendar": True},
         {"chat_model": "invalid"},
+        {"preferred_name": "bad\nname"},
+        {"assistant_name": "b" * 81},
+        {"worker_error": "arbitrary"},
     ]:
         assert client.put("/v1/setup", json=bad).status_code == 422
     assert client.post("/v1/setup/finish", json={}).json()["complete"]
-    assert stat.S_IMODE((tmp_path / "setup.json").stat().st_mode) == 0o600
+    assert not (tmp_path / "setup.json").exists()
+    assert setup.load(tmp_path)["complete"]
     assert not calls
 
 
@@ -126,16 +131,17 @@ def test_link_cannot_activate_or_expose_secrets(api, tmp_path):
     assert calls == [
         ["systemctl", "--user", "enable", "--now", *workers.watchers("gmail"), workers.ATTEND]
     ]
-    assert MAIL["password"] not in (tmp_path / "setup.json").read_text()
+    with db.db() as conn:
+        assert all(
+            MAIL["password"] not in row[0] for row in conn.execute("SELECT value FROM settings")
+        )
     cfg = mailbox.account(tmp_path, "gmail")
     assert cfg["signatures"][address] == "Regards" and cfg["allow_changes"]
     with db.db() as conn:
-        assert conn.execute("SELECT value FROM preferences WHERE key='attention.start'").fetchone()
+        assert attention_enabled(conn)
     client.put("/v1/setup", json={"background": False})
     with db.db() as conn:
-        assert not conn.execute(
-            "SELECT value FROM preferences WHERE key='attention.start'"
-        ).fetchone()
+        assert not attention_enabled(conn)
     assert len(calls) == 1  # Historical learning is still enabled.
     client.put("/v1/setup", json={"history": "none"})
     assert calls[-1][2:] == ["disable", "--now", workers.ATTEND]
@@ -146,14 +152,12 @@ def test_link_cannot_activate_or_expose_secrets(api, tmp_path):
     with db.db() as conn:
         for provider in ("gmail", "icloud"):
             conn.execute(
-                "INSERT INTO preferences VALUES(?,?)",
-                ("source." + provider, json.dumps({"meta": {"provider": provider}})),
+                "INSERT INTO source_references VALUES(?,'mail','now',?)",
+                (provider, json.dumps({"provider": provider})),
             )
     assert client.delete(base).status_code == 200
     with db.db() as conn:
-        assert [
-            r[0] for r in conn.execute("SELECT key FROM preferences WHERE key GLOB 'source.*'")
-        ] == ["source.icloud"]
+        assert [r[0] for r in conn.execute("SELECT id FROM source_references")] == ["icloud"]
     assert not (tmp_path / "gmail.json").exists() and not db.get("sent") and db.get("save")
     assert not db.statuses()
     assert calls[-1][2:] == ["disable", "--now", *workers.watchers("gmail")]
@@ -432,7 +436,6 @@ def test_owner_only_setup_in_main_app(tmp_path):
     from parallax.api import make_app
 
     token = "example" * 6
-    auth.save(tmp_path / "setup.json", {"complete": False})
     with TestClient(make_app(tmp_path, token)) as client:
         assert client.get("/v1/setup").status_code == 401
         assert client.post("/v1/setup/finish", json={}).status_code == 401

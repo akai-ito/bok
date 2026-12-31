@@ -19,23 +19,23 @@ def directory(db, source, *, unread_only=False):
         if unread_only and not unread:
             return
         hidden = {
-            key.removeprefix(chat_unread.HIDDEN_TELEGRAM)
+            key
             for (key,) in conn.execute(
-                "SELECT key FROM preferences WHERE key GLOB ?", (chat_unread.HIDDEN_TELEGRAM + "*",)
+                "SELECT chat_id FROM conversation_state WHERE source='Telegram' AND hidden"
             )
         }
         latest = [
             db.unpack(row)
             for row in conn.execute(
-                """SELECT id,title,substr(body,1,220) AS body,date,source,meta FROM records
+                """SELECT id,kind,title,substr(body,1,220) AS body,date,source,meta FROM messages
                 WHERE rowid IN (
                     SELECT rowid FROM (
                         SELECT rowid, row_number() OVER (
-                            PARTITION BY source,json_extract(meta,'$.chat')
+                            PARTITION BY source,chat_id
                             ORDER BY date DESC,rowid DESC
-                        ) AS position FROM records
+                        ) AS position FROM messages
                         WHERE kind='message' AND source IN ('WhatsApp','Telegram')
-                            AND (?='' OR source=?) AND json_extract(meta,'$.chat') IS NOT NULL
+                            AND (?='' OR source=?) AND chat_id IS NOT NULL
                     ) WHERE position=1
                 ) ORDER BY date DESC,rowid DESC""",
                 (source, source),
@@ -111,8 +111,8 @@ def group_senders(db, key):
             """SELECT json_extract(meta,'$.participant'),json_extract(meta,'$.sender_phone'),
                       json_extract(meta,'$.contact_name'),json_extract(meta,'$.speaker'),
                       json_extract(meta,'$.outgoing')
-                 FROM records WHERE kind='message' AND source IN ('WhatsApp','Telegram')
-                 AND json_extract(meta,'$.chat')=? AND json_extract(meta,'$.group')=1
+                 FROM messages WHERE kind='message' AND source IN ('WhatsApp','Telegram')
+                 AND chat_id=? AND json_extract(meta,'$.group')=1
                  ORDER BY date DESC,rowid DESC""",
             (key,),
         ).fetchall()
@@ -186,11 +186,11 @@ def install(app, db):
             raise HTTPException(404, "The conversations are no longer linked.")
         with db.db() as conn:
             where = """kind='message' AND source IN ('WhatsApp','Telegram')
-                        AND json_extract(meta,'$.chat') IN (?,?)"""
+                        AND chat_id IN (?,?)"""
             values = [chats[0], chats[-1]]
             if before:
                 cursor = conn.execute(
-                    "SELECT date,rowid FROM records WHERE " + where + " AND id=?",
+                    "SELECT date,rowid FROM messages WHERE " + where + " AND id=?",
                     (*values, before),
                 ).fetchone()
                 if not cursor:
@@ -200,7 +200,7 @@ def install(app, db):
             return [
                 db.unpack(row)
                 for row in conn.execute(
-                    "SELECT * FROM records WHERE "
+                    "SELECT * FROM messages WHERE "
                     + where
                     + " ORDER BY date DESC,rowid DESC LIMIT ?",
                     (*values, limit),

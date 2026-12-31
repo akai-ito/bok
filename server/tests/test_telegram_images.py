@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 from telethon import errors, types
 
-from parallax import mail, pair, setup_auth, setup_workers, sources, tools_files
+from parallax import mail, pair, setup_workers, sources, tools_files
+from parallax.database.settings import save as save_settings
 from parallax.store import Store
 
 PEER = 10
@@ -89,13 +90,11 @@ class Telegram:
 @pytest.fixture()
 def history(tmp_path, monkeypatch):
     db = Store(tmp_path)
-    setup_auth.save(tmp_path / "setup.json", {"complete": True, "history": "90"})
+    save_settings(tmp_path, {"complete": True, "history": "90"})
     setup_workers.queue_changes(db, True)
     linked = datetime.now(UTC)
     with db.db() as conn:
-        conn.execute(
-            "INSERT INTO preferences VALUES('history.start.telegram',?)", (linked.isoformat(),)
-        )
+        conn.execute("INSERT INTO accounts VALUES('telegram',?)", (linked.isoformat(),))
     waits = []
 
     async def pause(seconds):
@@ -154,14 +153,14 @@ async def test_download_discards_stale_file(history, operation):
     def change():
         if operation == "delete":
             with db.db() as conn:
-                conn.execute("DELETE FROM records")
+                conn.execute("DELETE FROM messages")
         if operation == "edit":
             with db.db() as conn:
-                conn.execute("UPDATE records SET body='Changed',meta=json_remove(meta,'$.media')")
+                conn.execute("UPDATE messages SET body='Changed',meta=json_remove(meta,'$.media')")
         if operation == "disconnect":
             setup_workers.forget_cache(db, "telegram", {})
         if operation == "scope":
-            setup_auth.save(db.path.parent / "setup.json", {"complete": True, "history": "none"})
+            save_settings(db.path.parent, {"complete": True, "history": "none"})
 
     fake.hook = change
     await recover(history, fake)
@@ -187,7 +186,7 @@ async def test_flood_pause_then_resume_and_owner_boundary(history):
     assert db.get(key(1))["meta"]["media"].get("path")
     seed(db, message(2))
     with db.db() as conn:
-        conn.execute("DELETE FROM preferences WHERE key='history.start.telegram'")
+        conn.execute("DELETE FROM accounts WHERE provider='telegram'")
     await recover(history, fake)
     assert len(fake.scans) == 2
 
@@ -196,9 +195,9 @@ async def test_watcher_uses_existing_session_and_import_cursor(history, monkeypa
     db, _, _ = history
     photo = message(1)
     seed(db, photo)
-    cursor = "telegram.history." + mail.identifier(PEER)
+    cursor = mail.identifier(PEER)
     with db.db() as conn:
-        conn.execute("INSERT INTO preferences VALUES(?,?)", (cursor, '["90", 200]'))
+        conn.execute("INSERT INTO telegram_history VALUES(?, '90',200)", (cursor,))
     fake = Telegram([photo])
     monkeypatch.setattr(pair, "telegram", lambda: fake)
 
@@ -213,6 +212,7 @@ async def test_watcher_uses_existing_session_and_import_cursor(history, monkeypa
 
     monkeypatch.setattr(sources, "telegram_images", finish_pass)
     monkeypatch.setattr(sources.chat_images, "refresh", wait)
+    monkeypatch.setattr(sources.archive, "telegram_worker", wait)
     with pytest.raises(ConnectionError, match="Telegram disconnected"):
         await sources.read_telegram(db, watch=True)
     assert fake.scans[0] == ("chat", {"limit": None, "min_id": 200})
@@ -249,6 +249,6 @@ async def test_disabled_history_and_no_link_do_not_query_provider(history):
     fake = Telegram([photo])
     peers = {mail.identifier("Telegram", PEER): PEER}
     await sources.telegram_images(db, fake, peers, None, "90")
-    setup_auth.save(db.path.parent / "setup.json", {"complete": True, "history": "none"})
+    save_settings(db.path.parent, {"complete": True, "history": "none"})
     await sources.telegram_images(db, fake, peers, linked, "none")
     assert not fake.scans and not fake.downloaded

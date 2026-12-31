@@ -30,24 +30,16 @@ TABLES = {
 }
 
 
-def unpack(row: Row) -> dict:
-    fields = dict(row)
-    for name in (
-        "provider",
-        "message_id",
-        "mail_uid",
-        "chat_id",
-        "outgoing",
-        "reply_id",
-        "uid",
-        "ends_at",
-        "occurrence",
-        "origin_id",
-        "duration_seconds",
-    ):
-        fields.pop(name, None)
-    fields["meta"] = json.loads(row["meta"])
-    return fields
+def unpack(row: Row | dict) -> LibraryItem:
+    return LibraryItem(
+        id=row["id"],
+        kind=row["kind"],
+        title=row["title"],
+        body=row["body"],
+        date=row["date"],
+        source=row["source"],
+        meta=json.loads(row["meta"]),
+    )
 
 
 def write(conn: Connection, row: LibraryItem, *, insert_only: bool = False):

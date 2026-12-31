@@ -121,7 +121,7 @@ def link_turn(conn: Connection, turn_id: str, result: dict) -> None:
                 """INSERT INTO turn_files(turn_id, role, position, file_id)
                    SELECT ?, ?, ?, id FROM files WHERE id=?
                    ON CONFLICT(turn_id, role, position) DO UPDATE SET file_id=excluded.file_id""",
-                (turn_id, role, index, item["id"]),
+                (turn_id, role, index, item.get("id")),
             )
 
 

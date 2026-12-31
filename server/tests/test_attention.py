@@ -88,7 +88,7 @@ async def test_burst_quoted_speaker_and_context(tmp_path, monkeypatch):
     assert state["new"][0]["in_reply_to"] == {"speaker": "Alex", "text": "Dinner at seven?"}
     assert len(state["earlier"]) == 32
     generate.assert_awaited_once()
-    assert logs(db)[0]["count"] == 2 and db.recent_chats(1)[0]["title"] == "Assistant Updates"
+    assert logs(db)[0]["count"] == 2 and db.chats.recent(1)[0]["title"] == "Assistant Updates"
 
 
 async def test_no_replay_or_implicit_upload(tmp_path):
@@ -111,7 +111,7 @@ async def test_interrupted_work_never_reruns(tmp_path):
     assert a.claim(db)
     a.recover(db)
     assert not await a.step(tmp_path, db, ZONE)
-    assert db.recent_chats(1)
+    assert db.chats.recent(1)
 
 
 async def test_failure_visible(tmp_path, monkeypatch):
@@ -121,7 +121,7 @@ async def test_failure_visible(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "generate", AsyncMock(side_effect=RuntimeError("Private detail")))
     assert await a.step(tmp_path, db, ZONE)
     assert logs(db)[0]["error"] == "RuntimeError"
-    assert "Private" not in db.history(db.recent_chats(1)[0]["id"])[0]["answer"]
+    assert "Private" not in db.chats.history(db.chats.recent(1)[0]["id"])[0]["answer"]
 
 
 @pytest.mark.parametrize("sent,enabled_changes", [(True, True), (False, False), (False, True)])
@@ -205,12 +205,12 @@ async def test_mail_topic_is_current_private_and_original_is_not_a_model_excerpt
     assert "Final paragraph" not in options["input"]
     assert "Show replies in full." not in options["instructions"]
     assert "Show replies in full." not in str(logs(db))
-    update = db.history(db.recent_chats(1)[0]["id"])[0]["answer"]
+    update = db.chats.history(db.chats.recent(1)[0]["id"])[0]["answer"]
     assert update == f"````email\nCurrent subject\n{original}\n````\n\nSeparate explanation."
     notify.assert_called_once()
     assert (
         notify.call_args.kwargs["result"]["preview_turn"]
-        == db.history(db.recent_chats(1)[0]["id"])[0]["id"]
+        == db.chats.history(db.chats.recent(1)[0]["id"])[0]["id"]
     )
 
 
@@ -236,7 +236,7 @@ async def test_quiet_mail_note_appears_without_push(tmp_path, monkeypatch):
     notify = Mock()
     monkeypatch.setattr(a.personal, "notify", notify)
     assert await a.step(tmp_path, db, ZONE)
-    assert db.history(db.recent_chats(1)[0]["id"])[0]["answer"] == "The schedule changed."
+    assert db.chats.history(db.chats.recent(1)[0]["id"])[0]["answer"] == "The schedule changed."
     notify.assert_not_called()
 
 

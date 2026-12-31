@@ -6,7 +6,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import pypdfium2 as pdfium
@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
 
+from parallax.database import files
 from parallax.prompts import render
 
 from . import memory, monitoring, setup, tools_files
@@ -35,37 +36,31 @@ def function(tool_name, description, required=(), **kwargs):
 
 
 def install(app, home):
-    @app.get("/v1/files/{id}")
+    @app.get("/v1/files/{id:uuid}")
     def download(id: UUID):
-        root = home / "exports" / str(id)
-        matches = list(root.glob("*"))
-        if (
-            root.parent.is_symlink()
-            or root.is_symlink()
-            or len(matches) != 1
-            or not matches[0].is_file()
-            or matches[0].is_symlink()
-        ):
+        with app.state.store.db() as conn:
+            row = files.find(conn, str(id))
+        if row is None:
             raise HTTPException(404)
-        return FileResponse(matches[0], filename=matches[0].name)
+        path = tools_files.object_path(home, row["sha256"])
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != row["bytes"]:
+            raise HTTPException(404)
+        return FileResponse(
+            path, filename=row["name"], media_type=tools_files.media_type(row["mime"])
+        )
 
 
-def snapshot(home, path, data, filename):
-    item = {"id": str(uuid4()), "name": filename, "bytes": len(data), "path": path}
-    folder = home / "exports" / item["id"]
-    if folder.parent.is_symlink():
-        raise ValueError("The file export directory must be local.")
-    folder.mkdir(parents=True, mode=0o700)
-    file = folder / filename
-    try:
-        with file.open("xb") as out:
-            file.chmod(0o600)
-            out.write(data)
-    except OSError:
-        file.unlink(missing_ok=True)
-        folder.rmdir()
-        raise
-    return item
+def snapshot(db, path, data, filename, *, role="published"):
+    import mimetypes
+
+    mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    with db.db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        digest = tools_files.store(db.path.parent, data)
+        key = files.add(
+            conn, digest=digest, size=len(data), name=filename, mime=mime, role=role, path=path
+        )
+    return {"id": key, "name": filename, "bytes": len(data), "path": path}
 
 
 INSPECT_FILE = function(
@@ -122,12 +117,16 @@ def inspect_bytes(path, data, page=1):
 
 
 class Assistant:
-    def __init__(self, home, db, turn, *, background=False, draft=False):
+    def __init__(self, home, db, turn, *, background=False, draft=False, allow_shell=True):
         self.home, self.db, self.turn = home, db, turn
         self.settings = setup.load(home)
         self.background = background
         self.draft = draft
-        self.full = self.settings["background_full" if background else "chat_full"] and not draft
+        self.full = (
+            allow_shell
+            and self.settings["background_full" if background else "chat_full"]
+            and not draft
+        )
         self.workspace = home / "workspace"
         self.workspace.mkdir(mode=0o700, exist_ok=True)
         self.files = []
@@ -188,7 +187,7 @@ class Assistant:
                     ),
                     function(
                         "activity_log",
-                        "Recent background turns with original exchanges, shadow predictions, actions and outcomes. Pass turn for its detailed tool activity.",
+                        "Recent background turns with original exchanges, actions and outcomes. Pass turn for its detailed tool activity.",
                         turn="string",
                         offset="integer",
                         limit="integer",
@@ -237,7 +236,7 @@ class Assistant:
             filename = Path(args.get("name") or path).name
             if not filename.strip(". ") or any(ord(c) < 32 for c in filename):
                 raise ValueError("Choose a file name.")
-            item = snapshot(self.home, path, data, filename)
+            item = snapshot(self.db, path, data, filename)
             self.files.append(item)
             return item
         if name == "shell":

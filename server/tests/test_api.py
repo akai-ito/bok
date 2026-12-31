@@ -35,11 +35,16 @@ async def response(mode, query, data, **options):
 
 
 @pytest.fixture()
-def client(tmp_path, fake_model):
+def before_setup(tmp_path, fake_model):
     fake_model(response)
     app = make_app(tmp_path, KEY)
     with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as c:
         yield c
+
+
+@pytest.fixture
+def client(before_setup, onboarded):
+    return before_setup
 
 
 def events(client, **params):
@@ -123,11 +128,11 @@ def test_drafts(client):
     )
     assert client.delete("/v1/notes/m1").status_code == 404
     assert client.delete("/v1/notes/" + d["id"]).status_code == 204
-    assert len(client.get("/v1/search?kind=mail").json()) == 1
+    assert client.app.state.store.get("m1")["body"] == "Friday?"
 
 
-def test_no_messaging_to_models(client):
-    client.app.state.store.put(
+def test_no_messaging_to_models(before_setup):
+    before_setup.app.state.store.put(
         [
             {
                 "id": "msg",
@@ -139,7 +144,11 @@ def test_no_messaging_to_models(client):
             }
         ]
     )
-    assert client.post("/v1/chat", json={"question": "Hi", "attach": ["msg"]}).status_code == 403
+    db = before_setup.app.state.store
+    assert db.restricted(db.get("msg"))
+    assert (
+        before_setup.post("/v1/chat", json={"question": "Hi", "attach": ["msg"]}).status_code == 409
+    )
 
 
 def test_long_calendar(client):
@@ -193,8 +202,8 @@ async def test_routing(monkeypatch):
     assert (await routing.route("Question", []))[0] == "codex"
 
 
-def test_message_origin_survives_copy(client):
-    client.app.state.store.put(
+def test_message_origin_survives_copy(before_setup):
+    before_setup.app.state.store.put(
         [
             {
                 "id": "msg",
@@ -208,7 +217,7 @@ def test_message_origin_survives_copy(client):
     )
     origin = "msg"
     for _ in range(2):
-        copy = client.post(
+        copy = before_setup.post(
             "/v1/notes/saved",
             json={
                 "title": "Example",
@@ -219,8 +228,8 @@ def test_message_origin_survives_copy(client):
         assert copy["meta"]["restricted"]
         origin = copy["id"]
         assert (
-            client.post("/v1/chat", json={"question": "Test", "attach": [origin]}).status_code
-            == 403
+            before_setup.post("/v1/chat", json={"question": "Test", "attach": [origin]}).status_code
+            == 409
         )
 
 
@@ -241,9 +250,9 @@ def test_interrupted_turn(tmp_path):
     from parallax.store import Store
 
     db = Store(tmp_path)
-    db.begin("id", "one", "Waiting")
+    db.chats.begin("id", "one", "Waiting")
     make_app(tmp_path, KEY)
-    assert db.existing("id")["result"]["status"] == "interrupted"
+    assert db.chats.existing("id")["result"]["status"] == "interrupted"
 
 
 def test_mismatched_draft(client):
@@ -257,9 +266,11 @@ def test_model_usage_only_reaches_metrics(client):
     assert "usage" not in str(reply)
     thread = reply[0]["thread"]
     assert "usage" not in client.get(f"/v1/threads/{thread}").json()[0]["result"]
-    assert "usage" not in client.app.state.store.history(thread)[0]["result"]
+    assert "usage" not in client.app.state.store.chats.history(thread)[0]["result"]
     with client.app.state.store.db() as db:
-        assert db.execute("SELECT count(*) FROM usage").fetchone()[0] == 0
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name IN ('usage','response_times')"
+        ).fetchone()
     body = client.get("/metrics").text
     assert "withheld" not in body
     assert "bok_model_tokens_total{" in body
@@ -292,11 +303,11 @@ def test_refuse_reply_to_truncated_email(client):
     assert not client.get("/v1/search?kind=draft").json()
 
 
-def test_calendar_links_require_exact_participant(client):
+def test_calendar_links_require_exact_participant(before_setup):
     from datetime import date, timedelta
 
     when = (date.today() + timedelta(days=20)).isoformat()
-    db = client.app.state.store
+    db = before_setup.app.state.store
     db.put(
         [
             {
@@ -324,7 +335,7 @@ def test_calendar_links_require_exact_participant(client):
             ],
         ]
     )
-    assert [r["id"] for r in client.get("/v1/related/email").json()] == ["0"]
+    assert [r["id"] for r in before_setup.get("/v1/related/email").json()] == ["0"]
 
 
 def test_receipt_permissions(client):
@@ -333,9 +344,8 @@ def test_receipt_permissions(client):
     assert not client.put("/v1/receipts?enabled=false").json()["enabled"]
 
 
-def test_home_and_real_attachment_window(client):
-    db = client.app.state.store
-    events(client, question="The train window")
+def test_home_and_real_attachment_window(before_setup):
+    db = before_setup.app.state.store
     rows = [
         {
             "id": str(i),
@@ -377,13 +387,15 @@ def test_home_and_real_attachment_window(client):
         ]
     )
     db.put(rows)
-    assert [i["id"] for i in client.get("/v1/search?kind=attach").json()] == ["z"]
-    assert client.get("/v1/search?kind=attach&q=Train").json()[0]["kind"] == "event"
-    assert client.get("/v1/search").json()[0]["kind"] != "event"
-    home = client.get("/v1/home").json()
+    assert [i["id"] for i in before_setup.get("/v1/search?kind=attach").json()] == ["z"]
+    assert before_setup.get("/v1/search?kind=attach&q=Train").json()[0]["kind"] == "event"
+    assert before_setup.get("/v1/search").json()[0]["kind"] != "event"
+    assert before_setup.post("/v1/setup/finish", json={}).json()["complete"]
+    events(before_setup, question="The train window")
+    home = before_setup.get("/v1/home").json()
     assert home["recent"][0]["title"] == "Week"
     assert not home["recent"][0]["body"] and not home["shelf"]["items"]
-    e = events(client, attach=["z"])
+    e = events(before_setup, attach=["z"])
     assert e[-1]["attachmentTitle"] == "Yes"
 
 
@@ -408,8 +420,8 @@ def test_match_in_long_answer(client):
     d = client.app.state.store
     turn = str(uuid4())
     thread = str(uuid4())
-    d.begin(turn, thread, "A story")
-    d.finish(
+    d.chats.begin(turn, thread, "A story")
+    d.chats.finish(
         turn, "Moon " * 300 + "A rather unexpected sunflower in the rain", {"status": "complete"}
     )
     row = client.get("/v1/search", params={"kind": "chat", "q": "SUNFLOWER"}).json()[0]
@@ -461,7 +473,7 @@ def test_restore_fictional_library_while_database_is_open(client, tmp_path):
         "```jsx\nfunction Answer(){}\n```",
     ],
 )
-def test_invalid_draft_stops_before_save(tmp_path, payload, fake_model):
+def test_invalid_draft_stops_before_save(tmp_path, payload, fake_model, onboarded):
     async def runner(mode, query, prompt, **options):
         yield {"type": "delta", "text": payload}
 
@@ -484,11 +496,11 @@ def test_invalid_draft_stops_before_save(tmp_path, payload, fake_model):
     with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as client:
         result = events(client, draft_for="source")
         assert result[-1]["type"] == "error"
-        assert db.existing(result[0]["turn"])["result"]["status"] == "interrupted"
+        assert db.chats.existing(result[0]["turn"])["result"]["status"] == "interrupted"
         assert not db.search("", "draft", 10, 0)
 
 
-def test_first_output_counts_canvas_and_uses_auto_provider(tmp_path, fake_model):
+def test_first_output_counts_canvas_and_uses_auto_provider(tmp_path, fake_model, onboarded):
     async def runner(mode, query, prompt, **options):
         yield {
             "type": "tool",
@@ -516,7 +528,7 @@ def test_first_output_counts_canvas_and_uses_auto_provider(tmp_path, fake_model)
         )
 
 
-def test_model_defaults_and_one_off_override(tmp_path, monkeypatch, fake_model):
+def test_model_defaults_and_one_off_override(tmp_path, monkeypatch, fake_model, onboarded):
     from parallax import api
 
     monkeypatch.setattr(routing, "DEFAULT_MODEL", "gpt-6.1-terra")
@@ -537,12 +549,15 @@ def test_model_defaults_and_one_off_override(tmp_path, monkeypatch, fake_model):
     fake_model(runner)
     app = make_app(tmp_path, KEY)
     with TestClient(app, headers={"Authorization": "Bearer " + KEY}) as client:
-        original = client.get("/v1/models").json()["defaults"]
-        assert set(original.values()) == {"gpt-6.1-terra"}
-        assert client.put("/v1/models/mail", json={"model": "no-such-model"}).status_code == 422
+
+        def task(response, name):
+            return next(row for row in response.json()["tasks"] if row["task"] == name)
+
+        assert task(client.get("/v1/models"), "chat")["effective"]["model"] == "gpt-6.1-terra"
+        assert client.put("/v1/models/draft", json={"model": "no-such-model"}).status_code == 422
         assert client.put("/v1/models/other", json={"model": "example"}).status_code == 404
-        changed = client.put("/v1/models/mail", json={"model": "example"}).json()["defaults"]
-        assert changed == {**original, "mail": "example"}
+        changed = task(client.put("/v1/models/draft", json={"model": "example"}), "draft")
+        assert changed["overrides"] == {"model": "example"}
         app.state.store.put(
             [
                 {
@@ -562,7 +577,7 @@ def test_model_defaults_and_one_off_override(tmp_path, monkeypatch, fake_model):
         assert events(client, draft_for="mail", model="gpt-6.1-terra", effort="high")[-1]["draft"]
         assert sent[-1]["model"] == "gpt-6.1-terra"
         assert sent[-1]["effort"] == "high"
-        assert client.get("/v1/models").json()["defaults"] == changed
+        assert task(client.get("/v1/models"), "draft") == changed
         assert events(client, attach=["mail"])[-1]["type"] == "done"
         assert sent[-1]["search"] is True
         assert sent[-1]["model"] == "gpt-6.1-terra"
@@ -573,7 +588,8 @@ def test_model_defaults_and_one_off_override(tmp_path, monkeypatch, fake_model):
                 ).status_code
                 == 422
             )
-    assert routing.defaults(make_app(tmp_path, KEY).state.store) == changed
+    with TestClient(make_app(tmp_path, KEY), headers={"Authorization": "Bearer " + KEY}) as client:
+        assert task(client.get("/v1/models"), "draft") == changed
 
 
 @pytest.mark.asyncio
@@ -625,7 +641,9 @@ def test_codex_diagnostics_are_specific_and_sanitized():
         assert "private text" not in message
 
 
-def test_web_search_does_not_change_provider_or_leak_usage(tmp_path, fake_model, monkeypatch):
+def test_web_search_does_not_change_provider_or_leak_usage(
+    tmp_path, fake_model, monkeypatch, onboarded
+):
     monkeypatch.setattr(metrics, "_models", set())
 
     async def runner(mode, question, prompt, **options):

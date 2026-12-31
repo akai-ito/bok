@@ -18,8 +18,6 @@ from . import chat_images, setup, tools_files
 from .mail import identifier
 
 STATUS = "WhatsApp history"
-KEY = "whatsapp.history"
-PASS = "whatsapp.last_pass"
 PAGE_SIZE = 1000
 
 
@@ -37,9 +35,6 @@ class Anchor(NamedTuple):
     timestamp: int
 
 
-CURSOR = "whatsapp.cursor."
-
-
 def remember(db, anchors):
     # Keep only one real provider cursor per conversation. No private routing
     # identifiers belong in library items, model payloads or logs.
@@ -48,10 +43,11 @@ def remember(db, anchors):
             if not anchor.mid or not anchor.chat.endswith(("@s.whatsapp.net", "@lid", "@g.us")):
                 continue
             conn.execute(
-                """INSERT INTO preferences VALUES(?,?)
-                ON CONFLICT(key) DO UPDATE SET value=excluded.value
-                WHERE json_extract(excluded.value,'$[3]') < json_extract(preferences.value,'$[3]')""",
-                (CURSOR + identifier("WhatsApp", anchor.chat), json.dumps(anchor)),
+                """INSERT INTO whatsapp_cursors(chat_id,address,message_id,outgoing,timestamp) VALUES(?,?,?,?,?)
+                ON CONFLICT(chat_id) DO UPDATE SET address=excluded.address, message_id=excluded.message_id,
+                    outgoing=excluded.outgoing,timestamp=excluded.timestamp
+                WHERE excluded.timestamp < whatsapp_cursors.timestamp""",
+                (identifier("WhatsApp", anchor.chat), *anchor),
             )
 
 
@@ -90,7 +86,7 @@ def anchors(db):
     chats, latest, earliest, missing_media = set(), {}, {}, set()
     with db.db() as conn:
         for mid, date, meta in conn.execute(
-            "SELECT id,date,meta FROM records WHERE kind='message' AND source='WhatsApp' ORDER BY date DESC"
+            "SELECT id,date,meta FROM messages WHERE kind='message' AND source='WhatsApp' ORDER BY date DESC"
         ):
             fields = json.loads(meta)
             chats.add(fields["chat"])
@@ -109,8 +105,10 @@ def anchors(db):
     # A page immediately before a newer message can restore a previously lost file reference.
     plan = {j: latest[j] if j in missing_media else earliest[j] for j in latest}
     with db.db() as conn:
-        for row in conn.execute("SELECT value FROM preferences WHERE key GLOB 'whatsapp.cursor.*'"):
-            cursor = Anchor(*json.loads(row[0]))
+        for row in conn.execute(
+            "SELECT address,message_id,outgoing,timestamp FROM whatsapp_cursors"
+        ):
+            cursor = Anchor(row[0], row[1], bool(row[2]), row[3])
             if identifier("WhatsApp", cursor.chat) in chats and (
                 cursor.chat not in plan or cursor.timestamp <= plan[cursor.chat].timestamp
             ):
@@ -125,10 +123,14 @@ class History:
         self.files = asyncio.Semaphore(2)
 
     async def restore_files(self, entries):
+        from . import archive
+        from .database import files
         from .sources import download, history_cutoff, wa_content
 
         for row, payload in entries:
             if "media" not in row["meta"]:
+                continue
+            if archive.recording(row) and not archive.requested(self.db, row):
                 continue
             async with self.files:
                 config = setup.load(self.home)
@@ -157,7 +159,7 @@ class History:
                 # Never replace a live edit, metadata correction, or a file already saved.
                 with self.db.db() as conn:
                     changed = conn.execute(
-                        """UPDATE records SET body=?,meta=json_set(meta,'$.media',json(?))
+                        """UPDATE messages SET body=?,meta=json_set(meta,'$.media',json(?))
                         WHERE id=? AND body=? AND json_extract(meta,'$.media.path') IS NULL
                         AND json_extract(meta,'$.media.bytes')=?""",
                         (
@@ -168,6 +170,8 @@ class History:
                             media["bytes"],
                         ),
                     ).rowcount
+                    if changed and row["meta"]["media"].get("path"):
+                        files.recovered(conn, row["id"])
                 if not changed and (path := row["meta"]["media"].get("path")):
                     tools_files.remove_export(self.home, path)
 
@@ -205,8 +209,7 @@ class History:
         pending, total = await asyncio.to_thread(anchors, self.db)
         unanchored = total - len(pending)
         with self.db.db() as conn:
-            saved = conn.execute("SELECT value FROM preferences WHERE key=?", (KEY,)).fetchone()
-        completed = json.loads(saved[0]) if saved else {}
+            completed = dict(conn.execute("SELECT chat_id,scope FROM whatsapp_history"))
         pending = deque(
             a for a in pending if completed.get(identifier("WhatsApp", a.chat)) != setting
         )
@@ -264,11 +267,11 @@ class History:
                 oldest and oldest.timestamp < cutoff.timestamp()
             ):
                 done += 1
-                completed[identifier("WhatsApp", anchor.chat)] = setting
+                chat_id = identifier("WhatsApp", anchor.chat)
                 with self.db.db() as conn:
                     conn.execute(
-                        "INSERT OR REPLACE INTO preferences VALUES(?,?)",
-                        (KEY, json.dumps(completed)),
+                        "INSERT OR REPLACE INTO whatsapp_history(chat_id,scope) VALUES(?,?)",
+                        (chat_id, setting),
                     )
             elif oldest and not chat.ephemeralExpiration:
                 remember(self.db, [oldest])
@@ -288,7 +291,9 @@ class History:
         # changes without restarting the client or repeatedly requesting denied pages.
         await asyncio.sleep(6)
         with self.db.db() as conn:
-            saved = conn.execute("SELECT value FROM preferences WHERE key=?", (PASS,)).fetchone()
+            saved = conn.execute(
+                "SELECT scope FROM history_scopes WHERE provider='whatsapp'"
+            ).fetchone()
         previous = saved[0] if saved else None
         while True:
             try:
@@ -303,7 +308,8 @@ class History:
                     if scope == "none" or setup.load(self.home)["history"] == scope:
                         with self.db.db() as conn:
                             conn.execute(
-                                "INSERT OR REPLACE INTO preferences VALUES(?,?)", (PASS, scope)
+                                "INSERT OR REPLACE INTO history_scopes(provider,scope) VALUES('whatsapp',?)",
+                                (scope,),
                             )
             except Exception as exc:  # noqa: BLE001 - never expose provider payloads or stop live delivery
                 if getattr(exc, "sqlite_errorcode", None) in (

@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from parallax import books, discoveries
 from parallax import discovery_art as art
 from parallax import discovery_context as context
+from parallax.database import discoveries as articles
 from parallax.models import Task
 from parallax.prompts import discoveries as prompts
 
@@ -311,7 +312,7 @@ def apply(db, previous, picture):
     key = previous["id"]
     with db.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        current = conn.execute("SELECT * FROM records WHERE id=?", (key,)).fetchone()
+        current = conn.execute("SELECT * FROM discovery_items WHERE id=?", (key,)).fetchone()
         row = db.unpack(current) if current else None
         if not eligible(row):
             return False
@@ -329,8 +330,7 @@ def apply(db, previous, picture):
         info["images"] = [picture]
         if book := info.get("book"):
             book["gaps"] = [gap for gap in book.get("gaps", []) if gap != COVER_GAP]
-        conn.execute("UPDATE records SET meta=? WHERE id=?", (json.dumps(meta), key))
-        discoveries.refresh_saved(conn, key, meta)
+        articles.store(conn, row)
         return True
 
 
@@ -338,12 +338,9 @@ def due(db, now):
     """One persistent retry schedule per discovery. No contents or URLs in the queue."""
     with db.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("""CREATE TABLE IF NOT EXISTS discovery_art_attempts(
-            id TEXT PRIMARY KEY, attempts INTEGER NOT NULL, retry REAL NOT NULL
-        )""")
         current = conn.execute(
             """
-            SELECT r.*,coalesce(a.attempts,0) AS attempts FROM records r
+            SELECT r.*,coalesce(a.attempts,0) AS attempts FROM discovery_items r
             LEFT JOIN discovery_art_attempts a ON r.id=a.id
             WHERE r.kind='discovery' AND coalesce(a.attempts,0)<3 AND coalesce(a.retry,0)<=?
             AND json_extract(meta,'$.state') IS NOT 'dismissed'
@@ -357,7 +354,7 @@ def due(db, now):
         ).fetchone()
         if current:
             row = db.unpack(current)
-            count = row.pop("attempts")
+            count = current["attempts"]
             conn.execute(
                 "INSERT OR REPLACE INTO discovery_art_attempts VALUES(?,?,?)",
                 (row["id"], count + 1, now + (6 if not count else 48) * 3600),

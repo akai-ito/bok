@@ -5,7 +5,7 @@ import hashlib
 import json
 import time
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from parallax import models
-from parallax.models import Model, ModelError, Task, routing, studio
+from parallax.models import Model, ModelError, Provider, Task, preferences, routing, studio
 from parallax.models.codex import citations
 from parallax.prompts import ASSISTANT, TASK, render
 from parallax.prompts import chat as prompts
@@ -94,7 +94,7 @@ def replay_events(chat, old, binding):
 def conversation_context(db, thread, chat):
     if chat.temporary:
         return [p.model_dump() for p in chat.previous]
-    turns = db.conversation_history(thread)
+    turns = db.chats.conversation_history(thread)
     return [
         {
             "question": turn["question"],
@@ -181,7 +181,8 @@ class Turn:
     assistant: agent.Assistant | None
     origin: dict | None
     payload: dict
-    selected: str
+    selected: Model
+    options: preferences.Effective
     text_only: bool
     native: bool
 
@@ -189,7 +190,7 @@ class Turn:
     def id(self):
         return str(self.chat.turn)
 
-    async def stage_uploads(self, home, result, staged):
+    async def stage_uploads(self, db, result, staged):
         decoded = self.decoded
         if not decoded:
             return self.assistant
@@ -199,7 +200,7 @@ class Turn:
                 for i, (name, data) in enumerate(decoded)
             ]
         else:
-            write = asyncio.create_task(asyncio.to_thread(uploads.save, home, decoded, staged))
+            write = asyncio.create_task(asyncio.to_thread(uploads.save, db, decoded, staged))
             try:
                 files = await asyncio.shield(write)
             except asyncio.CancelledError:
@@ -224,18 +225,18 @@ class Turn:
         )
         stream = models.stream(
             task=Task.DRAFT if chat.draft_for else Task.CHAT,
-            model=routing.selected(chat.mode, self.selected, effort=chat.effort),
+            model=self.selected,
             input=prompt.input,
             instructions=prompt.instructions,
             base_instructions=ASSISTANT,
             query=chat.question,
-            web_search=not chat.draft_for,
+            web_search=self.options.web_search,
             codex_web_instructions="" if chat.draft_for else render("chat/web.md"),
             tools=actor,
             recent=routing.recent_context(previous) if not chat.draft_for else [],
             structured=self.native,
             steering=None if chat.draft_for else steering,
-            timeout_seconds=1200,
+            timeout_seconds=self.options.timeout_seconds,
         )
         if self.native:
             return canvas.events(stream, self.id, self.payload.get("current_view"))
@@ -298,13 +299,15 @@ class LiveReply:
 async def name_chat(db, thread, provisional, question, answer):
     try:
         prompt = prompts.title(question=question, answer=answer)
+        options = preferences.resolve(db, Task.CHAT_TITLE)
         text = await models.generate(
             task=Task.CHAT_TITLE,
-            model=Model.studio(reasoning="off"),
+            model=options.selected(),
             instructions=prompt.instructions,
             base_instructions=TASK,
             input=prompt.input,
-            timeout_seconds=25,
+            timeout_seconds=options.timeout_seconds,
+            max_attempts=options.max_attempts,
         )
         title = text.strip(' \t\n"“”.')
         if (
@@ -410,7 +413,7 @@ class ChatService:
     def resume(self, turn: str) -> LiveReply | list[dict]:
         if reply := self.live.get(turn):
             return reply
-        saved = self.db.existing(turn)
+        saved = self.db.chats.existing(turn)
         if not saved:
             raise HTTPException(404)
         if saved["result"].get("status") != "complete":
@@ -421,7 +424,7 @@ class ChatService:
     async def steer(self, turn: str, item: dict):
         reply = self.live.get(turn)
         if not reply:
-            saved = self.db.existing(turn)
+            saved = self.db.chats.existing(turn)
             items = saved["result"].get("steers", []) if saved else []
             if item in items:
                 return items
@@ -444,7 +447,7 @@ class ChatService:
         binding = chat.binding(decoded)
         if turn in self.live:
             raise HTTPException(409, "This question is already running.")
-        if old := self.db.existing(turn):
+        if old := self.db.chats.existing(turn):
             return replay_events(chat, old, binding)
         thread = str(chat.thread or uuid4())
         if thread in self.active:
@@ -456,15 +459,30 @@ class ChatService:
         home, db = self.home, self.db
         previous = conversation_context(db, thread, chat)
         settings = setup.load(home)
+        task = Task.DRAFT if chat.draft_for else Task.CHAT
+        changes = {}
+        if "mode" in chat.model_fields_set or chat.model:
+            changes["provider"] = chat.mode
+        if chat.model:
+            changes["model"] = chat.model
+        if chat.effort:
+            changes["reasoning"] = chat.effort
+        try:
+            options = preferences.resolve(db, task, turn=preferences.Overrides(**changes))
+        except ValueError as exc:
+            raise HTTPException(422, "Choose a supported model and reasoning level.") from exc
+        selected = options.selected()
+        if selected.provider == Provider.AUTO:
+            route = preferences.resolve(db, Task.ROUTING)
+            selected = replace(selected, routing_timeout_seconds=route.timeout_seconds)
         assistant = (
-            agent.Assistant(home, db, str(chat.turn), draft=bool(chat.draft_for))
+            agent.Assistant(
+                home, db, str(chat.turn), draft=bool(chat.draft_for), allow_shell=options.shell
+            )
             if settings["complete"] and not chat.temporary
             else None
         )
         docs, origin = await documents(chat, db, self.source_item, assistant)
-        if assistant and chat.draft_for and "mode" not in chat.model_fields_set and not chat.model:
-            chat.mode = settings["mail_model"]
-        selected = chat.model or routing.defaults(db)["mail" if chat.draft_for else "chat"]
         text_only = bool(chat.draft_for) or canvas.text_request(chat.question)
         native = chat.native_answers and not text_only
         prior_view = None
@@ -479,6 +497,7 @@ class ChatService:
             prior_view = canvas.context(db, thread, chat.edits)
         payload = {"prior": previous, "sources": docs}
         if not chat.temporary:
+            payload.update(setup.names(settings))
             memory = personal.notes(db)
             if (chat.draft_for or assistant) and memory.voice:
                 payload["owner_writing_preferences"] = memory.voice
@@ -500,6 +519,7 @@ class ChatService:
             origin=origin,
             payload=payload,
             selected=selected,
+            options=options,
             text_only=text_only,
             native=native,
         )
@@ -509,12 +529,12 @@ class ChatService:
         if (
             turn.thread in self.active
             or turn.id in self.live
-            or (not turn.chat.temporary and self.db.existing(turn.id))
+            or (not turn.chat.temporary and self.db.chats.existing(turn.id))
         ):
             raise HTTPException(409, "This turn is already in progress or complete.")
         reply = LiveReply()
         if not turn.chat.temporary:
-            self.db.begin(turn.id, turn.thread, turn.chat.question)
+            self.db.chats.begin(turn.id, turn.thread, turn.chat.question)
         self.live[turn.id] = reply
         self.active.add(turn.thread)
 
@@ -524,9 +544,9 @@ class ChatService:
             if not turn.chat.temporary:
                 partial = "" if turn.chat.draft_for else reply.partial_answer()
                 if partial or reply.steering.items:
-                    self.db.interrupt(turn.id, partial, reply.steering.items)
+                    self.db.chats.interrupt(turn.id, partial, reply.steering.items)
                 else:
-                    self.db.interrupt(turn.id)
+                    self.db.chats.interrupt(turn.id)
 
         def finished(task):
             reply.changed.set()
@@ -547,8 +567,8 @@ class ChatService:
         staged = ExitStack()
         try:
             yield {"type": "start", "thread": turn.thread, "turn": turn.id}
-            async with self.slots, asyncio.timeout(1200):
-                actor = await turn.stage_uploads(self.home, answer.result, staged)
+            async with self.slots, asyncio.timeout(turn.options.timeout_seconds):
+                actor = await turn.stage_uploads(self.db, answer.result, staged)
                 async for event in turn.run(actor, steering):
                     visible = answer.observe(event)
                     if visible is not None:
@@ -575,7 +595,7 @@ class ChatService:
         if turn.chat.draft_for:
             draft = self.make_draft(turn.chat.draft_for, turn.origin, text)
             result["draft"] = draft["id"]
-        provisional = self.db.finish(
+        provisional = self.db.chats.finish(
             turn.id, text, result | {"binding": turn.binding}, draft, answer.title
         )
         # Commit file ownership only once history and the optional draft are durable.

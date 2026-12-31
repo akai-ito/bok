@@ -39,7 +39,7 @@ def letter(key):
 
 
 @pytest.fixture()
-async def phone(tmp_path, fake_model):
+async def phone(tmp_path, fake_model, onboarded):
     prompts = []
     paused = asyncio.Event()
 
@@ -74,16 +74,16 @@ async def test_cancel_releases_thread_without_polluting_next_prompt(phone):
     pending = asyncio.create_task(client.post("/v1/chat", json=request))
     try:
         await asyncio.wait_for(paused.wait(), timeout=3)
-        assert db.existing(turn)["result"]["status"] == "pending"
+        assert db.chats.existing(turn)["result"]["status"] == "pending"
         assert (await client.post("/v1/chat", json=followup)).status_code == 409
     finally:
         pending.cancel()
         with pytest.raises(asyncio.CancelledError):
             await pending
     # A lost subscriber isn't a request to stop the search.
-    assert db.existing(turn)["result"]["status"] == "pending"
+    assert db.chats.existing(turn)["result"]["status"] == "pending"
     assert (await client.delete(f"/v1/turns/{turn}/generation")).status_code == 204
-    assert db.existing(turn)["result"]["status"] == "interrupted"
+    assert db.chats.existing(turn)["result"]["status"] == "interrupted"
     assert chat_outcomes() - before == {"cancelled": 1}
     response = await client.post("/v1/chat", json=followup)
     assert response.status_code == 200
@@ -94,8 +94,8 @@ async def test_cancel_releases_thread_without_polluting_next_prompt(phone):
 async def test_retry_of_a_typed_turn_saved_before_dictation_retirement(phone):
     client, db, prompts, _ = phone
     turn = str(uuid4())
-    db.begin(turn, str(uuid4()), "Plan a walk")
-    db.finish(
+    db.chats.begin(turn, str(uuid4()), "Plan a walk")
+    db.chats.finish(
         turn,
         "Head west",
         {
@@ -133,12 +133,14 @@ async def test_retry_finishes_while_first_request_loads_an_attachment(phone, mon
         release.set()
     assert (await first).status_code == 409
     assert len(prompts) == 1
-    assert db.existing(turn)["answer"] == "Ready"
+    assert db.chats.existing(turn)["answer"] == "Ready"
     assert (await client.post("/v1/chat", json=request)).status_code == 200
     assert len(prompts) == 1
 
 
-async def test_stop_keeps_only_revised_text_and_acknowledged_followups(tmp_path, fake_model):
+async def test_stop_keeps_only_revised_text_and_acknowledged_followups(
+    tmp_path, fake_model, onboarded
+):
     ready, resume, revised = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def run(*args, steering, **options):
@@ -180,7 +182,7 @@ async def test_stop_keeps_only_revised_text_and_acknowledged_followups(tmp_path,
         assert (await client.delete(f"/v1/threads/{thread}")).status_code == 200
 
 
-async def test_disconnect_then_resume_same_generation(tmp_path, fake_model):
+async def test_disconnect_then_resume_same_generation(tmp_path, fake_model, onboarded):
     progress, release = asyncio.Event(), asyncio.Event()
     calls = []
 
@@ -225,7 +227,7 @@ async def test_disconnect_then_resume_same_generation(tmp_path, fake_model):
 
 
 @pytest.mark.parametrize("temporary", [True, False])
-async def test_finishes_with_no_connected_client(tmp_path, temporary, fake_model):
+async def test_finishes_with_no_connected_client(tmp_path, temporary, fake_model, onboarded):
     before = chat_outcomes()
     started = asyncio.Event()
     release = asyncio.Event()
@@ -258,9 +260,9 @@ async def test_finishes_with_no_connected_client(tmp_path, temporary, fake_model
     await asyncio.wait_for(finished.wait(), timeout=3)
     db = app.state.store
     if temporary:
-        assert db.existing(turn) is None
+        assert db.chats.existing(turn) is None
     else:
-        row = db.existing(turn)
+        row = db.chats.existing(turn)
         assert row["result"]["status"] == "complete" and row["answer"] == "In progress. Finished."
     assert chat_outcomes() - before == {"success": 1}
 
@@ -272,7 +274,7 @@ async def test_temporary_turn_has_no_reconnect_record(phone):
         "/v1/chat", json={"turn": turn, "question": "Hello", "temporary": True}
     )
     assert result.status_code == 200
-    assert db.existing(turn) is None
+    assert db.chats.existing(turn) is None
     assert (await client.get(f"/v1/turns/{turn}/stream")).status_code == 404
 
 
@@ -288,8 +290,8 @@ async def test_partial_draft_fails_without_saving_or_leaking_error(phone):
         "error",
     ]
     assert "internal diagnostic" not in response.text
-    assert db.existing(turn)["result"]["status"] == "interrupted"
-    assert db.existing(turn)["answer"] == ""
+    assert db.chats.existing(turn)["result"]["status"] == "interrupted"
+    assert db.chats.existing(turn)["answer"] == ""
     assert (await client.get("/v1/search?kind=draft")).json() == []
     assert (await client.post("/v1/chat", json=request)).status_code == 409
 
@@ -411,9 +413,9 @@ async def test_late_update_cannot_recreate_draft(phone, monkeypatch, destination
         if k == key:
             with db.db() as conn:
                 if destination == "deleted":
-                    conn.execute("DELETE FROM records WHERE id=?", (k,))
+                    conn.execute("DELETE FROM drafts WHERE id=?", (k,))
                 else:
-                    conn.execute("UPDATE records SET kind='queued' WHERE id=?", (k,))
+                    conn.execute("UPDATE drafts SET kind='queued' WHERE id=?", (k,))
         return original
 
     monkeypatch.setattr(db, "get", finish_while_editing)
@@ -434,7 +436,7 @@ async def test_error_recording_interruption_releases_chat(phone, monkeypatch):
         raise OSError("write failed")
 
     with monkeypatch.context() as patch:
-        patch.setattr(db, "interrupt", unavailable)
+        patch.setattr(db.chats, "interrupt", unavailable)
         with pytest.raises(OSError, match="write failed"):
             await client.post("/v1/chat", json={"thread": thread, "question": "Hello"})
     res = await client.post("/v1/chat", json={"thread": thread, "question": "Another question"})
@@ -487,7 +489,7 @@ async def test_metrics_show_stops_and_work_without_source_data(phone):
         assert "parallax_stopped_sources 1.0" in report
         assert "private" not in report.lower()
     finally:
-        turn = db.history(db.recent_chats(1)[0]["id"])[-1]
+        turn = db.chats.history(db.chats.recent(1)[0]["id"])[-1]
         await client.delete("/v1/turns/" + turn["id"] + "/generation")
         await request
     db.status("Private name", 1, "Synced")

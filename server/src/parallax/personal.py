@@ -87,7 +87,7 @@ def install(app, home, db):
             raise HTTPException(422, "Invalid notification token.")
         with db.db() as c:
             c.execute(
-                "INSERT OR REPLACE INTO preferences VALUES('personal.push',?)",
+                "INSERT OR REPLACE INTO push_devices VALUES('iphone',?)",
                 (json.dumps({"token": token, "sandbox": device.sandbox, "preview_key": key}),),
             )
         return {"enabled": True}
@@ -95,13 +95,13 @@ def install(app, home, db):
     @app.delete("/v1/push")
     def remove():
         with db.db() as c:
-            c.execute("DELETE FROM preferences WHERE key='personal.push'")
+            c.execute("DELETE FROM push_devices WHERE device='iphone'")
         return {"enabled": False}
 
     @app.get("/v1/updates")
     def updates():
         with db.db() as c:
-            row = c.execute("""SELECT thread,date,id FROM turns WHERE thread=(SELECT value FROM preferences WHERE key='updates.thread') AND json_extract(result, '$.update')=1
+            row = c.execute("""SELECT thread,date,id FROM turns WHERE thread=(SELECT id FROM chats WHERE kind='updates') AND json_extract(result, '$.update')=1
                           ORDER BY date DESC LIMIT 1""").fetchone()
         if not row:
             raise HTTPException(404, "No updates yet.")
@@ -162,7 +162,7 @@ def alert(db, device, thread, result):
 
 def notify(db, thread=None, *, result=None):
     with db.db() as c:
-        rec = c.execute("SELECT value FROM preferences WHERE key='personal.push'").fetchone()
+        rec = c.execute("SELECT registration FROM push_devices WHERE device='iphone'").fetchone()
     if not rec:
         return
     try:
@@ -189,7 +189,7 @@ def notify(db, thread=None, *, result=None):
         if response.status_code == 410:
             with db.db() as c:
                 c.execute(
-                    "DELETE FROM preferences WHERE key='personal.push' AND value=?", (rec[0],)
+                    "DELETE FROM push_devices WHERE device='iphone' AND registration=?", (rec[0],)
                 )
         if response.status_code != 200:
             db.stopped("Push", "Apple response " + str(response.status_code))

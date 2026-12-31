@@ -40,7 +40,7 @@ def test_old_directory_cannot_silently_start_an_empty_service(tmp_path):
 
 def test_failed_upgrade_rolls_back_ddl_and_data(tmp_path, monkeypatch):
     db = Store(tmp_path)
-    db.begin("first", "chat", "An existing question")
+    db.chats.begin("first", "chat", "An existing question")
 
     def fail(config, target):
         connection = config.attributes["connection"]
@@ -53,7 +53,7 @@ def test_failed_upgrade_rolls_back_ddl_and_data(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="injected failure"):
             Store(tmp_path)
     reopened = Store(tmp_path)
-    assert reopened.existing("first")["question"] == "An existing question"
+    assert reopened.chats.existing("first")["question"] == "An existing question"
     assert not inspect(reopened.engine).has_table("interrupted")
     with db.db() as conn:
         conn.execute("UPDATE alembic_version SET version_num='future'")

@@ -77,3 +77,31 @@ def articles(conn: Connection, origins: list[str] | None):
            ORDER BY d.date DESC""",
         (None if origins is None else 1, json.dumps(origins)),
     )
+
+
+def respond(conn: Connection, key: str, action: str, *, when: str) -> bool:
+    """Change the reader's choice without rewriting an article or its origins."""
+    conn.execute("BEGIN IMMEDIATE")
+    if action == "saved":
+        if not conn.execute("SELECT 1 FROM discoveries WHERE id=?", (key,)).fetchone():
+            return False
+        conn.execute("UPDATE discoveries SET dismissed=0 WHERE id=?", (key,))
+        save(conn, key, when)
+        return True
+    if action in ("love", "unlove"):
+        changed = conn.execute(
+            """UPDATE discoveries SET loved=? WHERE id=? AND NOT dismissed
+               AND NOT coalesce(json_extract(content,'$.restricted'),0)""",
+            (action == "love", key),
+        )
+    elif action == "dismissed":
+        changed = conn.execute(
+            """UPDATE discoveries SET dismissed=1 WHERE id=?
+               AND NOT EXISTS (SELECT 1 FROM saved_items WHERE discovery_id=?)""",
+            (key, key),
+        )
+    elif action in ("read", "unread", "later", "hidden"):
+        changed = conn.execute("UPDATE discoveries SET reading_status=? WHERE id=?", (action, key))
+    else:
+        raise ValueError("Unknown reading action")
+    return bool(changed.rowcount)
