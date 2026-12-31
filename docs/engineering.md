@@ -32,6 +32,17 @@ From `server/`, create a disposable store with
 - **Pending mail archive** consumes the sample draft. Run it last. **App icon** starts and ends on Listening.
 - Live reply, stop, history and model selection tests require their configured models. Reinstall tests belong on a disposable simulator.
 
+## Chat lifecycle
+
+[api.py](../server/src/parallax/api.py) bounds and validates requests and sends newline-delimited
+JSON. [chat.py](../server/src/parallax/chat.py) owns each turn. Chat and calls share the same set
+of active threads so they cannot answer on top of each other.
+
+A subscriber can disconnect while the server keeps working. Rejoining reads the existing stream.
+Stopping cancels the producer. A completed retry reads the stored answer without invoking another
+model. Keep the [retry contract](contract.md#streaming-and-retries) compatible with saved turns.
+Exercise these paths with `uv run --frozen pytest tests/test_resilience.py` in `server/`.
+
 ## Interactive answers
 
 Chat and calls share the [JSX catalog](../server/visual-lab/components.json),

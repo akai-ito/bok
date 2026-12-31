@@ -1,4 +1,4 @@
-from parallax import api, engine, routing
+from parallax import chat, engine, routing
 from parallax.store import Store
 
 
@@ -13,7 +13,7 @@ async def test_subject_after_vague_question_and_preserve_user_rename(tmp_path, m
 
     monkeypatch.setattr(routing, "local", studio)
     for expected in ["Museum of History", "Mine"]:
-        await api.name_chat(db, "c", provisional, "What is this?", "A small museum")
+        await chat.name_chat(db, "c", provisional, "What is this?", "A small museum")
         with db.db() as conn:
             assert conn.execute("SELECT title FROM chats WHERE id='c'").fetchone()[0] == expected
             conn.execute("UPDATE chats SET title='Mine' WHERE id='c'")
