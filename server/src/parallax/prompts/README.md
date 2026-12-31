@@ -44,27 +44,32 @@ settings, tool schemas, provider-supplied context and any real account data.
 
 ## What goes where
 
-| Bok argument | [Codex](../models/codex.py) | [Studio](../models/studio.py) |
-| --- | --- | --- |
-| `base_instructions` | `thread/start.baseInstructions` replaces the default base for that thread | First part of the system message |
-| `instructions` | `thread/start.developerInstructions` | Remaining system instructions |
-| `input` | Text item in `turn/start.input` | User message |
-| `response_type` when a Pydantic model | `turn/start.outputSchema` | `format` |
+Both hosted and Studio text models use the same ephemeral Codex thread.
+The CLI previews show the same sections for either choice.
 
-Codex can add its own runtime context. An override is scoped to a single ephemeral
-thread and leaves the machine's Codex configuration alone. Realtime voice has its
-own opening message because it starts separately from the Codex thread.
+| Bok argument | Codex app-server field |
+| --- | --- |
+| `base_instructions` | `thread/start.baseInstructions` replaces the default base for this thread |
+| `instructions` | `thread/start.developerInstructions` also includes enabled tool instructions |
+| `input` | Text item in `turn/start.input` |
+| `response_type` | Pydantic schema in `turn/start.outputSchema` |
+| `tools` | The assistant catalogue becomes `thread/start.dynamicTools` |
+
+Codex can add runtime context. Native web search is available only with the hosted
+provider. An eligible Studio chat gets the filtered public lookup tool instead.
+Both paths use Codex shell controls when the owner enables full access.
+Realtime voice has its own opening message because it starts a live session.
 
 ## Editing
 
 1. Put fixed prose in Markdown. Use `.md.j2` for a genuine variation, such as whether
-   a search tool is available. Missing template variables fail during rendering.
+   a search tool is available. Add new assistant tools to the shared catalogue once.
 2. Describe the task, the meaning of its input, and what makes a useful result.
    Share a rule when its meaning and scope are the same in every caller.
 3. Keep private values in `input`. Serialize records with `json_input` or use the
    same filter in an input template. Only package files are template source.
    Never render a completed prompt again.
-4. Put permissions, timeouts, schemas and result validation in Python. Keep the tool's
+4. Keep permissions, timeouts, schemas and result validation in Python. Keep the tool
    description with its argument schema. A task label affects telemetry only.
 5. Test a normal case and a case where a section must be absent. Check what crosses
    the provider boundary with fictional data. Never commit a real rendered request.

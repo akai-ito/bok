@@ -73,7 +73,7 @@ class Research:
     async def __call__(self, mode, query, payload, **opts):
         assert not opts.get("assistant")
         if mode == "studio":
-            assert opts["structured"] and not opts["search"]
+            assert not opts["search"]
             assert opts["base_instructions"] == TASK
             assert "Privately choose public subjects" in opts["instructions"]
             assert "Private notebook" not in opts["instructions"]

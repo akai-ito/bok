@@ -171,7 +171,11 @@ def test_prompt_examples_are_offline_and_show_actual_roles(home):
     assert "Tide pools" in data and "Tide pools" not in instructions
     assert "another quote" in run("prompt", "another").output
     studio = run("prompt", "studio-quote").output
-    assert "Studio · user" in studio and "Live web search is unavailable" in studio
+    assert (
+        "Codex · turn input" in studio
+        and "Codex · developerInstructions" in studio
+        and "Live web search is unavailable" in studio
+    )
     assert "first pick of the day" not in studio
     chat = run("prompt", "chat").output
     assert "Call me Sam." in chat.split("Codex · turn input")[1]

@@ -22,7 +22,7 @@ async def response(mode, query, data, **options):
         assert "requested draft reply" in options["instructions"]
         assert "Never send it" in options["instructions"]
         assert "bok-update" not in options["instructions"]
-        assert not options["codex_web_instructions"]
+        assert not options["web_instructions"]
         yield {"type": "delta", "text": "Friday works."}
         return
     yield {"type": "tool", "label": "Search", "state": "started", "ref": "example"}
@@ -649,7 +649,7 @@ def test_web_search_does_not_change_provider_or_leak_usage(
     async def runner(mode, question, prompt, **options):
         assert mode == "codex" and options["search"]
         assert options["base_instructions"] == ASSISTANT
-        assert "maps.apple.com" in options["codex_web_instructions"]
+        assert "maps.apple.com" in options["web_instructions"]
         assert json.loads(prompt) == {"request": question, "sources": [], "prior": []}
         yield {"type": "model", "label": "search-check"}
         if question.endswith("search"):

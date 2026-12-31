@@ -198,7 +198,6 @@ async def generate[T](
         instructions=prompt.instructions,
         base_instructions=TASK if local else RESEARCH,
         web_search=options.web_search,
-        structured=local,
         timeout_seconds=options.timeout_seconds,
         max_attempts=options.max_attempts,
         parse=verify,

@@ -144,7 +144,10 @@ async def test_stop_keeps_only_revised_text_and_acknowledged_followups(
     ready, resume, revised = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def run(*args, steering, **options):
-        steering.start()
+        async def confirm(packet):
+            steering.receive({"id": packet["id"], "result": {"turnId": "test"}})
+
+        steering.start((confirm, "thread", "test"))
         yield {"type": "delta", "text": "Discarded"}
         ready.set()
         await resume.wait()

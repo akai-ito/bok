@@ -115,7 +115,7 @@ def test_models_can_inspect_images_pdf_and_text(tmp_path, temporary, fake_model)
         assert data["photo_links"] == {"current": ["bok-upload:1", "bok-upload:2"]}
         if temporary:
             assert not assistant.full
-            assert [t["name"] for t in assistant.catalog(studio=True)] == ["inspect_file"]
+            assert [t["name"] for t in assistant.catalog()] == ["inspect_file"]
             assert not assistant.call("shell", {"command": "pwd"})[2]
             assert not assistant.call("inspect_file", {"path": "../bok.sqlite"})[2]
         for i, item in enumerate(docs):
@@ -265,50 +265,31 @@ async def test_cancel_regular_chat_after_upload(tmp_path, fake_model):
             assert not list((tmp_path / folder).glob("*"))
 
 
-async def test_studio_receives_rendered_pdf_page(monkeypatch):
-    reader = uploads.Reader([("example.pdf", photo("PDF"))], [{"path": "0/example.pdf"}])
-    seen = []
-
-    async def respond(request):
-        payload = json.loads(request.content)
-        if payload["messages"][-1]["role"] == "user" and "images" in payload["messages"][-1]:
-            seen.extend(payload["messages"][-1]["images"])
-            message = {"content": "Read"}
-        else:
-            fn = {"name": "inspect_file", "arguments": {"path": "0/example.pdf"}}
-            message = {"tool_calls": [{"function": fn}]}
-        return httpx.Response(
-            200, json={"message": message, "done": True, "prompt_eval_count": 1, "eval_count": 1}
-        )
-
-    client_type = httpx.AsyncClient
-    monkeypatch.setattr(studio, "STUDIO", "https://studio.example")
-    monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs),
-    )
-    async with asyncio.timeout(3):
-        events = [event async for event in studio.stream("Read", assistant=reader)]
-    assert events[-1]["text"] == "Read"
-    [image] = seen
-    assert Image.open(io.BytesIO(base64.b64decode(image))).format == "JPEG"
-
-
-async def test_codex_receives_rendered_upload(monkeypatch):
+@pytest.mark.parametrize(("local", "fmt"), [(False, "PNG"), (True, "PDF")])
+async def test_codex_receives_rendered_upload(monkeypatch, local, fmt):
     from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
 
-    reader = uploads.Reader([("example.png", photo("PNG"))], [{"path": "0/example.png"}])
+    name = "example." + fmt.lower()
+    path = "0/" + name
+    reader = uploads.Reader([(name, photo(fmt))], [{"path": path}])
+    model = studio.LOCAL if local else "sample"
+    provider = studio.PROVIDER if local else "openai"
+    monkeypatch.setattr(
+        studio, "studio_model", AsyncMock(return_value={"id": studio.LOCAL, "standard": "off"})
+    )
     seen = []
     delivered = asyncio.Event()
 
     @asynccontextmanager
-    async def scripted():
+    async def scripted(**options):
+        assert options["local"] is local
+
         async def rpc(number, method, params):
             assert method == "thread/start"
             assert [t["name"] for t in params["dynamicTools"]] == ["inspect_file"]
             assert "Only the current uploads" in params["developerInstructions"]
-            return {"model": "sample", "thread": {"id": "thread"}}
+            return {"model": model, "modelProvider": provider, "thread": {"id": "thread"}}
 
         async def send(packet):
             if "result" in packet:
@@ -319,7 +300,7 @@ async def test_codex_receives_rendered_upload(monkeypatch):
             yield {
                 "id": "call",
                 "method": "item/tool/call",
-                "params": {"tool": "inspect_file", "arguments": {"path": "0/example.png"}},
+                "params": {"tool": "inspect_file", "arguments": {"path": path}},
             }
             await delivered.wait()
             yield {"method": "turn/completed", "params": {"turn": {"status": "completed"}}}
@@ -332,11 +313,14 @@ async def test_codex_receives_rendered_upload(monkeypatch):
     monkeypatch.setattr(codex, "app_server", scripted)
     monkeypatch.setattr(codex, "catalogue", catalogue)
     async with asyncio.timeout(3):
-        async for _ in codex.stream("Read", "sample", assistant=reader):
+        async for _ in codex.stream("Read", model, assistant=reader, local=local):
             pass
     text, image = seen
     assert text["type"] == "inputText"
     assert image["type"] == "inputImage"
     assert image["imageUrl"].startswith("data:image/jpeg;base64,")
     data = base64.b64decode(image["imageUrl"].split(",")[1])
-    assert Image.open(io.BytesIO(data)).size == (70, 45)
+    loaded = Image.open(io.BytesIO(data))
+    assert loaded.format == "JPEG"
+    if fmt == "PNG":
+        assert loaded.size == (70, 45)

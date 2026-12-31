@@ -14,7 +14,9 @@ from parallax import monitoring
 from parallax.prompts import sections
 from parallax.steps import activity
 
+from . import studio
 from .errors import ModelError, ModelUnavailable
+from .tool_limits import ToolLimits
 
 
 def public_link(url, title=""):
@@ -213,13 +215,15 @@ def codex_error(error):
 
 
 @asynccontextmanager
-async def app_server(*, workspace=None):
+async def app_server(*, workspace=None, local=False):
     """One ephemeral Codex session. No account details leave the host."""
     allowed = ("PATH", "HOME", "USER", "SHELL", "LANG", "TMPDIR", "CODEX_HOME", "SSL_CERT_FILE")
     env = {k: os.environ[k] for k in allowed if k in os.environ}
     with tempfile.TemporaryDirectory(prefix="px-chat-") as root:
         binary = os.environ.get("PARALLAX_CODEX", "codex")
         command = [binary]
+        if local:
+            studio.configure(root, env)
         if workspace:
             root = str(workspace.resolve())
         proc = await asyncio.create_subprocess_exec(
@@ -325,7 +329,9 @@ async def available_models():
         return await catalogue(rpc)
 
 
-async def turn_events(stream, tid, assistant, *, bind_tool=None):
+async def turn_events(
+    stream, tid, assistant, *, bind_tool=None, lookup=None, limits=None, steering=None
+):
     """Keep reading Codex while tools run. One event loop owns RPC and activity order."""
     waiting = []
     running = {}
@@ -356,9 +362,20 @@ async def turn_events(stream, tid, assistant, *, bind_tool=None):
     try:
         while True:
             while waiting and len(running) < 3 and (request := ready()):
-                yield request, None
                 params = request["params"]
-                if bind_tool:
+                name, args = params["tool"], params["arguments"]
+                if limits and steering and request["revision"] != len(steering.items):
+                    yield request, ('{"error":"Cancelled by a correction."}', None, False)
+                    continue
+                if limits and not limits.allow(name, args):
+                    yield request, limits.stopped_result()
+                    continue
+                yield request, None
+                if lookup and name == "web_search":
+                    ref = params.get("callId") or params.get("itemId") or str(request["id"])
+                    request["lookup"] = lookup.events(args, ref)
+                    call = anext(request["lookup"])
+                elif bind_tool:
                     call = request["run_tool"]()
                 else:
                     call = asyncio.to_thread(assistant.call, params["tool"], params["arguments"])
@@ -380,6 +397,8 @@ async def turn_events(stream, tid, assistant, *, bind_tool=None):
                     # Voice may advance to a new question while a tool is queued.
                     if bind_tool:
                         event = dict(event, run_tool=bind_tool(event))
+                    if limits and steering:
+                        event["revision"] = len(steering.items)
                     waiting.append(event)
                 else:
                     yield event, None
@@ -390,7 +409,18 @@ async def turn_events(stream, tid, assistant, *, bind_tool=None):
                         # Unexpected failures (e.g. the audit write) must not repeat
                         # a possibly completed action or expose a raw DB diagnostic.
                         raise ModelError("Couldn’t finish recording the tool result.")
-                    yield request, task.result()
+                    result = task.result()
+                    if steps := request.get("lookup"):
+                        if result["type"] != "lookup_result":
+                            running[asyncio.create_task(anext(steps))] = request
+                            yield None, result
+                            continue
+                        await steps.aclose()
+                        result = result["content"], None, result["ok"]
+                    if limits:
+                        params = request["params"]
+                        limits.record(params["tool"], params["arguments"], result)
+                    yield request, result
     finally:
         # Running synchronous providers may finish their local audit. Never start
         # queued operations or deliver a late reply after a stopped turn.
@@ -400,12 +430,27 @@ async def turn_events(stream, tid, assistant, *, bind_tool=None):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        for request in running.values():
+            if steps := request.get("lookup"):
+                await steps.aclose()
 
 
 def thread_options(
-    root, model, assistant, *, search=False, shell=False, instructions=None, base_instructions=None
+    root,
+    model,
+    assistant,
+    *,
+    search=False,
+    shell=False,
+    instructions=None,
+    base_instructions=None,
+    lookup=None,
 ):
-    instructions = sections(instructions, assistant.instructions() if assistant else None)
+    instructions = sections(
+        instructions,
+        assistant.instructions() if assistant else None,
+        lookup.instructions if lookup else None,
+    )
     options = {
         "ephemeral": True,
         "approvalPolicy": "never",
@@ -418,10 +463,18 @@ def thread_options(
             "features.shell_tool": shell,
             "features.apps": False,
             "features.multi_agent": False,
+            # Bok supplies the tool catalogue, including permission-checked image reads.
+            "features.view_image": False,
+            "features.goals": False,
+            "features.plugins": False,
+            "features.hooks": False,
             "mcp_servers": {},
         },
     }
     if assistant:
+        tools = list(assistant.catalog())
+        if lookup:
+            tools.append(lookup.tool())
         options["dynamicTools"] = [
             {
                 "type": "function",
@@ -429,7 +482,7 @@ def thread_options(
                 "description": tool["description"],
                 "inputSchema": tool["parameters"],
             }
-            for tool in assistant.catalog()
+            for tool in tools
         ]
     options["model"] = model
     return options
@@ -440,6 +493,8 @@ async def stream(
     model: str,
     *,
     search=False,
+    local=False,
+    lookup=None,
     effort=None,
     assistant=None,
     steering=None,
@@ -449,23 +504,23 @@ async def stream(
 ) -> AsyncIterator[dict]:
     stage_start = time.monotonic()
     shell = bool(assistant and assistant.full)
-    async with (
-        app_server(workspace=assistant.workspace) if shell else app_server() as (
-            root,
-            rpc,
-            send,
-            events,
-        )
+    if (local and search) or (lookup and not local):
+        raise ModelError("Incompatible search provider.")
+    provider = studio.PROVIDER if local else "openai"
+    limits = ToolLimits() if local and assistant else None
+    async with app_server(workspace=assistant.workspace if shell else None, local=local) as (
+        root,
+        rpc,
+        send,
+        events,
     ):
         details = {}
         stage_start = monitoring.stage("initialize", stage_start)
-        choices = await catalogue(rpc)
+        choices = [await studio.studio_model()] if local else await catalogue(rpc)
         stage_start = monitoring.stage("catalogue", stage_start)
         choice = next((item for item in choices if item["id"] == model), None)
         if choice is None:
-            raise ModelUnavailable(
-                "The selected model is unavailable on this account. Check Models."
-            )
+            raise ModelUnavailable("The selected model is unavailable. Check Models.")
         if effort is not None and effort not in choice["efforts"]:
             raise ModelError("That reasoning effort is unavailable for this model.")
         options = thread_options(
@@ -476,11 +531,18 @@ async def stream(
             shell=shell,
             instructions=instructions,
             base_instructions=base_instructions,
+            lookup=lookup,
         )
+        options["modelProvider"] = provider
         thread = await rpc(2, "thread/start", options)
         monitoring.stage("thread", stage_start)
-        if thread["model"] != model:
-            raise ModelError("Codex did not select the requested model. The request stopped.")
+        if thread.get("modelProvider") != provider or thread.get("model") != model:
+            raise ModelError(
+                "Codex did not select the requested provider and model. The request stopped."
+            )
+        effort = effort or choice["standard"]
+        if local:
+            effort = studio.reasoning(effort)
         tid = thread["thread"]["id"]
         yield {"type": "model", "label": thread["model"]}
         await send(
@@ -490,7 +552,7 @@ async def stream(
                 "params": {
                     "threadId": tid,
                     **({"sandboxPolicy": {"type": "dangerFullAccess"}} if shell else {}),
-                    "effort": effort or choice["standard"],
+                    "effort": effort,
                     "input": [{"type": "text", "text": input, "text_elements": []}],
                     **({"outputSchema": schema} if schema else {}),
                 },
@@ -502,9 +564,20 @@ async def stream(
         text_finished = False
         retrying = False
         draft = []
-        async with aclosing(turn_events(events(), tid, assistant)) as incoming:
+        original_question = lookup.question if lookup else ""
+        source = turn_events(
+            events(), tid, assistant, lookup=lookup, limits=limits, steering=steering
+        )
+        async with aclosing(source) as incoming:
             async for event, response in incoming:
+                if event is None:
+                    yield response
+                    continue
                 if steering and steering.receive(event):
+                    if lookup:
+                        lookup.question = "\n".join(
+                            [original_question, *(item["text"] for item in steering.items)]
+                        )
                     continue
                 method = event.get("method")
                 params = event.get("params") or {}
@@ -524,8 +597,9 @@ async def stream(
                         "ref": key,
                         "label": params["tool"].replace("_", " ").capitalize(),
                     }
+                    public = lookup and params["tool"] == "web_search"
                     if response is None:
-                        if key:
+                        if key and not public:
                             yield dict(
                                 step,
                                 state="started",
@@ -533,7 +607,14 @@ async def stream(
                             )
                         continue
                     result, image, ok = response
-                    if key:
+                    if limits and limits.stopped:
+                        yield {
+                            "type": "tool",
+                            "label": "Search stopped · summarising available results",
+                            "ref": "limit",
+                            "state": "finished",
+                        }
+                    elif key and not public:
                         details[key] = activity(params["tool"], params["arguments"], result, ok)
                         yield dict(step, state="finished", **details[key])
                     content = [{"type": "inputText", "text": result}]
@@ -548,6 +629,13 @@ async def stream(
                 if method == "error" and params.get("willRetry") and last_text_item is not None:
                     retrying = True
                 item = params.get("item") or {}
+                # Only the filtered lookup may expose a query or claim a web search.
+                if (
+                    lookup
+                    and item.get("type") == "dynamicToolCall"
+                    and item.get("tool") == "web_search"
+                ):
+                    continue
                 if (
                     method == "item/completed"
                     and item.get("type") == "agentMessage"

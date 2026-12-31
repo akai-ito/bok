@@ -87,7 +87,8 @@ class Lookup:
         from .agent import function
 
         description = (
-            "Check a short public query via Codex live web search, twice per turn at most."
+            "Check up to two public queries via Codex live web search. Use unquoted keywords "
+            "from the current question or an exact verified subject. Do not add names, locations or URLs."
         )
         if self.topics:
             description += " Verified public Discovery subjects: " + json.dumps(self.topics)
@@ -103,9 +104,7 @@ class Lookup:
         if self.attempts > MAX_LOOKUPS:
             error = "Public lookup limit reached."
         elif not query:
-            error = (
-                "Use only a public subject named in this question or a verified Discovery topic."
-            )
+            error = "Use unquoted public terms from this question or a verified Discovery topic."
         elif query.casefold() in self.seen:
             error = "Already checked this query."
         else:
@@ -158,6 +157,12 @@ class Lookup:
             "type": "lookup_result",
             "ok": not error,
             "content": json.dumps(
-                {"error": error} if error else {"evidence": text}, ensure_ascii=False
+                {
+                    "error": error,
+                    "instruction": "This attempt provided no evidence. Never invent a source or claim verification.",
+                }
+                if error
+                else {"evidence": text},
+                ensure_ascii=False,
             ),
         }

@@ -22,9 +22,8 @@ class Steering:
         self.active = False
         self.native = None
         self.pending = {}
-        self.consumed = 0
 
-    def start(self, native=None):
+    def start(self, native):
         self.native = native
         self.active = True
         self.publish({"type": "steerable"})
@@ -48,9 +47,6 @@ class Steering:
                 return
         if not self.active or not item["text"].strip():
             raise Inactive
-        if not self.native:
-            self.accept(item)
-            return
         transmit, tid, turn = self.native
         key = "steer-" + item["id"]
         if key in self.pending:
@@ -85,12 +81,3 @@ class Steering:
             self.accept(item)
         ack.set_result(ok)
         return True
-
-    @property
-    def changed(self):
-        return len(self.items) > self.consumed
-
-    def inject(self, messages):
-        for item in self.items[self.consumed :]:
-            messages.append({"role": "user", "content": item["text"]})
-        self.consumed = len(self.items)

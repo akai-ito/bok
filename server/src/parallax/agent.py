@@ -1,7 +1,6 @@
 import base64
 import io
 import json
-import subprocess
 import threading
 from contextlib import contextmanager
 from datetime import datetime
@@ -157,7 +156,7 @@ class Assistant:
             full=self.full,
         )
 
-    def catalog(self, studio=False):
+    def catalog(self):
         from . import tools
 
         items = list(tools.catalog())
@@ -193,15 +192,6 @@ class Assistant:
                         limit="integer",
                     ),
                 ]
-            )
-        if studio and self.full:
-            items.append(
-                function(
-                    "shell",
-                    "Run a shell command as the server user from the workspace with network access. Never send messages.",
-                    ["command"],
-                    command="string",
-                )
             )
         return items
 
@@ -239,18 +229,6 @@ class Assistant:
             item = snapshot(self.db, path, data, filename)
             self.files.append(item)
             return item
-        if name == "shell":
-            result = subprocess.run(
-                ["/bin/bash", "-lc", args["command"]],
-                cwd=self.workspace,
-                check=False,
-                capture_output=True,
-                timeout=150,
-            )
-            return {
-                "exit": result.returncode,
-                "output": (result.stdout + result.stderr)[:32000].decode(errors="replace"),
-            }
         return tools.execute(self.home, self.db, name, args)
 
     def call(self, name, args):
@@ -263,7 +241,7 @@ class Assistant:
                 raise ValueError("Assistant work is paused.")
             if self.full and not current["background_full" if self.background else "chat_full"]:
                 raise ValueError("Full access has been disabled.")
-            if name not in {t["name"] for t in self.catalog(studio=True)}:
+            if name not in {t["name"] for t in self.catalog()}:
                 raise ValueError("This tool is unavailable.")
             tool_name = name
             if not isinstance(args, dict):
@@ -298,7 +276,7 @@ class Assistant:
         if name in ("change_mail", "save_draft", "calendar_event", "contact_card", "write_page"):
             entry.update(arguments=args, result=result[:2000])
         self.log.append(entry)
-        if name not in ("shell", "inspect_file"):
+        if name != "inspect_file":
             entry = dict(entry, arguments=args, result=result[:12000])
         with self.db.db() as c:
             c.execute(
