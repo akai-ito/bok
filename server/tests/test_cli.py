@@ -16,7 +16,6 @@ from parallax import attention, audit, cli, discoveries, pair, sources
 def home(tmp_path, monkeypatch):
     path = tmp_path / "bok"
     monkeypatch.setenv("PARALLAX_HOME", str(path))
-    monkeypatch.setenv("NO_COLOR", "1")
     return path
 
 
@@ -24,7 +23,9 @@ def run(*args):
     return CliRunner().invoke(cli.app, list(args), prog_name="parallax")
 
 
-def test_help_is_specific_and_does_not_create_a_home(home):
+def test_help_is_specific_and_does_not_create_a_home(home, monkeypatch):
+    # Typer forces terminal styling on GitHub Actions, even with NO_COLOR.
+    monkeypatch.setenv("TERM", "dumb")
     commands = ("init", "serve", "pair", "sync", "watch", "research", "attend", "audit")
     overview = run("--help")
     assert overview.exit_code == 0
