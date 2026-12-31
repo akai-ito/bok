@@ -18,7 +18,7 @@ jobs:
           uv run --frozen ruff format --check src tests
           uv run --frozen pytest -q
   iphone:
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen
