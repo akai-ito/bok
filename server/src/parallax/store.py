@@ -1,11 +1,10 @@
 import json
 import re
-import sqlite3
-from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from . import monitoring
-from .migrations import migrate
+from .database import files, library, saved, settings
+from .database.connection import Database
 
 
 def stamp():
@@ -45,28 +44,12 @@ def topic(question, answer=""):
     return title[:1].upper() + title[1:] if title else "New chat"
 
 
-class Store:
-    def __init__(self, home):
-        home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.path = home / "assistant.sqlite"
-        with self.db() as db:
-            migrate(db)
-
-    @contextmanager
-    def db(self):
-        db = sqlite3.connect(self.path, timeout=6)
-        db.row_factory = sqlite3.Row
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
-
+class Store(Database):
     def history(self, thread, n=100, *, completed_only=False):
         with self.db() as db:
             rows = db.execute(
-                """SELECT * FROM turns WHERE thread=?
-                   AND (?=0 OR coalesce(json_extract(result,'$.status'),'complete')='complete')
+                """SELECT id,thread,question,answer,date,result FROM turns WHERE thread=?
+                   AND (?=0 OR status='complete')
                    ORDER BY date DESC LIMIT ?""",
                 (thread, completed_only, n),
             )
@@ -80,9 +63,9 @@ class Store:
         """
         with self.db() as db:
             rows = db.execute(
-                """SELECT * FROM turns WHERE thread=? AND (
-                    coalesce(json_extract(result,'$.status'),'complete')='complete'
-                    OR (json_extract(result,'$.status')='interrupted' AND (
+                """SELECT id,thread,question,answer,date,result FROM turns WHERE thread=? AND (
+                    status='complete'
+                    OR (status='interrupted' AND (
                         json_extract(result,'$.voiceInput') IN ('speech','liveText')
                         OR (json_type(result,'$.tools')='array'
                             AND json_type(result,'$.model')='text')
@@ -113,11 +96,13 @@ class Store:
     def recover(self):
         with self.db() as db:
             db.execute("""UPDATE turns SET result='{"status":"interrupted"}'
-                WHERE json_extract(result,'$.status')='pending'""")
+                WHERE status='pending'""")
 
     def existing(self, turn):
         with self.db() as db:
-            found = db.execute("SELECT * FROM turns WHERE id=?", (turn,)).fetchone()
+            found = db.execute(
+                "SELECT id,thread,question,answer,date,result FROM turns WHERE id=?", (turn,)
+            ).fetchone()
             return dict(found) | {"result": json.loads(found["result"])} if found else None
 
     def begin(self, turn, thread, question):
@@ -134,18 +119,8 @@ class Store:
     def finish(self, turn, answer, result, draft=None, title=None):
         with self.db() as db:
             if draft:
-                db.execute(
-                    "INSERT INTO records VALUES(?,?,?,?,?,?,?)",
-                    (
-                        draft["id"],
-                        draft["kind"],
-                        draft["title"],
-                        draft["body"],
-                        draft["date"],
-                        draft["source"],
-                        json.dumps(draft["meta"]),
-                    ),
-                )
+                library.write(db, draft)
+            files.link_turn(db, turn, result)
             db.execute(
                 "UPDATE turns SET answer=?, result=? WHERE id=?", (answer, json.dumps(result), turn)
             )
@@ -173,7 +148,7 @@ class Store:
         with self.db() as db:
             db.execute(
                 """UPDATE turns SET answer=?,result=?
-                WHERE id=? AND json_extract(result,'$.status')='pending'""",
+                WHERE id=? AND status='pending'""",
                 (
                     partial,
                     json.dumps({"status": "interrupted", **({"steers": steers} if steers else {})}),
@@ -217,7 +192,11 @@ class Store:
     def edit_chat(self, thread, *, title=None, archived=None, delete=False):
         with self.db() as db:
             if delete:
-                db.execute("DELETE FROM turns WHERE thread=?", (thread,))
+                db.execute("BEGIN IMMEDIATE")
+                saved.detach_replies(db, thread)
+                for (turn,) in db.execute("SELECT id FROM turns WHERE thread=?", (thread,)):
+                    files.unlink(db, "turn", turn)
+                    db.execute("DELETE FROM tool_runs WHERE turn=?", (turn,))
                 return db.execute("DELETE FROM chats WHERE id=?", (thread,)).rowcount
             return db.execute(
                 """
@@ -237,7 +216,7 @@ class Store:
                   json_each(result,'$.steers')), '') AS question, date,chats.title, answer ||
                 coalesce(' ' || nullif(json_extract(result, '$.canvas.captions'),''), '') AS content
               FROM turns JOIN chats ON turns.thread=chats.id AND chats.archived=0
-              WHERE (NOT :model OR json_extract(result,'$.status')='complete')
+              WHERE (NOT :model OR status='complete')
                 AND (:turn IS NULL OR turns.id=:turn)
                 AND (:start IS NULL OR date>=:start) AND (:end IS NULL OR date<:end)
             ), matched AS (
@@ -321,44 +300,23 @@ class Store:
                     values.append(q)
                 where = " AND ".join(filters) or "1"
                 rows = db.execute(
-                    f"SELECT * FROM records WHERE {where} ORDER BY lower(title)=lower(nullif(?,'')) DESC,date DESC,id DESC LIMIT ?",
+                    f"SELECT * FROM library WHERE {where} ORDER BY lower(title)=lower(nullif(?,'')) DESC,date DESC,id DESC LIMIT ?",
                     (*values, q, limit + offset),
                 )
                 items.extend(dict(r) for r in rows)
         items.sort(key=lambda x: x["date"], reverse=True)
         return [self.unpack(r) for r in items[offset : offset + limit]]
 
-    @staticmethod
-    def unpack(row):
-        return dict(row) | {"meta": json.loads(row["meta"])}
+    unpack = staticmethod(library.unpack)
 
     def get(self, key):
         with self.db() as db:
-            row = db.execute("SELECT * FROM records WHERE id=?", (key,)).fetchone()
+            row = db.execute("SELECT * FROM library WHERE id=?", (key,)).fetchone()
             return self.unpack(row) if row else None
-
-    def model_preferences(self, purpose=None, model=None):
-        with self.db() as db:
-            if purpose is not None:
-                db.execute(
-                    "INSERT OR REPLACE INTO preferences VALUES (?,?)", ("model." + purpose, model)
-                )
-            return {
-                key[6:]: value
-                for key, value in db.execute(
-                    "SELECT key,value FROM preferences WHERE key LIKE 'model.%'"
-                )
-            }
 
     def receipts(self, value=None):
         with self.db() as db:
-            if value is True:
-                db.execute("INSERT OR IGNORE INTO preferences VALUES('receipts',?)", (stamp(),))
-            elif value is False:
-                db.execute("DELETE FROM preferences WHERE key='receipts'")
-            return (
-                db.execute("SELECT 1 FROM preferences WHERE key='receipts'").fetchone() is not None
-            )
+            return settings.receipts(db, value)
 
     def put(
         self,
@@ -373,13 +331,14 @@ class Store:
         with self.db() as db:
             if mail_cursor:
                 db.execute("BEGIN IMMEDIATE")
-            activation = (
-                db.execute("SELECT value FROM preferences WHERE key='attention.start'").fetchone()
-                if live
-                else None
-            )
+            activation = settings.attention_enabled(db) if live else None
             if mail_cursor:
-                db.execute("INSERT OR REPLACE INTO preferences VALUES(?,?)", mail_cursor)
+                db.execute(
+                    """INSERT INTO mailbox_sync(account_id,folder,uid_validity,last_uid) VALUES(?,?,?,?)
+                              ON CONFLICT(account_id,folder) DO UPDATE SET
+                                uid_validity=excluded.uid_validity, last_uid=max(last_uid, excluded.last_uid)""",
+                    mail_cursor,
+                )
                 if incoming and not activation:
                     from .review import prepare
 
@@ -390,39 +349,20 @@ class Store:
                 db.execute("BEGIN IMMEDIATE")
                 existing = [
                     self.unpack(r)
-                    for r in db.execute(
-                        "SELECT * FROM records WHERE source=? AND kind='event'", (replace_source,)
-                    )
+                    for r in db.execute("SELECT * FROM events WHERE source=?", (replace_source,))
                 ]
                 changes(existing, [r for r in rows if r["kind"] == "event"])
                 prepare(db, [r for r in rows if r["kind"] == "mail"])
-                db.execute("DELETE FROM records WHERE source=? AND kind='event'", (replace_source,))
-            db.executemany(
-                (
-                    "INSERT OR IGNORE INTO records VALUES(?,?,?,?,?,?,?)"
-                    if insert_only
-                    else "INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,?,?)"
-                ),
-                [
-                    (
-                        r["id"],
-                        r["kind"],
-                        r["title"],
-                        r["body"],
-                        r["date"],
-                        r["source"],
-                        json.dumps(r.get("meta", {})),
-                    )
-                    for r in rows
-                ],
-            )
+                db.execute("DELETE FROM events WHERE source=?", (replace_source,))
+            for row in rows:
+                library.write(db, row, insert_only=insert_only)
 
             if activation:
 
                 def eligible(r):
                     if r["kind"] == "mail" and mail_cursor:
                         when = r["meta"].get("received")
-                        return bool(when and when[:19] >= activation[0][:19])
+                        return bool(when and when[:19] >= activation[:19])
                     return r["kind"] in ("mail", "message")
 
                 db.executemany(
@@ -434,15 +374,7 @@ class Store:
     def delete(self, key):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute(
-                """UPDATE records SET meta=json_set(meta,'$.state','new')
-                         WHERE id=(SELECT json_extract(meta,'$.origin') FROM records WHERE id=? AND kind='saved')
-                         AND kind='discovery' AND json_extract(meta,'$.state')='saved'""",
-                (key,),
-            )
-            return db.execute(
-                "DELETE FROM records WHERE id=? AND kind IN ('draft','saved','workout')", (key,)
-            ).rowcount
+            return library.remove(db, key)
 
     def status(self, source, count, state):
         with self.db() as db:
@@ -470,7 +402,7 @@ class Store:
                 dict(r)
                 for r in db.execute("""SELECT s.source,s.last,s.status, CASE WHEN s.source IN ('Telegram','WhatsApp','Calendar') OR
                     s.source LIKE '% Inbox' OR s.source LIKE '% Sent'
-                THEN (SELECT count(*) FROM records WHERE source=s.source)
+                THEN (SELECT count(*) FROM library WHERE source=s.source)
                 ELSE s.count END AS count FROM sync s ORDER BY s.source""")
             ]
 
@@ -480,7 +412,7 @@ class Store:
                 self.unpack(r)
                 for r in db.execute(
                     """
-                SELECT * FROM records WHERE kind IN ('event','workout','sleep')
+                SELECT * FROM library WHERE kind IN ('event','workout','sleep')
                 AND date<? AND (date>=? OR json_extract(meta,'$.end')>?) ORDER BY date""",
                     (end, start, start),
                 )
