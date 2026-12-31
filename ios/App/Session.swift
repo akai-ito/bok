@@ -307,6 +307,7 @@ struct Exchange: CallTurn {
   var openFailure: String?
   private var openingItem: Item?
   var findings: [Item] = []
+  var magazineOpening: [[String]] = []
   @ObservationIgnored var placePoints: [[String]: CLLocationCoordinate2D] = [:]
   var researching = false
   var researchNote = ""
@@ -425,6 +426,9 @@ struct Exchange: CallTurn {
     editor = DraftBook()
     findings = []
     placePoints.removeAll()
+    magazineOpening = []
+    MagazineArt.clear()
+    UserDefaults.standard.removeObject(forKey: "discoveryMagazine")
     researching = false
     researchNote = ""
     reading.removeAll()
@@ -658,6 +662,7 @@ struct Exchange: CallTurn {
       recoverChatActivity(connection)
       drafts = home.drafts
       hasStudio = home.studio
+      magazineOpening = home.shelf.opening ?? []
       findings = home.shelf.items
       lastRefresh = Date()
     } catch {

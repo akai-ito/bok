@@ -6,6 +6,7 @@ import SwiftUI
 /// owner credentials, article URL or private text accompany a published sample.
 struct SpeechExamples: View {
   let samples: [ProfileEntry]
+  var compact = false
   @Environment(\.scenePhase) private var phase
   @State private var current: URL?
   @State private var failed: URL?
@@ -31,8 +32,9 @@ struct SpeechExamples: View {
             }.accessibilityLabel(label + " \(i + 1), " + item.title)
               .accessibilityIdentifier(label)
             VStack(alignment: .leading, spacing: Measure.tight) {
-              Text(verbatim: item.title).font(TypeStyle.headline)
-              Text(verbatim: item.detail).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+              Text(verbatim: item.title).font(compact ? TypeStyle.detail : TypeStyle.headline)
+                .frame(minHeight: compact ? 48 : nil, alignment: .leading)
+              if !compact { Text(verbatim: item.detail).font(TypeStyle.detail).foregroundStyle(Ink.secondary) }
               if failed == url {
                 Text("Sample unavailable").font(TypeStyle.detail)
                 ReaderLink(title: "Open publisher’s page", raw: item.url)

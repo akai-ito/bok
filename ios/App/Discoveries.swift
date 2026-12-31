@@ -3,6 +3,7 @@ import SwiftUI
 
 struct Shelf: Decodable, Sendable {
   let items: [Item]
+  let opening: [[String]]?
 }
 
 extension Session {
@@ -226,7 +227,7 @@ private struct FeedCard: View {
   @Environment(\.solidControls) private var solid
   @State private var offset: CGFloat = 0
   let item: Item
-  let format: ShelfCard.Format
+  let format: MagazineStory.Format
   let open: () -> Void
 
   private let threshold: CGFloat = 68
@@ -234,7 +235,7 @@ private struct FeedCard: View {
 
   var body: some View {
     ReadingControls(item: item) { actions in
-      Button(action: open) { ShelfCard(item: item, format: format) }
+      Button(action: open) { MagazineStory(item: item, format: format) }
         .buttonStyle(ReadingPress())
         .accessibilityIdentifier("Open discovery")
         .accessibilityActions { actions.options }
@@ -260,7 +261,7 @@ private struct FeedCard: View {
             .accessibilityHidden(true).allowsHitTesting(false)
           }
         }
-        .clipShape(.rect(cornerRadius: Measure.cardRadius))
+        .clipped()
         .gesture(CardSwipe { x in
           guard !actions.updating else { return }
           offset = min(threshold, max(-threshold, x))
@@ -289,6 +290,7 @@ private struct DiscoveryPhotos: View {
 }
 
 private enum ReadingOrder: String, CaseIterable {
+  case magazine = "Magazine"
   case newest = "Newest"
   case priority = "For you"
   case oldest = "Oldest"
@@ -296,43 +298,51 @@ private enum ReadingOrder: String, CaseIterable {
   func articles(_ items: [Item]) -> [Item] {
     // The server orders by latest activity. A stable sort preserves this order on ties.
     switch self {
-    case .newest: items
+    case .magazine, .newest: items
     case .oldest: Array(items.reversed())
     case .priority: items.sorted { ($0.meta?.priority ?? 0) > ($1.meta?.priority ?? 0) }
     }
   }
 }
 
-private struct FeedRow: Identifiable {
-  let first: Item
-  let second: Item?
-  let format: ShelfCard.Format
-  var id: String { first.id }
+/// Measured in the content's coordinate space so a changing safe area never
+/// becomes part of a bookmark. The frame table doesn't publish during scrolling.
+private final class MagazineFrames {
+  var frames = [String: CGRect]()
+  var y: CGFloat = 0
 
-  static func arrange(_ items: [Item], pairs: Bool) -> [Self] {
-    var rows: [Self] = []
-    var index = 0
-    while index < items.count {
-      let pair = pairs && index % 4 == 1 && index + 1 < items.count
-      let format: ShelfCard.Format = pair ? .paired : index % 4 == 0 ? .lead : .brief
-      rows.append(Self(first: items[index], second: pair ? items[index + 1] : nil, format: format))
-      index += pair ? 2 : 1
-    }
-    return rows
+  func mark(_ issue: inout Magazine) {
+    guard y > 1, let row = issue.rows.first(where: {
+      guard let first = $0.first, let frame = frames[first] else { return false }
+      return frame.maxY > y + 1
+    }), let first = row.first, let frame = frames[first], y >= frame.minY || first != issue.order.first
+    else { issue.remember(nil); return }
+    issue.remember(first, inset: y - frame.minY)
   }
 }
 
-/// Keep the destination independent of a card's position. Reading or hiding the
-/// article can remove its card from the current scope while the article is open.
 struct DiscoveryFeed: View {
   @Environment(Session.self) private var m
   @Environment(\.dynamicTypeSize) private var size
+  @Environment(\.scenePhase) private var phase
   @State private var selection = ""
   @State private var scope = ReadingState.unread
-  @State private var order = ReadingOrder.newest
+  @State private var order = ReadingOrder.magazine
   @State private var wide = true
   @State private var opened: String?
   @State private var sequence: [String] = []
+  @State private var advanced: String?
+  @State private var issue = Magazine()
+  @State private var loaded = false
+  @State private var frames = MagazineFrames()
+  @State private var position = ScrollPosition()
+  @State private var restoring = false
+  @State private var bookmark = Magazine()
+  @State private var jump = 0
+  @State private var related: Item?
+
+  private var curated: Bool { selection.isEmpty && scope == .unread && order == .magazine }
+  private var selectionKey: String { selection + "|" + scope.rawValue + "|" + order.rawValue }
 
   private let categories = [
     ("book", "Books"), ("company", "Companies"), ("restaurant", "Restaurants"),
@@ -342,49 +352,225 @@ struct DiscoveryFeed: View {
     ("venue", "Venues"), ("workshop", "Workshops")
   ]
 
+  private func persist() {
+    guard curated, loaded else { return }
+    bookmark = issue
+    if let data = try? JSONEncoder().encode(issue) {
+      UserDefaults.standard.set(data, forKey: "discoveryMagazine")
+    }
+  }
+
+  private func remember() {
+    guard !restoring, opened == nil, loaded else { return }
+    frames.mark(&issue)
+    persist()
+  }
+
+  private func update(_ live: [Item], reset: Bool = false) {
+    guard !m.findings.isEmpty || loaded else { return }
+    if !loaded, let data = UserDefaults.standard.data(forKey: "discoveryMagazine"),
+      let stored = try? JSONDecoder().decode(Magazine.self, from: data) {
+      bookmark = stored
+    }
+    let ids = live.map(\.id)
+    let links = Dictionary(uniqueKeysWithValues: live.map {
+      ($0.id, Set($0.meta?.discovery?.relatedProfiles?.map(\.id) ?? []))
+    })
+    let original = issue
+    let load = !loaded || reset
+    if load {
+      issue = curated ? bookmark : Magazine()
+      if curated && issue.cover == nil && issue.anchor == nil { issue = Magazine() }
+    }
+    issue.reconcile(ids, opening: curated ? m.magazineOpening : [], links: links)
+    loaded = true
+    if load || original.rows != issue.rows {
+      persist()
+      if opened == nil { resume() }
+    }
+  }
+
+  private func resume() {
+    restoring = true
+    jump += 1
+  }
+
+  private func refresh(_ live: [Item]) {
+    issue = Magazine(items: live.map(\.id), opening: curated ? m.magazineOpening : [])
+    persist()
+    resume()
+  }
+
   var body: some View {
     let articles = m.findings.filter { selection.isEmpty || $0.meta?.category == selection }
     let visible = order.articles(articles.filter(scope.includes))
-    let pairs = wide && size < .xxLarge
-    LazyVStack(alignment: .leading, spacing: Measure.inset) {
-      HStack(spacing: Measure.inset) {
-        statusMenu(articles, count: visible.count)
-        Spacer(minLength: 0)
-        sortMenu
-      }
-      categoryPicker
-      if scope == .hidden {
-        Text("Hidden articles stay out of the feed and All articles. Restore one to move it back to Unread.")
-          .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-      }
-      if visible.isEmpty { empty }
-      ForEach(FeedRow.arrange(visible, pairs: pairs)) { row in
-        if let second = row.second {
-          HStack(alignment: .top, spacing: Measure.inset) {
-            card(row.first, format: row.format, visible: visible)
-            card(second, format: row.format, visible: visible)
-          }.fixedSize(horizontal: false, vertical: true)
-        } else {
-          card(row.first, format: row.format, visible: visible)
+    let ids = visible.map(\.id)
+    let pending = issue.arrivals(ids)
+    let byID = Dictionary(uniqueKeysWithValues: m.findings.map { ($0.id, $0) })
+    let members = Set(ids)
+    let relationships = visible.map { $0.meta?.discovery?.relatedProfiles?.map(\.id) ?? [] }
+    ScrollView {
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: Measure.inset) {
+          statusMenu(articles, count: visible.count)
+          Spacer(minLength: 0)
+          categoryPicker
+          sortMenu
+        }.padding(.bottom, Measure.gap)
+        if scope == .hidden {
+          Text("Hidden articles stay out of the feed and All articles. Restore one to move it back to Unread.")
+            .font(TypeStyle.detail).foregroundStyle(Ink.secondary)
+        }
+        if visible.isEmpty { empty }
+        ForEach(issue.rows, id: \.self) { group in
+          let items = group.filter(members.contains).compactMap { byID[$0] }
+          if let first = items.first {
+            groupView(first, second: items.count == 2 ? items.last : nil, byID: byID)
+              .padding(.vertical, Measure.gutter)
+              .overlay(alignment: .bottom) { Divider() }
+              .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("magazine")) } action: { frame in
+                frames.frames[first.id] = frame
+              }
+          }
         }
       }
+      .padding(.horizontal, Measure.gutter)
+      .padding(.bottom, 32)
+      .coordinateSpace(name: "magazine")
+      .onGeometryChange(for: Bool.self) { $0.size.width >= 368 } action: { wide = $0 }
     }
-    .onGeometryChange(for: Bool.self) { $0.size.width >= 328 } action: { wide = $0 }
+    .scrollPosition($position)
+    .onScrollGeometryChange(for: CGFloat.self) { max(0, $0.contentOffset.y + $0.contentInsets.top) }
+      action: { _, y in frames.y = y }
+    .onScrollPhaseChange { _, phase in
+      if phase == .interacting { restoring = false }
+      if phase == .idle { remember() }
+    }
+    .task(id: jump) {
+      guard restoring else { return }
+      // Wait for the real text metrics, including Dynamic Type. Artwork never
+      // contributes intrinsic height or changes these frames when it finishes.
+      for _ in 0..<12 {
+        try? await Task.sleep(for: .milliseconds(16))
+        guard !Task.isCancelled, restoring else { return }
+        if let anchor = issue.anchor, let key = issue.rows.first(where: { $0.contains(anchor) })?.first {
+          guard let frame = frames.frames[key] else { continue }
+          position.scrollTo(y: max(0, frame.minY + min(issue.inset, frame.height - 1)))
+        } else { position.scrollTo(edge: .top) }
+        break
+      }
+      restoring = false
+    }
+    .onChange(of: selectionKey, initial: true) { _, _ in update(visible, reset: true) }
+    .onChange(of: ids) { _, _ in update(visible) }
+    .onChange(of: relationships) { _, _ in update(visible) }
+    .onChange(of: phase) { _, value in if value != .active { remember() } }
+    .onDisappear { remember() }
+    .refreshable {
+      await m.refresh()
+      let latest = m.findings.filter { (selection.isEmpty || $0.meta?.category == selection) && scope.includes($0) }
+      refresh(order.articles(latest))
+    }
+    .overlay(alignment: .top) {
+      if loaded && !pending.isEmpty {
+        Button {
+          refresh(visible)
+          if let first = issue.order.first(where: pending.contains), first != issue.cover {
+            issue.remember(first)
+            persist()
+          }
+        } label: {
+          Label("\(pending.count) new", systemImage: "arrow.up")
+            .font(TypeStyle.filter).padding(.horizontal, 12).frame(minHeight: Measure.hit)
+        }
+        .buttonStyle(.glassProminent).accessibilityIdentifier("New discoveries").padding(.top, 4)
+      }
+    }
     .navigationDestination(item: $opened) { id in
-      ReadingSequence(start: id, order: sequence, scope: scope)
+      ReadingSequence(start: id, order: sequence, scope: scope) { next in
+        advanced = next
+      }
+    }
+    .onChange(of: opened) { old, current in
+      guard old != nil, current == nil else { return }
+      update(visible)
+      if let advanced, ids.contains(advanced) { issue.remember(advanced) }
+      advanced = nil
+      persist()
+      resume()
+    }
+    .sheet(item: $related) { target in
+      NavigationStack {
+        if let item = m.findings.first(where: { $0.id == target.id && ReadingState.all.includes($0) }) {
+          FindingPage(item: item).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+              ToolbarItem(placement: .cancellationAction) {
+                Button("Close discovery", systemImage: "xmark") { related = nil }
+              }
+            }
+        } else { ContentUnavailableView("Discovery unavailable", systemImage: "book.closed") }
+      }.presentationDetents([.fraction(0.82), .large]).presentationDragIndicator(.visible)
     }
     .sensoryFeedback(Feedback.selection, trigger: scope)
     .sensoryFeedback(Feedback.selection, trigger: order)
   }
 
-  private func card(_ item: Item, format: ShelfCard.Format, visible: [Item]) -> some View {
-    FeedCard(item: item, format: format) {
-      sequence = visible.map(\.id)
-      opened = item.id
+  @ViewBuilder private func groupView(_ first: Item, second: Item?, byID: [String: Item]) -> some View {
+    if let second {
+      VStack(alignment: .leading, spacing: Measure.inset) {
+        Label(connection(first, second), systemImage: "link").font(TypeStyle.filter)
+          .foregroundStyle(Ink.accent)
+        let side = wide && size < .xxLarge
+        let layout = side ? AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+          : AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
+        layout {
+          card(first, format: .pair)
+          card(second, format: .pair)
+        }
+      }
+    } else {
+      let format = MagazineStory.layout(first, cover: issue.cover == first.id)
+      VStack(alignment: .leading, spacing: Measure.tight) {
+        card(first, format: format)
+        if scope != .hidden, first.meta?.restricted != true,
+          let link = first.meta?.discovery?.relatedProfiles?.first,
+          let target = byID[link.id], ReadingState.all.includes(target),
+          target.meta?.restricted != true, target.meta?.blocked != true {
+          Button { related = target } label: {
+            Label(target.displayTitle, systemImage: "link")
+              .font(TypeStyle.filter).frame(minHeight: Measure.hit)
+          }.buttonStyle(.plain).foregroundStyle(Ink.accent)
+            .accessibilityHint("Open related discovery")
+        }
+        if let sample = first.meta?.discovery?.technology?.samples.first(where: { $0.sample != nil }),
+          first.meta?.restricted != true && first.meta?.blocked != true {
+          SpeechExamples(samples: [sample], compact: true)
+        }
+      }
     }
-      .id(item.id)
-      .frame(maxWidth: .infinity, alignment: .topLeading)
   }
+
+  private func connection(_ first: Item, _ second: Item) -> String {
+    if first.meta?.category == "venue" || first.meta?.category == "restaurant" {
+      let session = second.meta?.discovery?.guide?["sessions"].first
+      return ["At " + first.displayTitle, session?.sessionDate(short: true), session?.time]
+        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    switch first.meta?.discovery?.relatedProfiles?.first(where: { $0.id == second.id })?.role {
+    case "maker", "product": return "Product and maker"
+    case "alternative": return "Two approaches"
+    default: return "Connected discoveries"
+    }
+  }
+
+  private func card(_ item: Item, format: MagazineStory.Format) -> some View {
+    FeedCard(item: item, format: format) {
+      remember()
+      sequence = issue.order
+      opened = item.id
+    }.frame(maxWidth: .infinity, alignment: .topLeading)
+  }
+
 
   private func statusMenu(_ articles: [Item], count: Int) -> some View {
     Menu {
@@ -410,7 +596,7 @@ struct DiscoveryFeed: View {
     } label: {
       HStack(spacing: Measure.tight) {
         Image(systemName: "arrow.up.arrow.down")
-        if size < .xxLarge { Text(order.rawValue) }
+
       }
       .font(TypeStyle.filter).foregroundStyle(Ink.secondary)
       .frame(minWidth: Measure.hit, minHeight: Measure.hit)
@@ -418,25 +604,24 @@ struct DiscoveryFeed: View {
       .accessibilityIdentifier("Sort discoveries").accessibilityValue(order.rawValue)
   }
 
-  @ViewBuilder private var categoryPicker: some View {
-    if let category = categories.first(where: { $0.0 == selection }) {
-      Button { selection = "" } label: {
-        HStack(spacing: Measure.gap) {
-          Text(category.1)
-          Image(systemName: "xmark").font(.caption.weight(.semibold))
+  private var categoryPicker: some View {
+    let available = Set(m.findings.filter(scope.includes).compactMap { $0.meta?.category })
+    return Menu {
+      Picker("Topics", selection: $selection) {
+        Text("All topics").tag("")
+        ForEach(categories.filter { available.contains($0.0) || selection == $0.0 }, id: \.0) {
+          Text($0.1).tag($0.0).accessibilityIdentifier("Scope " + $0.1)
         }
-        .font(TypeStyle.filter).foregroundStyle(Ink.canvas)
-        .padding(.horizontal, Measure.content).padding(.vertical, Measure.gap)
-        .background(Ink.primary, in: Capsule()).frame(minHeight: Measure.hit)
-        .contentShape(Rectangle())
-      }.buttonStyle(.plain)
-        .accessibilityLabel("Clear " + category.1 + " filter")
-        .accessibilityIdentifier("Clear category")
-    } else {
-      let available = Set(m.findings.filter(scope.includes).compactMap { $0.meta?.category })
-      let choices = categories.filter { available.contains($0.0) }
-      if !choices.isEmpty { ScopeStrip(values: choices, selection: $selection) }
-    }
+      }
+    } label: {
+      HStack(spacing: 5) {
+        if size < .xxLarge {
+          Text(categories.first(where: { $0.0 == selection })?.1 ?? "All topics")
+          Image(systemName: "chevron.down").font(.caption)
+        } else { Image(systemName: "line.3.horizontal.decrease.circle") }
+      }.font(TypeStyle.filter).frame(minWidth: Measure.hit, minHeight: Measure.hit)
+    }.buttonStyle(.plain).accessibilityIdentifier("Topics")
+      .accessibilityLabel(categories.first(where: { $0.0 == selection })?.1 ?? "All topics")
   }
 
   @ViewBuilder private var empty: some View {
@@ -461,13 +646,9 @@ struct DiscoveriesPage: View {
   @State private var exploring = false
   @Environment(Session.self) var m
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: Measure.content) {
-        if m.researching { WorkingLabel(title: "Checking sources. You can leave this page.") }
-        if !m.researchNote.isEmpty {
-          Text(m.researchNote).font(TypeStyle.detail).foregroundStyle(Ink.secondary)
-        }
-        if m.connection == nil {
+    Group {
+      if m.connection == nil {
+        ScrollView {
           Text("Interactive example").font(TypeStyle.detail).foregroundStyle(Ink.secondary).padding(
             .top, 10)
           NavigationLink {
@@ -483,11 +664,15 @@ struct DiscoveriesPage: View {
               Image(systemName: "chevron.right").glyph(13).foregroundStyle(.secondary)
             }.padding(12).tile()
           }.accessibilityLabel(TrainExample.title)
-        } else {
-          DiscoveryFeed()
-        }
-      }.padding(20)
-    }.refreshable { await m.refresh() }
+        }.padding(20)
+      } else {
+        DiscoveryFeed()
+          .safeAreaInset(edge: .top, spacing: 0) {
+            if m.researching { WorkingLabel(title: "Checking sources. You can leave this page.") }
+            if !m.researchNote.isEmpty { Text(m.researchNote).font(TypeStyle.detail).foregroundStyle(Ink.secondary) }
+          }
+      }
+    }
       .toolbar {
         if m.connection != nil {
           ToolbarItem(placement: .topBarTrailing) {
@@ -506,6 +691,7 @@ private struct ReadingSequence: View {
   let start: String
   let order: [String]
   let scope: ReadingState
+  let moved: (String) -> Void
   @State private var current: String?
 
   var body: some View {
@@ -514,7 +700,7 @@ private struct ReadingSequence: View {
       let available = Set(m.findings.filter(scope.includes).map(\.id))
       let next = order.drop(while: { $0 != id }).dropFirst().first(where: available.contains)
       FindingPage(item: item, hasNext: next != nil, advance: {
-        if let next { current = next } else { dismiss() }
+        if let next { current = next; moved(next) } else { dismiss() }
       })
       .id(id)
       .navigationTitle(item.meta?.discovery?.hasReader != true ? "Discovery" : "")

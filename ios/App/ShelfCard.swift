@@ -1,12 +1,9 @@
 import ParallaxLogic
 import SwiftUI
 
-/// The cover is shared with Saved. Private bookmarks never initiate media requests.
+/// Compact Saved rows. Private bookmarks never initiate media requests.
 struct ShelfCard: View {
-  enum Format { case lead, paired, brief, saved }
-
   let item: Item
-  var format: Format = .saved
   @Environment(\.dynamicTypeSize) private var size
   private enum Cover: Equatable {
     case image(URL)
@@ -50,12 +47,7 @@ struct ShelfCard: View {
 
   var body: some View {
     let request = cover
-    Group {
-      switch format {
-      case .lead, .paired: feature
-      case .brief, .saved: compact
-      }
-    }
+    compact
     .multilineTextAlignment(.leading)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(LinearGradient(colors: [style.tint.opacity(0.09), .clear],
@@ -80,43 +72,6 @@ struct ShelfCard: View {
     }
   }
 
-  private var feature: some View {
-    let paired = format == .paired
-    let inset = paired ? Measure.inset : Measure.content
-    let showArt = !locked && (photo != nil || item.meta?.discovery?.photos.isEmpty == false)
-    return VStack(alignment: .leading, spacing: 0) {
-      if showArt {
-        artwork.aspectRatio(paired ? (book ? 1 : 1.32) : (book ? 1.55 : 2.05), contentMode: .fit)
-      }
-      VStack(alignment: .leading, spacing: Measure.gap) {
-        HStack(spacing: Measure.tight) {
-          if !showArt { Image(systemName: style.symbol).accessibilityHidden(true) }
-          Text(verbatim: kicker).lineLimit(size.isAccessibilitySize ? nil : 1)
-          status
-        }
-        .font(TypeStyle.caption.weight(.medium)).foregroundStyle(style.tint)
-        .padding(.trailing, showArt ? 0 : Measure.hit - inset)
-        headline(font: paired ? .system(.headline, design: .serif) : TypeStyle.readingTitle)
-        if paired { Spacer(minLength: 0) }
-        HStack(spacing: Measure.gap) {
-          if !locked && source != kicker {
-            Text(verbatim: source).lineLimit(1)
-          }
-          Spacer(minLength: 0)
-          date
-        }.font(TypeStyle.caption).foregroundStyle(Ink.secondary)
-      }
-      .padding(inset)
-    }
-    .frame(maxWidth: .infinity, maxHeight: paired ? .infinity : nil, alignment: .topLeading)
-  }
-
-  private var kicker: String {
-    if locked { return "Saved" }
-    if item.meta?.updates?.isEmpty == false { return "Updated" }
-    return item.meta?.category?.capitalized ?? source
-  }
-
   private var compact: some View {
     let large = size.isAccessibilitySize
     let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: Measure.gap))
@@ -127,11 +82,10 @@ struct ShelfCard: View {
       VStack(alignment: .leading, spacing: Measure.tight) {
         HStack(spacing: Measure.tight) {
           status
-          Text(verbatim: format == .brief ? kicker : locked ? "Saved" : source).lineLimit(1)
+          Text(verbatim: locked ? "Saved" : source).lineLimit(1)
           Spacer(minLength: 0)
           date
         }.font(TypeStyle.caption).foregroundStyle(style.tint)
-          .padding(.trailing, format == .brief && !large ? Measure.hit - Measure.inset : 0)
         headline(font: .system(.headline, design: .serif))
       }.frame(maxWidth: .infinity, alignment: .leading)
     }.padding(Measure.inset)
@@ -172,13 +126,13 @@ struct ShelfCard: View {
   @ViewBuilder private func headline(font: Font) -> some View {
     Text(verbatim: locked ? "Private bookmark" : item.displayTitle)
       .font(font).foregroundStyle(Ink.primary)
-      .lineLimit(size.isAccessibilitySize ? nil : format == .paired ? 4 : format == .lead ? 3 : 2)
+      .lineLimit(size.isAccessibilitySize ? nil : 2)
     if !locked {
       let text = summary
       if !text.isEmpty && text != item.displayTitle {
-        Text(verbatim: text).font(format == .paired ? TypeStyle.caption : TypeStyle.detail)
+        Text(verbatim: text).font(TypeStyle.detail)
           .foregroundStyle(Ink.passage)
-          .lineLimit(size.isAccessibilitySize ? nil : format == .paired || format == .lead ? 3 : 2)
+          .lineLimit(size.isAccessibilitySize ? nil : 2)
       }
     }
   }
