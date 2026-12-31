@@ -16,6 +16,7 @@ from . import (
     festivals,
     films,
     memory,
+    profile_research,
     restaurants,
     screen_research,
     setup,
@@ -452,6 +453,10 @@ async def consider(home, db, state, runner):
                     elif topic.category in ("festival", "film"):
                         module = festivals if topic.category == "festival" else films
                         row = await screen_research.research(db, topic.subject, runner, module)
+                    elif topic.category in profile_research.FORMATS:
+                        row = await profile_research.research(
+                            db, topic.subject, runner, topic.category
+                        )
                     elif topic.category == "travel":
                         row = await travel.research(db, topic.subject, runner)
                     elif topic.category == "restaurant":
@@ -473,6 +478,7 @@ async def consider(home, db, state, runner):
                     row["meta"].update(topic=topic.subject, why=topic.why, priority=topic.priority)
                     if (
                         topic.category not in ("book", "restaurant", "travel", "film", "festival")
+                        and topic.category not in profile_research.FORMATS
                         and not row["meta"]["discovery"]["images"]
                         and enabled(home)
                     ):

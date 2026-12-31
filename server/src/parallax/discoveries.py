@@ -6,7 +6,16 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
-from . import books, festivals, films, restaurants, screen_research, travel
+from . import (
+    books,
+    festivals,
+    films,
+    profile_media,
+    profile_research,
+    restaurants,
+    screen_research,
+    travel,
+)
 from .engine import INSTRUCTIONS, ModelError
 from .mail import identifier
 from .routing import defaults, run
@@ -118,6 +127,14 @@ Focus on the requested subject. For either format follow these research rules.
         + festivals.GUIDE
         + films.GUIDE
         + """
+For a business, organisation or division return ONLY a company object. For a specific
+product, model, software tool or hardware device return ONLY a technology object.
+Use the matching format below. Focus on the requested topic, not its parent.
+"""
+        + profile_research.RULES
+        + profile_research.COMPANY
+        + profile_research.TECHNOLOGY
+        + """
 For other subjects ignore all special formats and use these instructions.
 Use web search and open the most relevant primary sources. The goal is a delightful,
 checkable finding that a curious reader could try, notice or understand at lunch.
@@ -154,7 +171,7 @@ async def research(db, topic, runner=run):
     def parse(text, links):
         if text not in ("NONE", "null"):
             data = json.loads(text)
-            for module in (festivals, films):
+            for module in (festivals, films, *profile_research.FORMATS.values()):
                 if isinstance(data, dict) and isinstance(data.get(module.CATEGORY), dict):
                     return module, data[module.CATEGORY], links
             if isinstance(data, dict) and isinstance(data.get("travel"), dict):
@@ -166,7 +183,7 @@ async def research(db, topic, runner=run):
         return candidate(text, topic, links), None, links
 
     row, subject, links = await generate(db, topic, research_prompt(topic, seen), runner, parse)
-    if row in (films, festivals):
+    if row in (films, festivals, *profile_research.FORMATS.values()):
         row = await screen_research.verify(db, runner, row, subject, links)
     if (
         not row
@@ -181,6 +198,8 @@ async def research(db, topic, runner=run):
         await travel.finish(row, subject)
     elif row["meta"].get("category") in ("festival", "film"):
         await screen_research.complete(db, runner, row)
+    elif row["meta"].get("category") in profile_research.FORMATS:
+        await profile_media.illustrate(row)
     elif subject:
         await books.finish(row, subject, links)
     db.put([row], insert_only=True)
@@ -259,6 +278,13 @@ def feed_item(item):
 
 
 def shelf(db, origins=None):
+    result = _shelf(db, origins)
+    if origins is None:
+        profile_research.connect(result["items"])
+    return result
+
+
+def _shelf(db, origins=None):
     keys = json.dumps(origins) if origins is not None else None
     with db.db() as conn:
         rows = conn.execute(
