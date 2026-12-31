@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from . import agent, mailbox, memory, personal, routing, setup, subscriptions, tools
+from . import agent, mailbox, memory, monitoring, personal, routing, setup, subscriptions, tools
 from .engine import ModelError
 from .store import job_id, stamp
 
@@ -260,6 +260,7 @@ async def step(home, db, zone, *, discoveries_queue=None):
     jobs = claim(db)
     if not jobs:
         return False
+    monitoring.begin()
     rows = []
     with db.db() as c:
         valid = []
@@ -329,6 +330,7 @@ async def step(home, db, zone, *, discoveries_queue=None):
                 notice, push = mail_update(answer, original)
         status = "complete"
     except Exception as exc:  # noqa: BLE001 - preserve per-turn errors without private provider text
+        monitoring.event("review_error", error=type(exc).__name__)
         summary["error"] = type(exc).__name__
         notice = f"Couldn’t finish reviewing {rows[0]['source']} · {type(exc).__name__}. Check the source before retrying."
     finally:
@@ -384,6 +386,12 @@ async def work(home, db):
     media = asyncio.create_task(discovery_media.worker(home, db))
     editorial = asyncio.create_task(magazine.worker(home, db))
     practice = asyncio.create_task(practice_daily.worker(db))
+    tasks = dict(
+        zip(monitoring.TASKS, (learning, research, media, editorial, practice), strict=True)
+    )
+    for name, task in tasks.items():
+        task.add_done_callback(lambda task, name=name: monitoring.finished(name, task))
+    observer = asyncio.create_task(monitoring.supervise(db, tasks))
     try:
         while True:
             cfg = setup.load(home)
@@ -395,9 +403,10 @@ async def work(home, db):
                 continue
             await asyncio.sleep(2)
     finally:
+        observer.cancel()
         learning.cancel()
         research.cancel()
         media.cancel()
         editorial.cancel()
         practice.cancel()
-        await asyncio.gather(learning, research, media, editorial, practice, return_exceptions=True)
+        await asyncio.gather(observer, *tasks.values(), return_exceptions=True)

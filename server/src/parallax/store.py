@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
+from . import monitoring
 from .migrations import migrate
 
 
@@ -450,6 +451,11 @@ class Store:
             )
 
     def stopped(self, source, reason):
+        monitoring.event(
+            "sync_stopped",
+            source=monitoring.SOURCES.get(source, "other"),
+            retrying="reconnecting" in reason,
+        )
         # A failed attempt says nothing about the age of the records still on disk.
         with self.db() as db:
             db.execute(
@@ -490,6 +496,8 @@ class Store:
                         calls=calls+1,first=first+excluded.first,seconds=seconds+excluded.seconds""",
                     (day, engine, outcome, first, duration),
                 )
+
+        monitoring.model_call(engine, outcome, duration, first)
 
     def totals(self, days=7):
         with self.db() as db:

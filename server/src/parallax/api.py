@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
-from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Gauge, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field, ValidationError
 
 from . import (
@@ -26,6 +26,7 @@ from . import (
     live_voice,
     mail_routes,
     mailbox,
+    monitoring,
     personal,
     practice,
     quotes,
@@ -245,12 +246,24 @@ def make_app(home, key, *, runner=routing.run):
     live = {}
     slots = asyncio.Semaphore(3)
 
+    token_file = home / "metrics.token"
+    scrape_key = token_file.read_text().strip() if token_file.is_file() else ""
+
+    if scrape_key and (len(scrape_key) < 32 or not scrape_key.isascii() or scrape_key == key):
+        raise ValueError("Use an independent random metrics token.")
+
     @app.middleware("http")
     async def owner(req: Request, call_next):
-        if not secrets.compare_digest(
-            req.headers.get("authorization", "").encode(), ("Bearer " + key).encode()
-        ):
+        auth = req.headers.get("authorization", "").encode()
+        scrape = (
+            req.method == "GET"
+            and req.url.path == "/metrics"
+            and scrape_key
+            and secrets.compare_digest(auth, ("Bearer " + scrape_key).encode())
+        )
+        if not scrape and not secrets.compare_digest(auth, ("Bearer " + key).encode()):
             return Response(status_code=401)
+        monitoring.begin()
         if (
             req.method == "POST"
             and req.headers.get("content-type", "").split(";")[0] != "application/json"
@@ -281,6 +294,9 @@ def make_app(home, key, *, runner=routing.run):
             return Response(status_code=409)
         r = await call_next(req)
         r.headers["Cache-Control"] = "no-store"
+        r.headers["X-Request-ID"] = monitoring.request_id.get()
+        if r.status_code >= 500:
+            monitoring.event("http_error", status=r.status_code)
         return r
 
     @app.get("/v1/status")
@@ -328,27 +344,9 @@ def make_app(home, key, *, runner=routing.run):
 
     @app.get("/metrics")
     def metrics():
-        # Read the shared database at scrape time. Workers run in separate processes.
-        health = CollectorRegistry()
-        with db.db() as conn:
-            counts = dict(
-                conn.execute(
-                    "SELECT status,count(*) FROM attention WHERE status IN ('pending','working') GROUP BY status"
-                )
-            )
-            stopped = conn.execute(
-                "SELECT count(*) FROM sync WHERE status LIKE 'Stopped%'"
-            ).fetchone()[0]
-        queue = Gauge("parallax_attention", "Background items", ["state"], registry=health)
-        for state in ("pending", "working"):
-            queue.labels(state).set(counts.get(state, 0))
-        Gauge("parallax_stopped_sources", "Stopped sync entries", registry=health).set(stopped)
-        Gauge("parallax_active_chats", "Active chats and calls", registry=health).set(len(active))
-        Gauge("parallax_background_tasks", "API background work", registry=health).set(
-            len(background) + int(research_lock.locked())
-        )
+        current = monitoring.metrics(db, len(active), len(background) + int(research_lock.locked()))
         return Response(
-            generate_latest(routing.registry) + generate_latest(health),
+            generate_latest(routing.registry) + current,
             headers={"Content-Type": CONTENT_TYPE_LATEST},
         )
 
@@ -1029,6 +1027,7 @@ def make_app(home, key, *, runner=routing.run):
                 yield {"type": "done", **result}
             except Exception as e:  # noqa: BLE001 - redact provider errors at the transport boundary
                 outcome = "error"
+                monitoring.event("chat_error", error=type(e).__name__)
                 yield {
                     "type": "error",
                     "label": str(e)

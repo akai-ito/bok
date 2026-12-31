@@ -52,7 +52,11 @@ INSERT INTO response_times
     WHERE calls=emitted AND emitted>0;
 """
 
-MIGRATIONS = (INITIAL, PAIRED_TIMES)
+WORKERS = """
+CREATE TABLE worker_health(name TEXT PRIMARY KEY, stamp REAL NOT NULL, state TEXT NOT NULL);
+"""
+
+MIGRATIONS = (INITIAL, PAIRED_TIMES, WORKERS)
 
 
 def revision(db):

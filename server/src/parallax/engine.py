@@ -5,10 +5,12 @@ import json
 import os
 import re
 import tempfile
+import time
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager, suppress
 from urllib.parse import urlsplit
 
+from . import monitoring
 from .steps import activity
 
 INSTRUCTIONS = (
@@ -144,6 +146,11 @@ def public_event(method, data):
         if label:
             extra = {}
             if item["type"] == "commandExecution":
+                if method == "item/completed":
+                    exit_code = item.get("exitCode")
+                    monitoring.event(
+                        "command", exit_code=exit_code if type(exit_code) is int else None
+                    )
                 extra.update(activity("shell", {"command": item.get("command")}))
                 if item.get("exitCode") is not None:
                     extra.update(
@@ -464,6 +471,7 @@ def thread_options(root, model, assistant, *, search=False, shell=False):
 async def codex(
     question: str, model: str, *, search=False, effort=None, assistant=None, steering=None
 ) -> AsyncIterator[dict]:
+    stage_start = time.monotonic()
     shell = bool(assistant and assistant.full)
     async with (
         app_server(workspace=assistant.workspace) if shell else app_server() as (
@@ -474,7 +482,9 @@ async def codex(
         )
     ):
         details = {}
+        stage_start = monitoring.stage("initialize", stage_start)
         choices = await catalogue(rpc)
+        stage_start = monitoring.stage("catalogue", stage_start)
         choice = next((item for item in choices if item["id"] == model), None)
         if choice is None:
             raise ModelError("The selected model is unavailable on this account. Check Models.")
@@ -482,6 +492,7 @@ async def codex(
             raise ModelError("That reasoning effort is unavailable for this model.")
         options = thread_options(root, model, assistant, search=search, shell=shell)
         thread = await rpc(2, "thread/start", options)
+        monitoring.stage("thread", stage_start)
         if thread["model"] != model:
             raise ModelError("Codex did not select the requested model. The request stopped.")
         tid = thread["thread"]["id"]
@@ -498,6 +509,7 @@ async def codex(
                 },
             }
         )
+        waiting_since = time.monotonic()
         output = VisibleMessages()
         last_text_item = None
         text_finished = False
@@ -566,6 +578,9 @@ async def codex(
                 visible = output.read(method, params)
                 if visible:
                     if visible.get("type") == "delta":
+                        if waiting_since is not None and visible.get("text"):
+                            monitoring.stage("first_text", waiting_since)
+                            waiting_since = None
                         item_id = params.get("itemId")
                         if retrying or item_id != last_text_item:
                             # A new item replacing an unclosed one is a restart.

@@ -346,7 +346,10 @@ def test_calendar_log_redacts_provider_details_and_stops_on_auth(tmp_path, monke
     with pytest.raises(SystemExit) as stopped:
         sources.watch(tmp_path, "calendar")
     assert stopped.value.code == 78
-    assert capsys.readouterr().err.strip() == "Sync stopped · HTTP 401"
+    report, reason = capsys.readouterr().err.splitlines()
+    assert reason == "Sync stopped · HTTP 401"
+    assert "private" not in report
+    assert json.loads(report)["source"] == "calendar"
     assert Store(tmp_path).statuses()[0]["status"] == "Stopped · HTTP 401"
 
 

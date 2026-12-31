@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
 
-from . import memory, setup, tools_files
+from . import memory, monitoring, setup, tools_files
 from .mailbox import MailError
 from .store import stamp
 
@@ -298,6 +298,7 @@ end times. Keep cancelled entries visible and free. Avoid notifying participants
     def call(self, name, args):
         entry = {"name": name, "time": stamp()}
         image = None
+        tool_name = "unknown"
         try:
             current = setup.load(self.home)
             if not current["complete"] or self.background and not current["background"]:
@@ -306,6 +307,7 @@ end times. Keep cancelled entries visible and free. Avoid notifying participants
                 raise ValueError("Full access has been disabled.")
             if name not in {t["name"] for t in self.catalog(studio=True)}:
                 raise ValueError("This tool is unavailable.")
+            tool_name = name
             if not isinstance(args, dict):
                 raise TypeError("Use named arguments.")
             if name == "inspect_file":
@@ -329,6 +331,12 @@ end times. Keep cancelled entries visible and free. Avoid notifying participants
                 }
             )
         entry.update(ok=ok)
+        monitoring.event(
+            "tool",
+            tool=tool_name,
+            success=ok,
+            background=self.background,
+        )
         if name in ("change_mail", "save_draft", "calendar_event", "contact_card", "write_page"):
             entry.update(arguments=args, result=result[:2000])
         self.log.append(entry)
